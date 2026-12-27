@@ -235,6 +235,18 @@ pub fn exclude(current: &str, text: &str, mode: Mode) -> (String, Mode) {
     (search, mode)
 }
 
+/// A predefined filter as a piece of a search in `mode`. In boolean mode a
+/// filter that is already a boolean expression is kept as it is, in
+/// parentheses so that it combines with `or` (klogg quotes it, which breaks
+/// it: variar/klogg#847); any other filter is escaped as by [`escape`].
+pub fn filter_piece(f: &PredefinedFilter, mode: Mode) -> String {
+    if mode.boolean && crate::search::is_boolean_expression(&f.pattern) {
+        format!("({})", f.pattern.trim())
+    } else {
+        escape(&f.pattern, f.regex, mode)
+    }
+}
+
 /// The search for the checked predefined filters (klogg:
 /// `setSearchPatternFromPredefinedFilters`).
 pub fn from_filters<'a>(
@@ -242,26 +254,55 @@ pub fn from_filters<'a>(
     mode: Mode,
 ) -> String {
     filters.into_iter().fold(String::new(), |search, f| {
-        combine(&search, &escape(&f.pattern, f.regex, mode), mode)
+        combine(&search, &filter_piece(f, mode), mode)
     })
 }
 
 /// Which `filters` the search `current` is made of, to check them in the
 /// dropdown (klogg: `PredefinedFiltersComboBox::showPopup`).
 pub fn checked_filters(current: &str, filters: &[PredefinedFilter], mode: Mode) -> Vec<bool> {
+    let pieces: Vec<String> = filters.iter().map(|f| filter_piece(f, mode)).collect();
     let sep = separator(mode);
+    if mode.boolean {
+        // A boolean filter can itself contain ` or `: find the filters that
+        // make up the whole search, piece by piece.
+        let mut checked = vec![false; filters.len()];
+        if !current.is_empty() {
+            split_pieces(current, &pieces, sep, &mut checked);
+        }
+        return checked;
+    }
     let parts: Vec<&str> = if sep.is_empty() {
         vec![current]
     } else {
         current.split(sep).collect()
     };
-    filters
+    pieces
         .iter()
-        .map(|f| {
-            let piece = escape(&f.pattern, f.regex, mode);
-            parts.contains(&piece.as_str())
-        })
+        .map(|piece| parts.contains(&piece.as_str()))
         .collect()
+}
+
+/// Whether `rest` is a sequence of `pieces` joined by `sep`, marking the
+/// pieces used in `checked` when it is.
+fn split_pieces(rest: &str, pieces: &[String], sep: &str, checked: &mut [bool]) -> bool {
+    for (i, piece) in pieces.iter().enumerate() {
+        let Some(after) = rest.strip_prefix(piece.as_str()) else {
+            continue;
+        };
+        let found = if after.is_empty() {
+            true
+        } else if let Some(next) = after.strip_prefix(sep) {
+            split_pieces(next, pieces, sep, checked)
+        } else {
+            false
+        };
+        if found {
+            checked[i] = true;
+            return true;
+        }
+    }
+    false
 }
 
 #[cfg(test)]
@@ -418,6 +459,35 @@ mod tests {
             [true, false, true]
         );
         assert_eq!(checked_filters("", &filters, REGEX), [false, false, false]);
+    }
+
+    #[test]
+    fn boolean_filters_are_kept_as_expressions() {
+        // variar/klogg#847: checking a filter that is a boolean expression
+        // must not quote it.
+        let filters = [
+            filter("Expr", r#"("a" or "b") and not("c")"#, true),
+            filter("Warn", "WARN", true),
+        ];
+        let search = from_filters([&filters[0]], BOOLEAN);
+        assert_eq!(search, r#"(("a" or "b") and not("c"))"#);
+        let search = from_filters([&filters[0], &filters[1]], BOOLEAN);
+        assert_eq!(search, r#"(("a" or "b") and not("c")) or "WARN""#);
+        assert_eq!(checked_filters(&search, &filters, BOOLEAN), [true, true]);
+        let search = from_filters([&filters[1], &filters[0]], BOOLEAN);
+        assert_eq!(checked_filters(&search, &filters, BOOLEAN), [true, true]);
+        assert_eq!(
+            checked_filters(r#""WARN" or "x""#, &filters, BOOLEAN),
+            [false, false]
+        );
+        let p = crate::search::Pattern::regex(&search).boolean();
+        let m = crate::search::Matcher::new(&p).unwrap();
+        assert!(m.is_match(b"a here"));
+        assert!(!m.is_match(b"a and c"));
+        assert!(m.is_match(b"WARN c"));
+        assert!(!m.is_match(b"none"));
+        // Outside boolean mode the filter is used as written, as before.
+        assert_eq!(from_filters([&filters[0]], REGEX), filters[0].pattern);
     }
 
     #[test]
