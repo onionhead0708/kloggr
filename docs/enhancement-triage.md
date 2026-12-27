@@ -1102,3 +1102,177 @@ match colour, the file name first and the dimming are in `docs/decisions.md`.
 | 112 | Scratchpad | Outlined buttons, consistent labels, read-only look, placeholder |
 
 None held or rejected.
+
+---
+
+## 9. Medium-effort UI enhancements from the review of 2026-12-27
+
+Date: 2026-12-27. The seven `UI` / `enhancement` / `medium-effort` issues from the same
+review: #96, #98, #101, #105, #106, #107 and #113. Same format as section 2. The owner
+decided #98 (select on a right click outside the selection) and #96 (a count with a
+limit, 10000 by default); for #101, #105 and #113 the owner took the recommendation.
+
+---
+
+### #96 Match position and "not found" in quick find
+
+**Now.** `quick_find.rs` runs `find::find` on a worker for the next or previous
+occurrence only; the bar shows messages ("Reached end of file…"), never a count.
+
+**Change.**
+- `find::count` counts the occurrences in the view, in parallel blocks as `find` scans,
+  and keeps a prefix sum per 256 rows (`Counts`). It stops after the batch that reaches
+  the limit, Options > General > Quick find > *Count up to*
+  (`search.quickfind_count_limit`, 10000 by default).
+- `Counts::position` then gives the occurrence's number by recounting at most 256 rows.
+- The bar counts on a worker when the pattern changes (cancelled on the next change) and
+  again when the view's rows change. It shows "3 of 1016", "3 of 10000+" past the
+  limit, "3 of … (40 %)" while counting, or "Not found".
+- The input gets a red outline when nothing is found.
+
+**Pros.** Exact and quick after the count; the limit keeps the cost small on huge files.
+**Cons.** Past the limit the position is only "10000+"; a search shows every match.
+
+**klogg.** "Not found" only: decisions entry. **Estimate.** ~3 h. **Recommendation: do it.**
+
+---
+
+### #98 Right-click selects the line; shorter context menu
+
+**Now.** `LogView::context_menu` uses the selection as it is; 19 items in 9 groups.
+
+**Change.**
+- A right-click listener on the log element runs before gpui-component's menu (which
+  builds the menu deferred): outside the selection it selects the clicked line, and
+  inside it keeps the selection.
+- Search limits ▸, Selection ▸ and Save ▸ are submenus, so the menu has 14 rows.
+
+**Pros.** Copy, Mark and Find work on the clicked line at once. **Cons.** A right click
+can no longer keep a selection elsewhere (the owner chose this).
+
+**klogg.** Menu on the current selection: decisions entry. **Estimate.** ~1 h.
+**Recommendation: do it.**
+
+---
+
+### #101 Empty window: Open button and recent files
+
+**Now.** "Open a file with Ctrl+O, or drop it here" in the middle and in the status line,
+with Ctrl+O fixed in the text.
+
+**Change.**
+- `Workspace::render_empty` shows an **Open File…** button, with the key of
+  `Open` taken from the keymap (`key_text`: Cmd+O on macOS, or the changed key).
+- Below it, up to ten recent files and the favorites, as links with the name in bold
+  and the folder muted.
+- The status line is empty.
+
+**Pros.** One click to reopen a file. **Cons.** None.
+
+**klogg.** Empty window: decisions entry. **Estimate.** ~1.5 h. **Recommendation: do it.**
+
+---
+
+### #105 Options: pick the font from the installed fonts
+
+**Now.** A free text field; a typo falls back silently.
+
+**Change.**
+- `fonts.rs` lists GPUI's installed families and measures `i`, `M` and `0` on a worker
+  once per run (monospace when equal).
+- The Options field is a searchable `Select`: Default (the theme font), then
+  Monospace, then Other fonts. A configured font that isn't installed stays listed,
+  as "(not installed)".
+
+**Pros.** No typos. **Cons.** Some CJK fonts with fixed-width Latin glyphs count as
+monospace; free text can't be typed any more (the not-installed entry keeps an older
+choice).
+
+**klogg.** Qt's font dialog: decisions entry. **Estimate.** ~2 h. **Recommendation: do it.**
+
+---
+
+### #106 Options > Shortcuts: search and clearer buttons
+
+**Now.** About 80 rows, no filter; a `...` button per key; two equal key columns.
+
+**Change.**
+- A filter box at the top matches the action's name (translated or its id) or a key
+  as shown or as stored. It gets the focus when the tab is opened, and a hint shows
+  when nothing matches.
+- Each key has a pencil button (tooltip "Change…") and an × that clears it (disabled
+  when empty).
+- The columns are 240 and 200 px.
+
+**Pros/Cons.** Easy to find a key. **klogg.** Its shortcut dialog has no filter; small
+addition, not recorded. **Estimate.** ~1 h. **Recommendation: do it.**
+
+---
+
+### #107 Highlighters: useful defaults and colour preview
+
+**Now.** A new highlighter has the pattern "New Highlighter" (matches nothing), black on
+white; an invalid regex shows an error line only.
+
+**Change.**
+- A new highlighter starts with:
+  - an empty pattern, with the placeholder "Text or regular expression to colour";
+  - the text's own colour on light yellow;
+  - the cursor in the pattern.
+- The pattern field is outlined in red while the regex doesn't compile, above the
+  error.
+- The list already draws each entry in its colours, which now show.
+
+**Pros.** Visible at once. **Cons.** None. **klogg.** Black on white: decisions entry.
+**Estimate.** ~1 h. **Recommendation: do it.**
+
+---
+
+### #113 Documentation window: contents and search
+
+**Now.** `help::Documentation` is one scrolling `TextView` of the guide.
+
+**Change.**
+- `help::headings` lists the `##` and `###` headings, outside code blocks, in a
+  sidebar of 230 px; a click scrolls the guide to the heading
+  (`TextViewState::reveal_range` of `range_for_source`).
+- Ctrl+F opens a find bar that:
+  - highlights every match, case ignored (`find_all` on the rendered text, with
+    `set_range_highlights`), and the current one darker;
+  - shows "3 of 12" or "Not found";
+  - moves with Enter/Shift+Enter, F3/Shift+F3 or the buttons;
+  - closes with Esc.
+
+The window is wider (1060 px).
+
+**Pros.** Built on gpui-component's text view; no new widget. **Cons.** A revealed
+heading comes into view at the bottom of the page rather than the top (the text view
+scrolls as little as it can).
+
+**klogg.** Its HTML help has neither: decisions entry. **Estimate.** ~2.5 h.
+**Recommendation: do it.**
+
+---
+
+### Outcome (2026-12-27)
+
+All seven done, each with tests:
+- core `counts_and_positions`;
+- app `position_and_not_found`, `right_click_selects_outside_the_selection`,
+  `shortcuts_filter_and_clear`, `items_put_the_default_and_monospace_first`,
+  `headings_of_the_guide`, `find_ignores_case`, `find_in_the_guide`;
+- extended highlighter and empty-window tests.
+
+All were checked in Xvfb. The user guide and `docs/decisions.md` are updated.
+
+| # | Issue | What was done |
+|---|---|---|
+| 96 | Quick find count | "3 of 1016" counted on a worker up to a limit (10000, an option), red outline and "Not found" |
+| 98 | Right click | Selects the clicked line outside the selection; Search limits, Selection, Save submenus |
+| 101 | Empty window | Open File… with its key, recent files and favorites as links; empty status line |
+| 105 | Font list | Searchable installed fonts, Default and monospace first |
+| 106 | Shortcuts tab | Filter on action or key, pencil and clear buttons, narrower columns |
+| 107 | Highlighter defaults | Empty pattern with placeholder, light yellow, focus; invalid regex outlined |
+| 113 | Documentation | Contents sidebar, Ctrl+F find with highlights and "3 of 12" |
+
+None held or rejected.
