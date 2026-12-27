@@ -139,7 +139,11 @@ check new shortcuts in the real app too (see `docs/decisions/20261110-070215-col
   - Issue status (Draft, Backlog, Todo, In progress, In review): read `.status`, set with
     `gh api -X PATCH repos/OWNER/REPO/issues/N -f status="In progress"`. Projects v2 and
     `users/...` endpoints are refused; don't use labels as a stand-in.
-  - Milestone: `-X PATCH .../issues/N -F milestone=1` (PRs are issues too).
+  - Milestone: every new PR, and each issue it implements or fixes, goes in the next release's
+    milestone: the open milestone with the lowest version, now **v0.6.0 (number 2)**. Look it up
+    with `gh api repos/OWNER/REPO/milestones --jq '.[]|[.number,.title]|@tsv'` and set it with
+    `-X PATCH .../issues/N -F milestone=2` (PRs are issues too). After a release, close its
+    milestone, move its open issues to a new one for the next version, and update this line.
   - Open a PR with `gh api repos/OWNER/REPO/pulls -f title=… -f head=… -f base=master
     -F body=@file.md`; close as not planned with `-f state=closed -f state_reason=not_planned`.
 - **Closing an issue**: always leave a comment first, so its reader knows what was done
