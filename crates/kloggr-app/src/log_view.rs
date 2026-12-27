@@ -1285,18 +1285,37 @@ impl LogView {
                 .saturating_sub(1);
             let (_, row, part) = self.wrap_rows[i];
             let cols = ((at.x - layout.text.left()) / layout.char_width).max(0.0) as usize;
+            let vp = self.viewport.wrapped(part);
+            let cols = self.logical_screen_col(row, &vp, cols.min(vp.cols()), cx);
             return Some(Position {
                 line: row.min(last),
-                col: part * self.viewport.cols() + cols.min(self.viewport.cols()),
+                col: part * self.viewport.cols() + cols,
             });
         }
         let rows = (at.y - layout.text.top()) / layout.line_height;
         let line = (self.viewport.top() + f64::from(rows)).max(0.0) as usize;
-        let cols = ((at.x - layout.text.left()) / layout.char_width).max(0.0);
+        let cols = ((at.x - layout.text.left()) / layout.char_width).max(0.0) as usize;
+        let line = line.min(last);
+        let cols = self.logical_screen_col(line, &self.viewport, cols, cx);
         Some(Position {
-            line: line.min(last),
-            col: self.viewport.file_col(cols as usize),
+            line,
+            col: self.viewport.file_col(cols),
         })
+    }
+
+    /// The logical screen column of `row` drawn at screen column `visual`,
+    /// which differ where right-to-left text is reordered (see
+    /// [`text::VisualLine`]).
+    fn logical_screen_col(&self, row: usize, vp: &Viewport, visual: usize, cx: &App) -> usize {
+        let Some(log) = &self.log else {
+            return visual;
+        };
+        let Some(bytes) = self.line_of(row, cx).and_then(|l| log.text_line(l)) else {
+            return visual;
+        };
+        let (shown, _) = screen_text(log, &bytes, vp);
+        let frozen = vp.frozen();
+        text::VisualLine::new(&shown, &[frozen][..usize::from(frozen > 0)]).logical_column(visual)
     }
 
     fn on_mouse_down(
@@ -2273,18 +2292,38 @@ impl Element for LogElement {
                         line_colors.and_then(|c| c.fore).map_or(fg, hsla)
                     };
                     let runs = text_runs(&shown_text, line_fg, &spans);
+                    // Right-to-left text in visual order; the column ranges
+                    // above are logical (variar/klogg#839).
+                    let frozen = vp.frozen();
+                    let visual =
+                        text::VisualLine::new(&shown_text, &[frozen][..usize::from(frozen > 0)]);
+                    let to_visual = |ranges: Vec<(usize, usize)>| -> Vec<(usize, usize)> {
+                        if !visual.is_reordered() {
+                            return ranges;
+                        }
+                        ranges
+                            .into_iter()
+                            .flat_map(|(from, to)| visual.visual_ranges(from, to))
+                            .collect()
+                    };
+                    let (highlight, found, searched) =
+                        (to_visual(highlight), to_visual(found), to_visual(searched));
                     // A wrapped line's number and bullet are on its first row.
                     let first_part = part == 0;
                     out.push(Row {
                         y,
                         number: (numbers && first_part)
                             .then(|| metrics.shape(window, (line + 1).to_string().into(), muted)),
-                        text: text::grid_segments(&shown_text)
-                            .into_iter()
-                            .map(|(col, bytes)| {
-                                let runs = slice_runs(&runs, bytes.clone());
-                                let piece = shown_text[bytes].to_owned();
-                                (col, metrics.shape_runs(window, piece.into(), &runs))
+                        text: visual
+                            .pieces
+                            .iter()
+                            .map(|p| {
+                                let runs = slice_runs(&runs, p.bytes.clone());
+                                let mut piece = shown_text[p.bytes.clone()].to_owned();
+                                if let Some(m) = p.mirror {
+                                    piece.replace_range(..m.len_utf8(), m.encode_utf8(&mut [0; 4]));
+                                }
+                                (p.col, metrics.shape_runs(window, piece.into(), &runs))
                             })
                             .collect(),
                         highlight,
@@ -2294,6 +2333,12 @@ impl Element for LogElement {
                         colored: spans
                             .iter()
                             .filter_map(|(from, to, c)| Some((*from, *to, hsla(c.back?))))
+                            .flat_map(|(from, to, c)| {
+                                visual
+                                    .visual_ranges(from, to)
+                                    .into_iter()
+                                    .map(move |(from, to)| (from, to, c))
+                            })
                             .collect(),
                         kind: if first_part {
                             kind
@@ -3292,6 +3337,24 @@ mod tests {
         cx.simulate_keystrokes("shift-g");
         cx.run_until_parked();
         assert_eq!(parts(cx).last(), Some(&(2, 0)));
+    }
+
+    #[gpui::test]
+    fn right_to_left_text_is_clicked_where_drawn(cx: &mut TestAppContext) {
+        // variar/klogg#839: אבג is drawn reversed at columns 3..6, so a
+        // click on its rightmost column is on its first letter.
+        let (view, cx) = open(cx, "rtl.log", "ab אבג cd\nplain\n");
+        let l = layout(&view, cx);
+        let at = |cx: &mut VisualTestContext, row: f32, col: f32| {
+            view.read_with(cx, |v, cx| {
+                v.position_at(cell(&l, row, col), &l, cx).unwrap().col
+            })
+        };
+        assert_eq!(at(cx, 0., 5.), 3);
+        assert_eq!(at(cx, 0., 3.), 5);
+        assert_eq!(at(cx, 0., 1.), 1);
+        assert_eq!(at(cx, 0., 8.), 8);
+        assert_eq!(at(cx, 1., 3.), 3);
     }
 
     #[gpui::test]
