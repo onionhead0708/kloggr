@@ -107,6 +107,42 @@ pkill -x kloggr                                            # not `pkill -f`: it 
 Simulated keystrokes in `gpui::test` don't go through the platform's key translation:
 check new shortcuts in the real app too (see the color-label entry in `docs/decisions.md`).
 
+- Xvfb has no window manager, so the window never gets X focus: keys still arrive, but
+  modifier changes (`on_modifiers_changed`, e.g. releasing Ctrl) don't. First run
+  `DISPLAY=:99 xdotool windowfocus $(DISPLAY=:99 xdotool search --name kloggr | head -1)`.
+  Hold a modifier across keys with `xdotool keydown ctrl key Tab key Tab keyup ctrl`.
+- Crop screenshots to the part checked (`import -window root -crop 400x40+0+62 t.png`) and
+  join several with `convert a.png b.png -append all.png`.
+- Use a fresh `KLOGGR_CONFIG_DIR` in the scratchpad; a second `kloggr <file>` launched with
+  the same dir passes the file to the running window (single instance).
+
+## Lessons (GPUI, tests, GitHub)
+
+- **GPUI tests**: `simulate_keystrokes("ctrl-tab")` sends no modifier events; send the
+  release with `cx.simulate_modifiers_change(Modifiers::none())`. To test that an element
+  is drawn or not, give it `.debug_selector(|| "name".into())` and check
+  `cx.debug_bounds("name")` (debug builds only). Endless `timer` loops in entities are fine
+  in tests: the clock only moves with `advance_clock`.
+- **GPUI events**: modifier-change listeners run along the focus path, so a listener on the
+  workspace root sees them wherever the focus is inside it. `Hsla::opacity(f)` multiplies
+  the alpha (it doesn't set it). Reading another entity in `render` is enough to redraw
+  when it notifies.
+- **Colours** in kloggr's options and highlighters parse as `#RRGGBB` or `#AARRGGBB`
+  (alpha first, as in Qt), not CSS `#RRGGBBAA`.
+- **Options dialog**: the View tab has two columns (appearance, then tabs/marks); the left
+  one is `flex_none` so the radio groups don't wrap. Keep new labels short.
+- **cargo**: `cargo test --workspace` stops at the first crate that fails, so run the
+  other crates (`--exclude kloggr-app`) too when one test fails. Clippy's
+  `single_range_in_vec_init` rejects `[0..3]` in asserts: write `vec![0..3]`.
+- **GitHub from a cloud session** (only `gh api` REST, repository-scoped):
+  - Issue status (Draft, Backlog, Todo, In progress, In review): read `.status`, set with
+    `gh api -X PATCH repos/OWNER/REPO/issues/N -f status="In progress"`. Projects v2 and
+    `users/...` endpoints are refused; don't use labels as a stand-in.
+  - Milestone: `-X PATCH .../issues/N -F milestone=1` (PRs are issues too).
+  - Open a PR with `gh api repos/OWNER/REPO/pulls -f title=… -f head=… -f base=master
+    -F body=@file.md`; close as not planned with `-f state=closed -f state_reason=not_planned`.
+- Implementing a batch of triaged issues: follow `.claude/skills/issue-batch/SKILL.md`.
+
 ## Environment (Ubuntu 26.04, Linux first)
 
 - Rust is pinned by `rust-toolchain.toml` (1.99.1), installed through rustup.
