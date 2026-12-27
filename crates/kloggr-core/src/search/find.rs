@@ -207,6 +207,143 @@ pub fn find(
     }
 }
 
+/// Rows per entry of [`Counts`]: the most a position recounts on the
+/// caller's thread.
+const COUNT_ROWS: usize = 256;
+
+/// How many occurrences a view has, by chunks of rows, so the position of
+/// one of them is quick to find (quick find's "3 of 1016", issue #96).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Counts {
+    /// `prefix[k]`: occurrences in the rows before `k * COUNT_ROWS`.
+    prefix: Vec<u64>,
+    rows: usize,
+}
+
+impl Counts {
+    /// All occurrences.
+    pub fn total(&self) -> u64 {
+        self.prefix.last().copied().unwrap_or(0)
+    }
+
+    /// The number of rows counted.
+    pub fn rows(&self) -> usize {
+        self.rows
+    }
+
+    /// The 1-based position of `found` among all occurrences, or `None` if
+    /// its row wasn't counted. Recounts at most `COUNT_ROWS` rows.
+    pub fn position(
+        &self,
+        log: &LogFile,
+        rows: Rows<'_>,
+        matcher: &Matcher,
+        found: &Found,
+    ) -> Option<u64> {
+        if found.row >= self.rows {
+            return None;
+        }
+        let chunk = found.row / COUNT_ROWS;
+        let before: u64 = (chunk * COUNT_ROWS..found.row)
+            .map(|row| occurrences(log, rows, matcher, row) as u64)
+            .sum();
+        let in_row = rows
+            .line_of(found.row)
+            .map(|line| match_columns(log, matcher, line))
+            .unwrap_or_default()
+            .iter()
+            .filter(|c| c.start < found.cols.start)
+            .count() as u64;
+        Some(self.prefix[chunk] + before + in_row + 1)
+    }
+}
+
+/// The occurrences in `row`, as [`find`] goes through them.
+fn occurrences(log: &LogFile, rows: Rows<'_>, matcher: &Matcher, row: usize) -> usize {
+    let Some(line) = rows.line_of(row) else {
+        return 0;
+    };
+    let Some(bytes) = log.text_line(line) else {
+        return 0;
+    };
+    occurrences_in(log, matcher, line, &bytes)
+}
+
+fn occurrences_in(log: &LogFile, matcher: &Matcher, line: usize, bytes: &[u8]) -> usize {
+    let candidate = if log.encoding() == Encoding::UTF_8 {
+        matcher.is_match(bytes)
+    } else {
+        matcher.is_match(log.encoding().decode(bytes).as_bytes())
+    };
+    if candidate {
+        match_columns(log, matcher, line).len()
+    } else {
+        0
+    }
+}
+
+/// Occurrences in each `COUNT_ROWS` chunk of `block` (which starts on a
+/// chunk).
+fn block_counts(log: &LogFile, rows: Rows<'_>, matcher: &Matcher, block: Range<usize>) -> Vec<u64> {
+    let mut counts = vec![0u64; block.len().div_ceil(COUNT_ROWS)];
+    let first = block.start;
+    match rows {
+        Rows::All => {
+            for (k, bytes) in log.text_block(block).iter().enumerate() {
+                counts[k / COUNT_ROWS] += occurrences_in(log, matcher, first + k, &bytes) as u64;
+            }
+        }
+        Rows::Lines(_) => {
+            for row in block {
+                counts[(row - first) / COUNT_ROWS] += occurrences(log, rows, matcher, row) as u64;
+            }
+        }
+    }
+    counts
+}
+
+/// Counts every occurrence of `matcher` in `rows`, in parallel. Calls
+/// `on_progress` with the percentage of rows counted and checks `cancel`
+/// between batches. Blocks; call it off the UI thread.
+pub fn count(
+    log: &LogFile,
+    rows: Rows<'_>,
+    matcher: &Matcher,
+    cancel: &AtomicBool,
+    mut on_progress: impl FnMut(u8),
+) -> Result<Counts, Cancelled> {
+    let count = rows.count(log);
+    let batch = BLOCK_LINES * rayon::current_num_threads().max(1) * 4;
+    let mut chunks = Vec::with_capacity(count.div_ceil(COUNT_ROWS));
+    let mut lo = 0;
+    while lo < count {
+        if cancel.load(Ordering::Relaxed) {
+            return Err(Cancelled);
+        }
+        let hi = lo.saturating_add(batch).min(count);
+        let blocks: Vec<Vec<u64>> = (lo..hi)
+            .step_by(BLOCK_LINES)
+            .collect::<Vec<_>>()
+            .into_par_iter()
+            .map(|b| block_counts(log, rows, matcher, b..(b + BLOCK_LINES).min(hi)))
+            .collect();
+        chunks.extend(blocks.into_iter().flatten());
+        on_progress(percent(hi, count));
+        lo = hi;
+    }
+    let mut prefix = Vec::with_capacity(chunks.len() + 1);
+    let mut sum = 0;
+    prefix.push(0);
+    for c in chunks {
+        sum += c;
+        prefix.push(sum);
+    }
+    Ok(Counts {
+        prefix,
+        rows: count,
+    })
+}
+
 fn percent(done: usize, total: usize) -> u8 {
     (done * 100)
         .checked_div(total)
@@ -251,6 +388,75 @@ mod tests {
 
     fn found(row: usize, cols: Range<usize>) -> Option<Found> {
         Some(Found { row, cols })
+    }
+
+    fn counts(log: &LogFile, rows: Rows, p: &str) -> (Counts, Matcher) {
+        let m = Matcher::new(&Pattern::plain(p)).unwrap();
+        (
+            count(log, rows, &m, &AtomicBool::new(false), |_| {}).unwrap(),
+            m,
+        )
+    }
+
+    #[test]
+    fn counts_and_positions() {
+        // Spread over several chunks and blocks: "ab" twice on every 7th line.
+        let text: String = (0..20_000)
+            .map(|i| {
+                if i % 7 == 0 {
+                    "ab x ab\n".to_owned()
+                } else {
+                    format!("{i}\n")
+                }
+            })
+            .collect();
+        let f = TempFile::new("count", &text);
+        let log = LogFile::open(&f.0).unwrap();
+        let (c, m) = counts(&log, Rows::All, "ab");
+        let lines = 20_000usize.div_ceil(7) as u64;
+        assert_eq!(c.total(), 2 * lines);
+        assert_eq!(c.rows(), log.line_count());
+        // Each occurrence found from the start has the next position.
+        let mut from = at(0, 0);
+        for expected in 1..=6 {
+            let hit = find(
+                &log,
+                Rows::All,
+                &m,
+                from,
+                Direction::Forward,
+                &AtomicBool::new(false),
+                |_| {},
+            )
+            .unwrap()
+            .unwrap();
+            assert_eq!(c.position(&log, Rows::All, &m, &hit), Some(expected));
+            from = at(hit.row, hit.cols.start + 1);
+        }
+        // The last one.
+        let last = find(
+            &log,
+            Rows::All,
+            &m,
+            at(usize::MAX, 0),
+            Direction::Backward,
+            &AtomicBool::new(false),
+            |_| {},
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(c.position(&log, Rows::All, &m, &last), Some(c.total()));
+        // Nothing found.
+        assert_eq!(counts(&log, Rows::All, "zz").0.total(), 0);
+        // In a filtered view: only its rows.
+        let set: LineSet = [0, 1, 7, 14].into_iter().collect();
+        let (c, m) = counts(&log, Rows::Lines(&set), "ab");
+        assert_eq!(c.total(), 6);
+        let hit = Found { row: 2, cols: 5..7 };
+        assert_eq!(c.position(&log, Rows::Lines(&set), &m, &hit), Some(4));
+        // Cancelled.
+        let cancel = AtomicBool::new(true);
+        assert!(count(&log, Rows::All, &m, &cancel, |_| {}).is_err());
     }
 
     #[test]

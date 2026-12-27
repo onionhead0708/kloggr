@@ -9,6 +9,7 @@ mod background;
 mod crash_report;
 mod crawler;
 mod follow;
+mod fonts;
 mod go_to_line;
 mod help;
 mod highlighters;

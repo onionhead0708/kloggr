@@ -18,7 +18,7 @@ use gpui_component::ActiveTheme;
 use gpui_component::Sizable;
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::input::{Input, InputState};
-use kloggr_core::search::find::{self, Direction, Found, Rows};
+use kloggr_core::search::find::{self, Counts, Direction, Found, Rows};
 use kloggr_core::search::{self, Matcher, Pattern};
 use kloggr_core::{Cancelled, Position};
 
@@ -142,6 +142,25 @@ enum FindEvent {
     Done(Result<Option<Found>, Cancelled>),
 }
 
+/// The occurrence count of the pattern in one view (issue #96).
+struct Count {
+    target: Target,
+    /// The matcher counted, to tell a stale count.
+    matcher: Arc<Matcher>,
+    /// `None` while counting.
+    counts: Option<Arc<Counts>>,
+    /// Percentage counted.
+    progress: u8,
+    cancel: Arc<AtomicBool>,
+    _task: Task<()>,
+}
+
+impl Drop for Count {
+    fn drop(&mut self) {
+        self.cancel.store(true, Ordering::Relaxed);
+    }
+}
+
 pub struct QuickFind {
     pub open: bool,
     pub input: Entity<InputState>,
@@ -162,6 +181,13 @@ pub struct QuickFind {
     running: bool,
     cancel: Arc<AtomicBool>,
     task: Option<Task<()>>,
+    count: Option<Count>,
+    /// The last occurrence shown, and its position among all of them.
+    found: Option<(Target, Found)>,
+    position: Option<u64>,
+    /// The last find reached the end with nothing found, or there's no
+    /// occurrence at all: the input is marked.
+    pub not_found: bool,
 }
 
 impl QuickFind {
@@ -181,7 +207,36 @@ impl QuickFind {
             running: false,
             cancel: Arc::default(),
             task: None,
+            count: None,
+            found: None,
+            position: None,
+            not_found: false,
         }
+    }
+
+    /// "3 of 1016", "3 of …" while counting, or "1016 found" before the
+    /// first find; empty without a pattern.
+    pub fn count_text(&self) -> String {
+        let Some(count) = &self.count else {
+            return String::new();
+        };
+        match (&count.counts, self.position) {
+            (Some(c), _) if c.total() == 0 => tr!("Not found").to_string(),
+            (Some(c), Some(p)) => tr!("{n} of {total}", n = p, total = c.total()).to_string(),
+            (Some(c), None) => tr!("{total} found", total = c.total()).to_string(),
+            (None, Some(p)) => {
+                tr!("{n} of … ({percent} %)", n = p, percent = count.progress).to_string()
+            }
+            (None, None) => tr!("Counting ({percent} %)", percent = count.progress).to_string(),
+        }
+    }
+
+    /// Forgets the count and the last occurrence (the pattern changed).
+    fn reset_count(&mut self) {
+        self.count = None;
+        self.found = None;
+        self.position = None;
+        self.not_found = false;
     }
 
     pub(crate) fn stop(&mut self) {
@@ -245,6 +300,7 @@ impl Crawler {
         self.qf.incremental = None;
         self.qf.stop();
         self.qf.info.clear();
+        self.qf.reset_count();
         let focus = self.target_view(self.target).focus_handle(cx);
         window.focus(&focus, cx);
         cx.notify();
@@ -266,6 +322,7 @@ impl Crawler {
         self.qf.text = text.clone();
         self.qf.error = false;
         self.qf.info.clear();
+        self.qf.reset_count();
         self.qf.matcher = if text.is_empty() {
             None
         } else {
@@ -282,6 +339,101 @@ impl Crawler {
         for view in [&self.main, &self.filtered] {
             view.update(cx, |v, cx| v.set_quick_find(matcher.clone(), cx));
         }
+        if self.qf.open {
+            self.ensure_count(self.target, cx);
+        }
+    }
+
+    /// The rows of `target`, for a worker.
+    fn target_rows(&self, target: Target, cx: &gpui::App) -> Option<search::LineSet> {
+        match target {
+            Target::Main => None,
+            Target::Filtered => Some(self.filter.read(cx).rows().clone()),
+        }
+    }
+
+    /// Counts the occurrences in `target` on a worker, unless its count is
+    /// current or running (issue #96). Counted again when the view has
+    /// other rows (the file grew, or another search).
+    fn ensure_count(&mut self, target: Target, cx: &mut Context<Self>) {
+        let (Some(log), Some(matcher)) = (self.log.clone(), self.qf.matcher.clone()) else {
+            return;
+        };
+        let rows = self.target_rows(target, cx);
+        let row_count = rows.as_ref().map_or_else(|| log.line_count(), |r| r.len());
+        if let Some(count) = &self.qf.count
+            && count.target == target
+            && Arc::ptr_eq(&count.matcher, &matcher)
+            && count.counts.as_ref().is_none_or(|c| c.rows() == row_count)
+        {
+            return;
+        }
+        let cancel = Arc::new(AtomicBool::new(false));
+        let (tx, rx) = async_channel::unbounded();
+        background::spawn_blocking(
+            "kloggr-quick-find-count",
+            {
+                let (matcher, cancel) = (matcher.clone(), cancel.clone());
+                move || {
+                    let rows = rows.as_ref().map_or(Rows::All, Rows::Lines);
+                    let result = find::count(&log, rows, &matcher, &cancel, |p| {
+                        tx.send_blocking(Err(p)).ok();
+                    });
+                    if let Ok(counts) = result {
+                        tx.send_blocking(Ok(counts)).ok();
+                    }
+                }
+            },
+            cx,
+        );
+        let task = cx.spawn(async move |this, cx| {
+            while let Ok(event) = rx.recv().await {
+                let alive = this.update(cx, |this, cx| {
+                    let Some(count) = &mut this.qf.count else {
+                        return;
+                    };
+                    match event {
+                        Err(progress) => count.progress = progress,
+                        Ok(counts) => {
+                            count.counts = Some(Arc::new(counts));
+                            this.update_position(cx);
+                        }
+                    }
+                    cx.notify();
+                });
+                if alive.is_err() {
+                    break;
+                }
+            }
+        });
+        self.qf.position = None;
+        self.qf.count = Some(Count {
+            target,
+            matcher,
+            counts: None,
+            progress: 0,
+            cancel,
+            _task: task,
+        });
+    }
+
+    /// The position of the last occurrence shown, once its view is counted.
+    fn update_position(&mut self, cx: &mut Context<Self>) {
+        self.qf.position = None;
+        let (Some(log), Some(count), Some((target, found))) =
+            (self.log.clone(), &self.qf.count, &self.qf.found)
+        else {
+            return;
+        };
+        let Some(counts) = count.counts.clone().filter(|_| count.target == *target) else {
+            return;
+        };
+        if counts.total() == 0 {
+            self.qf.not_found = true;
+        }
+        let rows = self.target_rows(*target, cx);
+        let rows = rows.as_ref().map_or(Rows::All, Rows::Lines);
+        self.qf.position = counts.position(&log, rows, &count.matcher, found);
     }
 
     /// The pattern changed: search again from where typing started (klogg:
@@ -423,6 +575,10 @@ impl Crawler {
                         }
                         FindEvent::Done(Ok(Some(found))) => {
                             this.qf.running = false;
+                            this.qf.not_found = false;
+                            this.qf.found = Some((target, found.clone()));
+                            this.ensure_count(target, cx);
+                            this.update_position(cx);
                             this.qf.info = if !wrapped {
                                 String::new()
                             } else if direction == Direction::Forward {
@@ -455,6 +611,7 @@ impl Crawler {
                         FindEvent::Done(Ok(None)) => {
                             this.qf.running = false;
                             this.qf.queued.clear();
+                            this.qf.not_found = true;
                             this.qf.info = match direction {
                                 Direction::Forward => {
                                     tr!("Reached end of file, no occurrence found.")
@@ -497,7 +654,19 @@ impl Crawler {
                     .ghost()
                     .on_click(cx.listener(|this, _, window, cx| this.close_quick_find(window, cx))),
             )
-            .child(div().w_80().child(Input::new(&qf.input).small()))
+            // Marked when nothing is found (issue #96).
+            .child(
+                div()
+                    .w_80()
+                    .rounded_md()
+                    .border_1()
+                    .border_color(if qf.not_found || qf.error {
+                        danger
+                    } else {
+                        gpui::transparent_black()
+                    })
+                    .child(Input::new(&qf.input).small()),
+            )
             .child(
                 icons::option_toggle(
                     "qf-match-case",
@@ -543,6 +712,13 @@ impl Crawler {
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.find_next(Direction::Forward, window, cx)
                     })),
+            )
+            .child(
+                div()
+                    .px_2()
+                    .text_sm()
+                    .text_color(if qf.not_found { danger } else { muted_fg })
+                    .child(qf.count_text()),
             )
             .child(
                 div()
@@ -645,6 +821,36 @@ mod tests {
         assert_eq!(main_selection(&c, cx), Selection::portion(10, 8, 12));
         keys(cx, "f3");
         assert_eq!(main_selection(&c, cx), Selection::portion(20, 8, 12));
+    }
+
+    /// The bar shows which occurrence is selected and how many there are,
+    /// and marks a pattern that isn't found (#96).
+    #[gpui::test]
+    fn position_and_not_found(cx: &mut TestAppContext) {
+        let (c, _f, cx) = setup(cx, "count");
+        let count = |c: &Entity<Crawler>, cx: &mut VisualTestContext| {
+            cx.run_until_parked();
+            c.read_with(cx, |c, _| (c.qf.count_text(), c.qf.not_found))
+        };
+        // ERROR on lines 0, 10, …, 90.
+        keys(cx, "secondary-f E R R O R");
+        assert_eq!(count(&c, cx), ("1 of 10".to_owned(), false));
+        keys(cx, "enter enter");
+        assert_eq!(count(&c, cx), ("3 of 10".to_owned(), false));
+        keys(cx, "shift-enter");
+        assert_eq!(count(&c, cx), ("2 of 10".to_owned(), false));
+        // Another pattern is counted again (forward from the top).
+        keys(cx, "escape ctrl-home secondary-f");
+        keys(
+            cx,
+            "backspace backspace backspace backspace backspace l i n e space 1 5",
+        );
+        assert_eq!(count(&c, cx), ("1 of 1".to_owned(), false));
+        // Not there: marked.
+        keys(cx, "x y z");
+        assert_eq!(count(&c, cx), ("Not found".to_owned(), true));
+        keys(cx, "backspace backspace backspace");
+        assert_eq!(count(&c, cx), ("1 of 1".to_owned(), false));
     }
 
     #[gpui::test]

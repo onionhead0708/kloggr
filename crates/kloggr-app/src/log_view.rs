@@ -1482,6 +1482,35 @@ impl LogView {
         cx.notify();
     }
 
+    /// A right click on the text outside the selection selects the clicked
+    /// line first, so the context menu acts on it (issue #98); inside the
+    /// selection it is kept. Runs before the menu is built.
+    fn on_right_mouse_down(
+        &mut self,
+        at: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        window.focus(&self.focus, cx);
+        let Some(layout) = self.layout else { return };
+        if !layout.text.contains(&at) {
+            return;
+        }
+        let Some(pos) = self.position_at(at, &layout, cx) else {
+            return;
+        };
+        let inside = self.selection.is_line_selected(pos.line)
+            || self
+                .selection
+                .portion_of(pos.line)
+                .is_some_and(|cols| cols.contains(&pos.col));
+        if !inside {
+            self.cursor = pos.line;
+            self.select(Selection::Line(pos.line), cx);
+            cx.notify();
+        }
+    }
+
     /// klogg (`considerMouseHovering`): the filtered view reports the line
     /// under the mouse in its margin, for the overview bar.
     fn hover_margin(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) {
@@ -1875,6 +1904,7 @@ impl LogView {
         let no_text = text.is_none();
         let (focus, nothing_selected) = (this.focus.clone(), this.selection == Selection::None);
         let frozen = this.freeze.enabled;
+        let wrapping = this.wrapping;
         let limited = this.search_limits != (0..usize::MAX);
         let selection_started = this.selection_start.is_some();
         let styles = Highlighters::color_label_styles(cx);
@@ -1928,39 +1958,43 @@ impl LogView {
                 no_text,
             )
             .separator()
-            .menu(tr!("Set search start"), Box::new(SetSearchStart))
-            .menu(tr!("Set search end"), Box::new(SetSearchEnd))
-            .menu_with_disabled(
-                tr!("Clear search limits"),
-                Box::new(ClearSearchLimits),
-                !limited,
-            )
-            .separator()
-            .menu_with_disabled(
-                tr!("Set selection start"),
-                Box::new(SetSelectionStart),
-                nothing_selected,
-            )
-            .menu_with_disabled(
-                tr!("Set selection end"),
-                Box::new(SetSelectionEnd),
-                nothing_selected || !selection_started,
-            )
-            .separator()
-            .menu(tr!("Save to file…"), Box::new(SaveToFile))
-            .menu_with_disabled(
-                tr!("Save selected to file…"),
-                Box::new(SaveSelectedToFile),
-                nothing_selected,
-            )
+            // The less used items in submenus, to keep the menu short (#98).
+            .submenu(tr!("Search limits"), window, cx, move |menu, _, _| {
+                menu.menu(tr!("Set search start"), Box::new(SetSearchStart))
+                    .menu(tr!("Set search end"), Box::new(SetSearchEnd))
+                    .menu_with_disabled(
+                        tr!("Clear search limits"),
+                        Box::new(ClearSearchLimits),
+                        !limited,
+                    )
+            })
+            .submenu(tr!("Selection"), window, cx, move |menu, _, _| {
+                menu.menu_with_disabled(
+                    tr!("Set selection start"),
+                    Box::new(SetSelectionStart),
+                    nothing_selected,
+                )
+                .menu_with_disabled(
+                    tr!("Set selection end"),
+                    Box::new(SetSelectionEnd),
+                    nothing_selected || !selection_started,
+                )
+            })
+            .submenu(tr!("Save"), window, cx, move |menu, _, _| {
+                menu.menu(tr!("Save to file…"), Box::new(SaveToFile))
+                    .menu_with_disabled(
+                        tr!("Save selected to file…"),
+                        Box::new(SaveSelectedToFile),
+                        nothing_selected,
+                    )
+            })
             .separator()
             .menu_with_check_and_disabled(
                 tr!("Freeze columns"),
                 frozen,
                 Box::new(ToggleFreezeColumns),
-                this.wrapping,
+                wrapping,
             )
-            .separator()
             .menu(
                 tr!("Save splitter position"),
                 Box::new(SaveSplitterPosition),
@@ -2717,6 +2751,15 @@ impl Element for LogElement {
                 view.update(cx, |v, cx| v.on_mouse_down(e, window, cx));
             }
         });
+        // Before the context menu's own listener (registered by the parent
+        // before this element painted, so it bubbles later).
+        let hitbox = frame.hitbox.clone();
+        let view = self.view.clone();
+        window.on_mouse_event(move |e: &MouseDownEvent, phase, window, cx| {
+            if phase.bubble() && e.button == MouseButton::Right && hitbox.is_hovered(window) {
+                view.update(cx, |v, cx| v.on_right_mouse_down(e.position, window, cx));
+            }
+        });
         let view = self.view.clone();
         window.on_mouse_event(move |e: &MouseMoveEvent, phase, window, cx| {
             if phase.bubble() {
@@ -3110,6 +3153,29 @@ mod tests {
         assert_eq!(status(cx).as_deref(), Some("Line 1, column 9, 11 selected"));
         cx.simulate_keystrokes("shift-down shift-down");
         assert_eq!(status(cx).as_deref(), Some("3 lines selected"));
+    }
+
+    #[gpui::test]
+    fn right_click_selects_outside_the_selection(cx: &mut TestAppContext) {
+        let (view, cx) = open(cx, "right.log", &numbered(100));
+        let l = layout(&view, cx);
+        let right = |cx: &mut VisualTestContext, row: f32, col: f32| {
+            cx.simulate_mouse_down(cell(&l, row, col), MouseButton::Right, Modifiers::none());
+            cx.simulate_mouse_up(cell(&l, row, col), MouseButton::Right, Modifiers::none());
+        };
+        // Nothing selected: the clicked line is.
+        right(cx, 4., 1.);
+        assert_eq!(selection(&view, cx), Selection::Line(4));
+        cx.simulate_keystrokes("escape");
+        // Inside a selection of several lines: kept.
+        cx.simulate_click(cell(&l, 2., 1.), Modifiers::none());
+        cx.simulate_click(cell(&l, 6., 1.), Modifiers::shift());
+        right(cx, 3., 1.);
+        assert_eq!(selection(&view, cx), Selection::range(2, 6));
+        cx.simulate_keystrokes("escape");
+        // Outside it: replaced by the clicked line.
+        right(cx, 9., 1.);
+        assert_eq!(selection(&view, cx), Selection::Line(9));
     }
 
     #[gpui::test]

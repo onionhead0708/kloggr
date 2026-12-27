@@ -22,7 +22,12 @@ new launch exits; `kloggr -m` (`--multi`) starts a separate kloggr.
 Started without files, kloggr reopens the files that were open when it was
 last closed, with their marks, search and view settings. Files given on the
 command line start a new session instead; `-s` reopens the last one as well,
-and `-n` never does.
+and `-n` never does. With no file open, the window has an **Open File…**
+button and lists the recent files and the favorites: click one to open it.
+
+**Help > Documentation** shows this guide, with its contents on the left
+(click a heading to go there) and Ctrl+F to find text in it (Enter and
+Shift+Enter, or F3 and Shift+F3, go to the next and previous match).
 
 The window has two views. The top one, the *main view*, shows the file. The
 bottom one, the *filtered view*, shows the result of the search typed in the
@@ -173,8 +178,8 @@ matches.
 
 ### Search limits
 
-Right-click a line and choose **Set search start** or **Set search end** to
-search only part of the file. Lines outside the limits are shown dimmed.
+Right-click a line and choose **Search limits > Set search start** or **Set
+search end** to search only part of the file. Lines outside the limits are shown dimmed.
 **Clear search limits** searches the whole file again.
 
 ### Quick find
@@ -185,7 +190,10 @@ find forward or backward, `n` and `N` (or F3 and Shift+F3) repeat it, and
 `*` / `.` and `/` / `,` look for the next or previous occurrence of the
 selected text. At the end (or start) of the file it stops, unless
 **Options > General > Quick find > Wrap around** is on: then it goes on
-from the other end and says so.
+from the other end and says so. The bar shows which occurrence is selected
+and how many there are ("3 of 1016"; they are counted in the background, so
+a large file shows "3 of …" for a moment), and marks the pattern in red when
+it isn't found.
 
 ### The overview bar
 
@@ -262,16 +270,17 @@ Click and drag to select text, Shift+click to extend, double-click to select
 a word. Ctrl+C copies, Ctrl+Shift+C copies with line numbers. Copying more
 than 64 MiB asks first, and more than 1 GiB is refused.
 
-Right-click a line for more:
+Right-click a line for more. A right click outside the selection selects the
+clicked line first; inside the selection it is kept.
 
-- **Save to file** writes the visible lines of that view to a new file;
+- **Save > Save to file** writes the visible lines of that view to a new file;
   **Save selected to file** only the selected ones.
 - **Add to search**, **Exclude from search** and **Replace search** change
   the search pattern with the selected text.
 - **Send to scratchpad** and **Replace scratchpad** copy the selection to the
   scratchpad.
-- **Set selection start** and **Set selection end** select a range of lines
-  that is too long to drag.
+- **Selection > Set selection start** and **Set selection end** select a range
+  of lines that is too long to drag.
 
 ## Edit menu
 
@@ -312,7 +321,9 @@ background colours, and colours either the whole line or only the matching
 text. When only the matching text is coloured and the pattern has capture
 groups, only the groups are coloured; turn off **Capture groups only** to
 colour the whole match instead (the colour variance then also depends on the
-whole match). *Colour variance* gives different
+whole match). A new highlighter has no pattern yet and a light yellow
+background; the pattern field turns red while it isn't a valid regular
+expression, and the list shows each highlighter in its colours. *Colour variance* gives different
 matching strings slightly different colours. Highlighters lower in a set win
 over the ones above. Sets can be exported to and imported from klogg's
 `.conf` files.
@@ -341,7 +352,8 @@ it. Ctrl+N adds a tab; the text of the current tab has the keyboard focus.
   the next start; see below), check for new
   versions once a week, write a log file (and how detailed), the default search options, match highlighting and
   its colour, search history size, and quick find options.
-- **View**: font (family, size, bold), text smoothing (the system's
+- **View**: font (family, chosen from the installed fonts with the
+  monospaced ones first; size; bold), text smoothing (the system's
   choice, subpixel or grayscale, for every window), overview bar, line
   numbers, and hiding ANSI colour
   sequences (`ESC[…m`) that some programs write for terminals; the tabs'
@@ -351,7 +363,9 @@ it. Ctrl+N adds a tab; the text of the current tab has the keyboard focus.
   number of recent files, the encoding of new files, the external editor of
   **Edit > Open in Editor**, and how files are watched for changes
   (notifications, checking at an interval, or both).
-- **Shortcuts**: a primary and a secondary key for every action.
+- **Shortcuts**: a primary and a secondary key for every action. Type in the
+  box at the top to show only the actions whose name or key contains the
+  text; the pencil changes a key, the × clears it.
 
 Each colour option shows the colour in use; **Default** goes back to the
 style's own colour. Settings that only apply when another is on (the log
