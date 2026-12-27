@@ -206,6 +206,12 @@ impl Crawler {
         }
     }
 
+    /// The position of the selection in the view that has (or last had)
+    /// the focus, for the status line.
+    pub(crate) fn position_status(&self, cx: &gpui::App) -> Option<String> {
+        self.target_view(self.target).read(cx).position_status(cx)
+    }
+
     /// Quick find works on the log view that has (or last had) the focus.
     pub(crate) fn update_target(&mut self, window: &Window, cx: &mut Context<Self>) {
         if self.filtered.focus_handle(cx).contains_focused(window, cx) {

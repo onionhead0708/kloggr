@@ -61,6 +61,9 @@ Differences from klogg are listed in [`docs/decisions.md`](docs/decisions.md).
 
 Download a package from the
 [releases page](https://github.com/onionhead0708/kloggr/releases).
+Each release has a `SHA256SUMS` file with the packages' checksums; in the
+folder of the downloads, `sha256sum -c SHA256SUMS --ignore-missing` checks
+them (`shasum -a 256 -c` on macOS, `Get-FileHash` in PowerShell).
 
 ### Linux
 

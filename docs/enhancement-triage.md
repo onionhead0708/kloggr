@@ -377,10 +377,243 @@ Not done:
 |---|---|---|
 | 60 | Clear without asking | On hold: commented on the issue and closed it as not planned (Ctrl+X risk; #61 preferred) |
 
+## 5. Second batch of low-effort issues
+
+Date: 2026-12-27. The ten suggested after the first batch: #82, #75, #65, #64,
+#50, #46, #40, #36, #35 and #6. None turned out bigger than expected, so
+#58, #34 and #79 were not swapped in. Same format as section 2; estimates
+include tests and docs.
+
+---
+
+### #82 Checksums and signatures for release packages
+
+**Now.** `release.yml`'s `publish` job downloads the three platforms' artifacts into
+`packages/` and runs `gh release create … packages/*`. No checksum or signature file.
+
+**Change.** A "Checksums" step in `packages/`: `sha256sum -- * > SHA256SUMS`, uploaded
+with the packages. README: how to check (`sha256sum -c SHA256SUMS --ignore-missing`,
+`shasum -a 256 -c`, `Get-FileHash`). Signing (GPG or minisign) not done: it needs a
+private key as a repository secret and a published public key.
+
+**Pros.** One step; lets users detect a corrupted or swapped download. Upstream asked for
+it (klogg #590).
+
+**Cons.** A checksum file on the same release page doesn't protect against a compromised
+release, only a signature would. Only testable on the next tag (the command was checked
+locally on dummy files).
+
+**klogg.** No checksums (decisions entry). **Estimate.** ~0.5 h. **Recommendation: do it**
+(checksums now; signing left until a key is set up).
+
+---
+
+### #75 Shorter default polling interval
+
+**Now.** `options::File::poll_interval_ms` defaults to 2000 (klogg's
+`pollingIntervalMs`); the fallback poller in `watch.rs` also uses 2 s. Polling is on by
+default only on Windows.
+
+**Change.** `DEFAULT_POLL_INTERVAL_MS = 1000`, used by both. Saved settings keep their value.
+
+**Pros.** New lines on shares appear twice as fast. A check is a `stat` per file (and reading
+the appended part, which happens anyway), negligible at 1 Hz.
+
+**Cons.** Twice the `stat` calls on slow network shares with many open files; still far
+below anything noticeable. Users who set 2000 explicitly aren't affected, but neither are
+those who kept a saved default (only new settings files get 1000 — acceptable).
+
+**klogg.** Differs (decisions entry). **Estimate.** ~0.5 h. **Recommendation: do it.**
+
+---
+
+### #65 Option to hide the tabs' close buttons
+
+**Now.** `Workspace::render_tabs` always adds a `.suffix(Button "×")` to each tab;
+middle-click and Ctrl+W also close.
+
+**Change.** `view.tab_close_buttons` (default on), a checkbox in Options > View, and the
+suffix only `when` it is on.
+
+**Pros.** Trivial; prevents closing a file (and its search) by a stray click.
+
+**Cons.** One more option; closing then needs Ctrl+W, middle-click or the context menu,
+which the user guide says.
+
+**klogg.** Differs only when turned off (decisions entry). **Estimate.** ~1 h.
+**Recommendation: do it.**
+
+---
+
+### #64 Most-recently-used order for Ctrl+Tab
+
+**Now.** `cycle_tab` moves to `active ± 1`.
+
+**Change.** `general.tabs_mru` (default off, Options > View). The workspace keeps the tabs'
+crawler ids in use order (`activate` moves the shown one to the front). With the option,
+Ctrl+Tab walks that list; while the modifiers stay held (`on_modifiers_changed` on the
+workspace), each Tab goes one further back and the order is frozen; on release, the tab
+reached becomes the most recent. Ctrl+Shift+Tab walks forward. Closed tabs drop out.
+
+**Pros.** The editor/browser behaviour many expect: Ctrl+Tab toggles between the last two
+files.
+
+**Cons.** Depends on modifier-release events; on X11 without a window manager (e.g. Xvfb)
+they only arrive once the window has X focus — fine on real desktops, checked with
+`xdotool windowfocus`. Without the release, each Ctrl+Tab would keep walking further back,
+which is still usable. No visual switcher list (editors show one); could be added later.
+
+**klogg.** Option, off by default (decisions entry). **Estimate.** ~3 h.
+**Recommendation: do it.**
+
+---
+
+### #50 Show column and selection length
+
+**Now.** The status line is one string from `status_of` (path, size, date, lines,
+encoding). The selection lives in each `LogView` (`Selection::{Line, Range, Portion}`).
+
+**Change.** `LogView::position_status`: "Line 12, column 5" after a click (the clicked
+column is kept; a keyboard move has none), "Line 12, column 5, 8 selected" for a portion
+(characters, counted on lines under 256 KiB, else columns), "20 lines selected" for whole
+lines. The crawler asks the view that last had the focus; the workspace shows it at the
+right of the status line.
+
+**Pros.** Asked upstream (#260); helps with fixed-width formats. Cheap: computed at render
+from the selection only.
+
+**Cons.** Columns are display columns (tabs expanded, wide characters two), as everywhere
+in kloggr, which may differ from an editor's byte or character column; the count is in
+characters. Lines in the filtered view are file line numbers.
+
+**klogg.** New information only (decisions entry). **Estimate.** ~2–3 h.
+**Recommendation: do it.**
+
+---
+
+### #46 Show how long ago the file last changed
+
+**Now.** The status line shows the snapshot's modification date (`LogFile::modified`),
+updated on each reload.
+
+**Change.** "changed 12 s ago" / "3 min ago" / "2 h ago" (none from a day on) at the right
+of the status line, from the current tab's snapshot. A 1 s timer in the workspace redraws
+only when the text changes (each second during the first minute, then once a minute).
+
+**Pros.** Tells at a glance whether a followed log is still being written (upstream #34).
+
+**Cons.** The time is the snapshot's: a file whose change isn't noticed (no notifications,
+no polling) looks older than it is — which is also what the date shows. Redraws once a
+second for a minute after each change.
+
+**klogg.** New information (decisions entry). **Estimate.** ~2 h. **Recommendation: do it.**
+
+---
+
+### #40 Color labels: whole-word matching
+
+**Now.** `ColorLabels::compile` makes a `Highlighter::plain_match` (escaped, case
+sensitive) per labelled string.
+
+**Change.** `ColorLabelStyle::whole_words` (per label, default off, a "Whole words" column
+in the highlighters dialog's Color labels tab, saved in `highlighters.toml`).
+`Highlighter::whole_word_match` adds `\b` only on ends that are word characters, so
+`[ERR]` or `id=` still match next to letters.
+
+**Pros.** Labelling `id` no longer lights up `width` and `valid`; upstream #720.
+
+**Cons.** Per label rather than per labelled string (a string doesn't remember how it was
+labelled); klogg's `.conf` can't carry the flag (import leaves it off, export drops it).
+
+**klogg.** Option, off by default (decisions entry). **Estimate.** ~2 h.
+**Recommendation: do it.**
+
+---
+
+### #36 Choose the colours of marks and the selected line
+
+**Now.** `LogView::paint` uses `theme.blue` for mark bullets and overview ticks and
+`theme.selection` (half opacity unfocused) for the selection.
+
+**Change.** `view.mark_color` and `view.selection_color` (`None`: the theme's), colour
+pickers with Default buttons in Options > View, read through `Preferences::mark_color` and
+`Preferences::selection`, like the match and quick-find colours.
+
+**Pros.** Upstream #692, #704; a stronger selection helps on bright screens.
+
+**Cons.** Fixed colours don't follow light/dark switching (same as the other colour
+options; Default goes back to the theme's).
+
+**klogg.** Options, theme colours by default (decisions entry). **Estimate.** ~1.5 h.
+**Recommendation: do it**, together with #35.
+
+---
+
+### #35 Colour marked lines
+
+**Now.** Marked lines only get the bullet (and an overview tick).
+
+**Change.** `view.mark_lines` (default off): rows of marked lines get the mark colour at
+15 % behind the text, painted after whole-line highlighter backgrounds so both show, and
+under matches and the selection.
+
+**Pros.** Marked lines stand out while scrolling (upstream #387, #708). Uses the mark colour
+from #36, so one setting.
+
+**Cons.** Translucent tint can look like a pale selection with the default blue (hence
+15 %, and the mark colour can be changed).
+
+**klogg.** Option, off by default (decisions entry). **Estimate.** ~1 h.
+**Recommendation: do it.**
+
+---
+
+### #6 Keep marks when a file is reloaded
+
+**Now.** View > Reload (F5) calls `Crawler::reindex`; when done, `apply_replaced` replaces
+the `FilteredLines` (marks and matches gone) and re-runs the search only with auto-refresh.
+A file replaced on disk goes the same way.
+
+**Change.** F5 goes through `reload_file`, which marks the reindex `keep`. Then the marks
+below the new line count are put back and the last search runs again even without
+auto-refresh. A replaced, truncated or rotated file still drops both (its lines are other
+lines). A replace arriving during an F5 reindex makes it a plain reindex.
+
+**Pros.** F5 is mostly pressed on the same file; losing marks there is the surprise (glogg
+kept them, upstream #179).
+
+**Cons.** If the file was rewritten with different content between the last check and F5,
+kept marks point at other text. A search on a huge file runs again on each F5 (it did with
+auto-refresh already).
+
+**klogg.** Differs (decisions entry). **Estimate.** ~2 h. **Recommendation: do it.**
+
+---
+
+### Outcome (2026-12-27)
+
+Done as recommended, each with tests, a user-guide update, a `docs/decisions.md` entry and
+the new strings in the translation template:
+
+| # | Issue | What was done |
+|---|---|---|
+| 82 | Release checksums | `SHA256SUMS` added by the release workflow; how to check it in the README; no signatures yet |
+| 75 | Polling interval | Default 1000 ms (`DEFAULT_POLL_INTERVAL_MS`), also for the fallback poller |
+| 65 | Hide tab close buttons | Options > View > **Close buttons on the tabs** (on by default) |
+| 64 | MRU Ctrl+Tab | Options > View > **Ctrl+Tab: most recently used first** (off); holding Ctrl goes further back |
+| 50 | Column and selection length | Right of the status line: line, clicked column, characters or lines selected |
+| 46 | Age of the last change | "changed N s/min/h ago" next to it, for up to a day |
+| 40 | Whole-word color labels | Per label **Whole words** in the highlighters dialog |
+| 36 | Mark and selection colours | Options > View > **Mark colour**, **Selection colour** |
+| 35 | Colour marked lines | Options > View > **Colour the background of marked lines** (off) |
+| 6 | Keep marks on reload | F5 keeps marks inside the file and searches again; replaced files still drop them |
+
+None held or rejected. Low-effort issues still open: #58, #34, #79.
+
 ## 6. Third batch of low-effort issues
 
 Date: 2026-12-27. The last three open low-effort issues, left out of the second batch
-(section 5, in PR #87): #58, #34 and #79. Same format as sections 2 and 5; estimates
+(section 5): #58, #34 and #79. Same format as sections 2 and 5; estimates
 include tests and docs.
 
 ---

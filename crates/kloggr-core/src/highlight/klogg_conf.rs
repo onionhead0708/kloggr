@@ -59,6 +59,7 @@ pub fn import(text: &str) -> HighlighterSets {
                 fore_color: ini.color(&format!("{prefix}/fore_colour")),
                 back_color: ini.color(&format!("{prefix}/back_colour")),
                 cycle: ini.bool(&format!("{prefix}/cycle"), true),
+                whole_words: false,
             };
         }
     }

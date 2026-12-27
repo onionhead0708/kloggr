@@ -18,6 +18,7 @@ use gpui::{
     Styled, Subscription, Task, WeakEntity, Window, actions, div, px,
 };
 use gpui_component::button::{Button, ButtonVariants};
+use gpui_component::h_flex;
 use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::menu::{AppMenuBar, ContextMenuExt};
 use gpui_component::tab::{Tab as GuiTab, TabBar};
@@ -504,6 +505,16 @@ pub struct Workspace {
     _picker: Option<Entity<archives::ArchivePicker>>,
     /// The open file switcher (Ctrl+Shift+O).
     _switcher: Option<Entity<switcher::FileSwitcher>>,
+    /// The tabs' crawlers, most recently used first, for Ctrl+Tab in
+    /// most-recently-used order (Options > General).
+    mru: Vec<EntityId>,
+    /// While Ctrl+Tab is held in that order: the place in `mru` reached.
+    /// The order changes only once the modifiers are released, so that
+    /// pressing Tab again goes further back.
+    mru_cycle: Option<usize>,
+    /// "changed 5 s ago", as last shown; a timer updates it.
+    age: Option<String>,
+    _age_timer: Task<()>,
 }
 
 impl Workspace {
@@ -567,6 +578,26 @@ impl Workspace {
             _extract: None,
             _picker: None,
             _switcher: None,
+            mru: Vec::new(),
+            mru_cycle: None,
+            age: None,
+            _age_timer: cx.spawn(async move |this, cx| {
+                loop {
+                    cx.background_executor()
+                        .timer(std::time::Duration::from_secs(1))
+                        .await;
+                    let alive = this.update(cx, |this, cx| {
+                        let age = this.file_age(cx);
+                        if age != this.age {
+                            this.age = age;
+                            cx.notify();
+                        }
+                    });
+                    if alive.is_err() {
+                        break;
+                    }
+                }
+            }),
             downloading: None,
             download_cancel: Arc::default(),
             _download: None,
@@ -1367,6 +1398,11 @@ impl Workspace {
         self.active = index;
         self.error = None;
         tab.new_data = false;
+        let id = tab.crawler.entity_id();
+        if self.mru_cycle.is_none() {
+            self.mru.retain(|&m| m != id);
+            self.mru.insert(0, id);
+        }
         let focus = tab.crawler.focus_handle(cx);
         window.focus(&focus, cx);
         self.tab_scroll.scroll_to_item(index);
@@ -1428,13 +1464,56 @@ impl Workspace {
 
     fn cycle_tab(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
         let n = self.tabs.len();
-        if n > 0 {
+        if n > 0 && Preferences::get(cx).general.tabs_mru {
+            let order = self.mru_order();
+            let at = self.mru_cycle.unwrap_or(0);
+            let at = if forward {
+                (at + 1) % n
+            } else {
+                (at + n - 1) % n
+            };
+            self.mru = order.clone();
+            self.mru_cycle = Some(at);
+            if let Some(index) = self
+                .tabs
+                .iter()
+                .position(|t| t.crawler.entity_id() == order[at])
+            {
+                self.activate(index, window, cx);
+            }
+        } else if n > 0 {
             let next = if forward {
                 (self.active + 1) % n
             } else {
                 (self.active + n - 1) % n
             };
             self.activate(next, window, cx);
+        }
+    }
+
+    /// The open tabs' crawlers, most recently used first; tabs never shown
+    /// come last, in tab order.
+    fn mru_order(&self) -> Vec<EntityId> {
+        let open: Vec<EntityId> = self.tabs.iter().map(|t| t.crawler.entity_id()).collect();
+        let mut order: Vec<EntityId> = self
+            .mru
+            .iter()
+            .copied()
+            .filter(|id| open.contains(id))
+            .collect();
+        order.extend(open.into_iter().filter(|id| !self.mru.contains(id)));
+        order
+    }
+
+    /// The modifiers of Ctrl+Tab were released: the tab reached becomes the
+    /// most recently used.
+    fn end_mru_cycle(&mut self) {
+        if self.mru_cycle.take().is_some()
+            && let Some(tab) = self.tabs.get(self.active)
+        {
+            let id = tab.crawler.entity_id();
+            self.mru.retain(|&m| m != id);
+            self.mru.insert(0, id);
         }
     }
 
@@ -1579,10 +1658,10 @@ impl Workspace {
     }
 
     /// View > Reload (klogg: `MainWindow::reload`): indexes the current
-    /// file again. Ignored while it is first indexed.
+    /// file again, keeping its marks. Ignored while it is first indexed.
     fn reload(&mut self, cx: &mut Context<Self>) {
         if let Some(crawler) = self.crawler().cloned() {
-            crawler.update(cx, |c, cx| c.reindex(cx));
+            crawler.update(cx, |c, cx| c.reload_file(cx));
         }
     }
 
@@ -1733,6 +1812,26 @@ impl Workspace {
             || crate::i18n::tr(IDLE_STATUS).to_string(),
             |t| t.status.clone(),
         )
+    }
+
+    /// How long ago the current file changed, while under a day (klogg
+    /// issue #34).
+    fn file_age(&self, cx: &App) -> Option<String> {
+        let modified = self.crawler()?.read(cx).log.as_ref()?.modified()?;
+        age_text(std::time::SystemTime::now().duration_since(modified).ok()?)
+    }
+
+    /// The right part of the status line: where the selection is, and how
+    /// long ago the file changed.
+    fn position_status(&self, cx: &App) -> String {
+        let crawler = self.crawler().filter(|_| self.error.is_none());
+        let position = crawler.and_then(|c| c.read(cx).position_status(cx));
+        let age = crawler.and_then(|_| self.file_age(cx));
+        position
+            .into_iter()
+            .chain(age)
+            .collect::<Vec<_>>()
+            .join(" — ")
     }
 
     /// The tab's text: the name the user gave it, else the file name
@@ -1899,6 +1998,8 @@ impl Workspace {
             return None;
         }
         let (accent, drop_bg) = (cx.theme().blue, cx.theme().drop_target);
+        // klogg issue #383: no close buttons, against closing by mistake.
+        let close_buttons = Preferences::get(cx).view.tab_close_buttons;
         let last = self.tabs.len() - 1;
         let tabs = self.tabs.iter().enumerate().map(|(index, tab)| {
             let label = div()
@@ -1951,16 +2052,22 @@ impl Workspace {
                 .on_drop(cx.listener(move |this, dragged: &DraggedTab, window, cx| {
                     this.move_tab(dragged.index, index, window, cx)
                 }))
-                .suffix(
-                    Button::new(("tab-close", index))
-                        .label("×")
-                        .xsmall()
-                        .ghost()
-                        .tooltip(tr!("Close (Ctrl+W)"))
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.close_tab(index, window, cx);
-                        })),
-                )
+                .when(close_buttons, |tab| {
+                    tab.suffix(
+                        div()
+                            .debug_selector(move || format!("tab-close-{index}"))
+                            .child(
+                                Button::new(("tab-close", index))
+                                    .label("×")
+                                    .xsmall()
+                                    .ghost()
+                                    .tooltip(tr!("Close (Ctrl+W)"))
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        this.close_tab(index, window, cx);
+                                    })),
+                            ),
+                    )
+                })
                 .on_mouse_down(
                     MouseButton::Middle,
                     cx.listener(move |this, _, window, cx| this.close_tab(index, window, cx)),
@@ -2159,6 +2266,11 @@ impl Render for Workspace {
             .on_action(
                 cx.listener(|this, _: &PrevTab, window, cx| this.cycle_tab(false, window, cx)),
             )
+            .on_modifiers_changed(cx.listener(|this, e: &gpui::ModifiersChangedEvent, _, _| {
+                if !e.modifiers.modified() {
+                    this.end_mru_cycle();
+                }
+            }))
             .on_drop(cx.listener(Self::drop_paths))
             .drag_over::<ExternalPaths>(move |style, _, _, _| style.bg(drop_bg))
             // Linux: our title bar with the icon, the title and the window
@@ -2181,7 +2293,15 @@ impl Render for Workspace {
             })
             .children(self.render_tabs(cx))
             .child(div().flex_1().min_h_0().child(content))
-            .child(div().px_2().py_1().text_sm().child(self.status()))
+            .child(
+                h_flex()
+                    .px_2()
+                    .py_1()
+                    .gap_4()
+                    .text_sm()
+                    .child(div().flex_1().min_w_0().truncate().child(self.status()))
+                    .child(div().flex_none().child(self.position_status(cx))),
+            )
     }
 }
 
@@ -2232,6 +2352,18 @@ fn status_of(path: &Path, crawler: &Crawler) -> String {
         }
         (None, None) => tr!("{file} — indexing…", file = shown).to_string(),
     }
+}
+
+/// "changed 5 s ago", "changed 3 min ago", "changed 2 h ago"; `None` from
+/// a day on, where the date in the status line says enough.
+fn age_text(age: std::time::Duration) -> Option<String> {
+    let secs = age.as_secs();
+    Some(match secs {
+        0..60 => tr!("changed {count} s ago", count = secs).to_string(),
+        60..3600 => tr!("changed {count} min ago", count = secs / 60).to_string(),
+        3600..86400 => tr!("changed {count} h ago", count = secs / 3600).to_string(),
+        _ => return None,
+    })
 }
 
 /// "2026-11-11 14:02:05", in the local time zone.
@@ -2625,6 +2757,126 @@ mod tests {
     }
 
     #[gpui::test]
+    fn tabs_in_most_recently_used_order(cx: &mut TestAppContext) {
+        let fx = Fixture::new("tabs-mru");
+        let (ws, cx) = workspace(cx, fx.config());
+        for (i, name) in ["a.log", "b.log", "c.log", "d.log"].iter().enumerate() {
+            let path = fx.log(name, i + 1);
+            ws.update_in(cx, |ws, window, cx| ws.open(path, window, cx));
+            wait_indexed(&ws, cx);
+        }
+        cx.update(|_, cx| {
+            let mut o = Preferences::get(cx).clone();
+            o.general.tabs_mru = true;
+            Preferences::set(o, None, cx);
+        });
+        let active = |cx: &mut VisualTestContext| tab_names(&ws, cx).1;
+        let release = |cx: &mut VisualTestContext| {
+            cx.simulate_modifiers_change(gpui::Modifiers::none());
+        };
+        // Used: d (last opened), then a, then c.
+        cx.simulate_keystrokes("secondary-1");
+        cx.simulate_keystrokes("secondary-3");
+        release(cx);
+        assert_eq!(active(cx), 2);
+        // Ctrl+Tab goes back to a; again (Ctrl released) back to c.
+        cx.simulate_keystrokes("ctrl-tab");
+        assert_eq!(active(cx), 0);
+        release(cx);
+        cx.simulate_keystrokes("ctrl-tab");
+        assert_eq!(active(cx), 2);
+        // Holding Ctrl, Tab goes further back: after c (and a before it), d,
+        // then b (not shown since it was opened); Shift goes forward again.
+        cx.simulate_keystrokes("ctrl-tab");
+        assert_eq!(active(cx), 3);
+        cx.simulate_keystrokes("ctrl-tab");
+        assert_eq!(active(cx), 1);
+        cx.simulate_keystrokes("ctrl-shift-tab");
+        assert_eq!(active(cx), 3);
+        release(cx);
+        // d is now the most recent, then a.
+        cx.simulate_keystrokes("ctrl-tab");
+        assert_eq!(active(cx), 0);
+        release(cx);
+        // A closed tab leaves the order.
+        cx.simulate_keystrokes("secondary-w");
+        let names = tab_names(&ws, cx);
+        assert_eq!(names.0, ["b.log", "c.log", "d.log"]);
+        let current = names.1;
+        cx.simulate_keystrokes("ctrl-tab");
+        assert_ne!(active(cx), current);
+        release(cx);
+
+        // Off (klogg): left to right.
+        cx.update(|_, cx| {
+            let mut o = Preferences::get(cx).clone();
+            o.general.tabs_mru = false;
+            Preferences::set(o, None, cx);
+        });
+        cx.simulate_keystrokes("secondary-1 ctrl-tab");
+        assert_eq!(active(cx), 1);
+    }
+
+    #[gpui::test]
+    fn tab_close_buttons_can_be_hidden(cx: &mut TestAppContext) {
+        let fx = Fixture::new("tab-close");
+        let (ws, cx) = workspace(cx, fx.config());
+        for name in ["a.log", "b.log"] {
+            let path = fx.log(name, 1);
+            ws.update_in(cx, |ws, window, cx| ws.open(path, window, cx));
+            wait_indexed(&ws, cx);
+        }
+        let shown = |cx: &mut VisualTestContext| {
+            cx.run_until_parked();
+            [
+                cx.debug_bounds("tab-close-0"),
+                cx.debug_bounds("tab-close-1"),
+            ]
+            .iter()
+            .all(Option::is_some)
+        };
+        assert!(shown(cx));
+        cx.update(|_, cx| {
+            let mut o = Preferences::get(cx).clone();
+            o.view.tab_close_buttons = false;
+            Preferences::set(o, None, cx);
+        });
+        assert!(cx.debug_bounds("tab-close-0").is_none());
+        assert!(cx.debug_bounds("tab-close-1").is_none());
+    }
+
+    #[test]
+    fn file_age() {
+        let s = |secs| age_text(std::time::Duration::from_secs(secs));
+        assert_eq!(s(0).as_deref(), Some("changed 0 s ago"));
+        assert_eq!(s(59).as_deref(), Some("changed 59 s ago"));
+        assert_eq!(s(60).as_deref(), Some("changed 1 min ago"));
+        assert_eq!(s(3599).as_deref(), Some("changed 59 min ago"));
+        assert_eq!(s(7200).as_deref(), Some("changed 2 h ago"));
+        assert_eq!(s(86400), None);
+    }
+
+    #[gpui::test]
+    fn status_line_shows_position_and_age(cx: &mut TestAppContext) {
+        let fx = Fixture::new("position");
+        let path = fx.log("a.log", 3);
+        let (ws, cx) = workspace(cx, fx.config());
+        ws.update_in(cx, |ws, window, cx| ws.open(path, window, cx));
+        wait_indexed(&ws, cx);
+        let status = |cx: &mut VisualTestContext| ws.read_with(cx, |ws, cx| ws.position_status(cx));
+        // Just written: no selection yet, and the age.
+        assert!(status(cx).starts_with("changed "), "{}", status(cx));
+        cx.simulate_keystrokes("j");
+        assert!(
+            status(cx).starts_with("Line 1 — changed "),
+            "{}",
+            status(cx)
+        );
+        cx.simulate_keystrokes("j");
+        assert!(status(cx).starts_with("Line 2 — "), "{}", status(cx));
+    }
+
+    #[gpui::test]
     fn dropping_several_files_opens_a_tab_each(cx: &mut TestAppContext) {
         let fx = Fixture::new("drop-many");
         let (a, b) = (fx.log("a.log", 2), fx.log("b.log", 3));
@@ -2663,7 +2915,25 @@ mod tests {
         let crawler = ws.read_with(cx, |ws, _| ws.crawler().unwrap().clone());
         crawler.update(cx, |c, cx| c.toggle_marks_for_test(1, cx));
 
-        // F5 indexes the file again and drops the marks (klogg: `reload`).
+        // A search without auto-refresh, which finds nothing yet.
+        crawler.update_in(cx, |c, window, cx| {
+            c.set_search_text("^4$", window, cx);
+            c.start_search(window, cx);
+        });
+        let matches = |cx: &mut VisualTestContext| -> Vec<usize> {
+            for _ in 0..500 {
+                cx.run_until_parked();
+                if crawler.read_with(cx, |c, _| !c.is_searching()) {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            crawler.read_with(cx, |c, cx| c.filter().read(cx).matches().iter().collect())
+        };
+        assert!(matches(cx).is_empty());
+
+        // F5 indexes the file again. Unlike klogg (`reload`), it keeps the
+        // marks and searches again (kloggr #6).
         // (Appended: Windows refuses to rewrite a mapped file.)
         let mut file = std::fs::OpenOptions::new()
             .append(true)
@@ -2675,7 +2945,22 @@ mod tests {
         cx.run_until_parked();
         assert_eq!(wait_indexed(&ws, cx), 5);
         assert!(ws.read_with(cx, |ws, _| ws.status().contains("5 lines")));
-        assert!(crawler.read_with(cx, |c, cx| c.filter().read(cx).marks().is_empty()));
+        let marks = |cx: &mut VisualTestContext| -> Vec<usize> {
+            crawler.read_with(cx, |c, cx| c.filter().read(cx).marks().iter().collect())
+        };
+        assert_eq!(marks(cx), [1]);
+        assert_eq!(matches(cx), [4]);
+        // A replaced file drops them, as in klogg.
+        crawler.update(cx, |c, cx| c.reindex(cx));
+        for _ in 0..500 {
+            cx.run_until_parked();
+            if crawler.read_with(cx, |c, _| c.reindex_percent().is_none()) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(marks(cx).is_empty());
+        assert!(matches(cx).is_empty());
         assert!(ws.read_with(cx, |ws, cx| {
             menu_labels_of(ws, cx).contains(&"Reload".to_owned())
         }));

@@ -712,36 +712,50 @@ impl HighlightersEditor {
             .child(div().w(px(260.)).child(tr!("Name")))
             .child(div().w(px(90.)).child(tr!("Foreground")))
             .child(div().w(px(90.)).child(tr!("Background")))
-            .child(div().child(tr!("Ctrl+D cycle")));
-        let rows = (0..COLOR_LABELS).map(|i| {
-            let (fore, back) = &self.label_colors[i];
-            let cycle = self.sets.color_labels[i].cycle;
-            h_flex()
-                .gap_3()
-                .child(
-                    div()
-                        .w(px(260.))
-                        .child(Input::new(&self.label_names[i]).small()),
-                )
-                .child(
-                    div()
-                        .w(px(90.))
-                        .child(ColorPicker::new(&fore.state).small()),
-                )
-                .child(
-                    div()
-                        .w(px(90.))
-                        .child(ColorPicker::new(&back.state).small()),
-                )
-                .child(
-                    Checkbox::new(("cycle", i))
-                        .checked(cycle)
-                        .on_click(cx.listener(move |this, checked: &bool, _, cx| {
-                            this.sets.color_labels[i].cycle = *checked;
-                            cx.notify();
-                        })),
-                )
-        });
+            .child(div().w(px(90.)).child(tr!("Ctrl+D cycle")))
+            .child(div().child(tr!("Whole words")));
+        let rows =
+            (0..COLOR_LABELS).map(|i| {
+                let (fore, back) = &self.label_colors[i];
+                let cycle = self.sets.color_labels[i].cycle;
+                let whole_words = self.sets.color_labels[i].whole_words;
+                h_flex()
+                    .gap_3()
+                    .child(
+                        div()
+                            .w(px(260.))
+                            .child(Input::new(&self.label_names[i]).small()),
+                    )
+                    .child(
+                        div()
+                            .w(px(90.))
+                            .child(ColorPicker::new(&fore.state).small()),
+                    )
+                    .child(
+                        div()
+                            .w(px(90.))
+                            .child(ColorPicker::new(&back.state).small()),
+                    )
+                    .child(
+                        div().w(px(90.)).child(
+                            Checkbox::new(("cycle", i))
+                                .checked(cycle)
+                                .on_click(cx.listener(move |this, checked: &bool, _, cx| {
+                                    this.sets.color_labels[i].cycle = *checked;
+                                    cx.notify();
+                                })),
+                        ),
+                    )
+                    .child(
+                        Checkbox::new(("whole-words", i))
+                            .checked(whole_words)
+                            .tooltip(tr!("Don't colour the text inside longer words"))
+                            .on_click(cx.listener(move |this, checked: &bool, _, cx| {
+                                this.sets.color_labels[i].whole_words = *checked;
+                                cx.notify();
+                            })),
+                    )
+            });
         v_flex().gap_2().child(header).children(rows)
     }
 }

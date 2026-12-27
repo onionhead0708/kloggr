@@ -61,6 +61,10 @@ pub struct General {
     /// The interface's language, a BCP 47 tag such as `"de"`; `None`: the
     /// system's (klogg: `language`). Applies from the next start.
     pub language: Option<String>,
+    /// Ctrl+Tab goes to the tab used before, in most-recently-used order,
+    /// instead of the next tab to the right (klogg issue #214; klogg cycles
+    /// left to right).
+    pub tabs_mru: bool,
 }
 
 impl Default for General {
@@ -72,6 +76,7 @@ impl Default for General {
             log_file: false,
             log_level: LogLevel::Info,
             language: None,
+            tabs_mru: false,
         }
     }
 }
@@ -209,6 +214,20 @@ pub struct View {
     pub filtered_height: f32,
     /// klogg: `view.hideAnsiColorSequences`.
     pub hide_ansi: bool,
+    /// A close button on every tab (klogg always has them; issue #383).
+    /// Middle-click and Ctrl+W close tabs either way.
+    pub tab_close_buttons: bool,
+    /// The colour of mark bullets (klogg: a fixed blue); `None`: the
+    /// theme's blue.
+    #[serde(with = "crate::highlight::color::optional")]
+    pub mark_color: Option<Color>,
+    /// Marked lines also get a background of the mark colour (klogg issues
+    /// #387, #708; klogg only draws the bullet).
+    pub mark_lines: bool,
+    /// The background of the selection (klogg: the palette's highlight);
+    /// `None`: the theme's.
+    #[serde(with = "crate::highlight::color::optional")]
+    pub selection_color: Option<Color>,
 }
 
 impl Default for View {
@@ -225,6 +244,10 @@ impl Default for View {
             text_wrap: false,
             filtered_height: 260.,
             hide_ansi: false,
+            tab_close_buttons: true,
+            mark_color: None,
+            mark_lines: false,
+            selection_color: None,
         }
     }
 }
@@ -251,7 +274,8 @@ pub struct File {
     /// (klogg: `filewatch.usePolling`, on by default on Windows): for network
     /// shares and mounts where notifications don't arrive.
     pub poll: bool,
-    /// klogg: `filewatch.pollingIntervalMs`.
+    /// klogg: `filewatch.pollingIntervalMs`, 2000 there; 1000 in kloggr
+    /// (`docs/decisions.md`).
     pub poll_interval_ms: u32,
     /// The encoding of files opened for the first time, by name; `None`:
     /// detected (klogg: `defaultView.encodingMib`, "Auto").
@@ -266,6 +290,11 @@ pub struct File {
 /// `PollIntervalMax`).
 pub const POLL_INTERVAL_MS: std::ops::RangeInclusive<u32> = 10..=3_600_000;
 
+/// The default polling interval: half klogg's 2 s, so that a log on a share
+/// shows new lines within a second. Checking is a `stat` and, if the file
+/// grew, reading the new part.
+pub const DEFAULT_POLL_INTERVAL_MS: u32 = 1000;
+
 impl Default for File {
     fn default() -> Self {
         Self {
@@ -275,7 +304,7 @@ impl Default for File {
             extract_without_confirmation: false,
             native_watch: true,
             poll: cfg!(windows),
-            poll_interval_ms: 2000,
+            poll_interval_ms: DEFAULT_POLL_INTERVAL_MS,
             default_encoding: None,
             editor: None,
         }
@@ -387,6 +416,12 @@ mod tests {
         assert!(o.file.extract_archives && !o.file.extract_without_confirmation);
         assert_eq!(o.file.editor, None);
         assert_eq!(o.new_file_context(), FileContext::default());
+        // Not klogg's 2000 ms (`docs/decisions.md`).
+        assert_eq!(o.file.poll_interval_ms, 1000);
+        assert!(POLL_INTERVAL_MS.contains(&o.file.poll_interval_ms));
+        assert!(o.view.tab_close_buttons && !o.general.tabs_mru);
+        assert!(!o.view.mark_lines && o.view.mark_color.is_none());
+        assert!(o.view.selection_color.is_none());
     }
 
     #[test]
@@ -413,6 +448,11 @@ mod tests {
         o.file.editor = Some("code -g {file}:{line}".into());
         o.view.text_rendering = TextRendering::Grayscale;
         o.search.highlight_color = Color::parse("#80c0c0c0");
+        o.view.mark_color = Color::parse("#ff8000");
+        o.view.selection_color = Color::parse("#ff4060c0");
+        o.view.mark_lines = true;
+        o.view.tab_close_buttons = false;
+        o.general.tabs_mru = true;
         o.shortcuts
             .insert("logview.mark".into(), vec!["ctrl-m".into(), "m".into()]);
         o.shortcuts.insert("quickfind.open".into(), vec![]);
