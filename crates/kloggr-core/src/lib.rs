@@ -12,6 +12,7 @@
 //! - [`selection`]: line / range / portion selection (klogg: `Selection`)
 //! - [`viewport`]: scroll position in lines and columns
 //! - [`settings`]: persistent session state, recent files (klogg: `RecentFiles`)
+//! - [`raw_path`]: file names that aren't valid Unicode, kept losslessly
 //! - [`scratch`]: the scratchpad's transformations (klogg: `ScratchPad`)
 //! - [`searches`]: search history and predefined filters (klogg: `SavedSearches`,
 //!   `PredefinedFiltersCollection`)
@@ -39,6 +40,7 @@ pub mod instance;
 pub mod line_index;
 pub mod options;
 mod qt_ini;
+pub mod raw_path;
 pub mod scratch;
 pub mod search;
 pub mod searches;

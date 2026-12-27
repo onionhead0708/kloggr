@@ -41,10 +41,33 @@ pub const APP_ID: &str = "kloggr";
 /// The log file of this run, if one is written (shown in Help > About).
 pub(crate) static LOG_FILE: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
 
+/// A release build on Windows is a GUI program, started without a console:
+/// to show `--help` or a command-line error in the console it was started
+/// from, attach to that console first (variar/klogg#299). Output already
+/// redirected to a file or pipe keeps going there.
+#[cfg(all(windows, not(debug_assertions)))]
+fn attach_parent_console() {
+    const ATTACH_PARENT_PROCESS: u32 = u32::MAX;
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn AttachConsole(process_id: u32) -> i32;
+    }
+    // SAFETY: a plain Win32 call; it fails harmlessly without a parent
+    // console or when the process already has one.
+    unsafe {
+        AttachConsole(ATTACH_PARENT_PROCESS);
+    }
+}
+
+/// Elsewhere stdout is already the terminal's, if any.
+#[cfg(not(all(windows, not(debug_assertions))))]
+fn attach_parent_console() {}
+
 fn main() {
     let args = match Args::parse(std::env::args_os().skip(1)) {
         Ok(args) => args,
         Err(message) => {
+            attach_parent_console();
             println!("{message}");
             return;
         }

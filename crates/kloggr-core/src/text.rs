@@ -86,20 +86,215 @@ pub fn byte_at_column(display: &str, col: usize) -> usize {
 /// character alone (with the zero-width characters that follow), so that a
 /// glyph wider or narrower than its columns can't shift the rest.
 pub fn grid_segments(display: &str) -> Vec<(usize, Range<usize>)> {
+    segments(display, |c| width(c) > 1)
+}
+
+/// [`grid_segments`], with each character for which `alone` is true in a
+/// piece of its own.
+fn segments(display: &str, alone: impl Fn(char) -> bool) -> Vec<(usize, Range<usize>)> {
     let mut out: Vec<(usize, Range<usize>)> = Vec::new();
-    let mut wide_open = false;
+    let mut closed = false;
     for (col, i, c) in cells(display) {
         let end = i + c.len_utf8();
+        let single = alone(c);
         match (width(c), out.last_mut()) {
             (0, Some(last)) => last.1.end = end,
-            (1, Some(last)) if !wide_open => last.1.end = end,
-            (w, _) => {
+            (1, Some(last)) if !closed && !single => last.1.end = end,
+            _ => {
                 out.push((col, i..end));
-                wide_open = w > 1;
+                closed = single;
             }
         }
     }
     out
+}
+
+/// A piece of a [`VisualLine`] to draw.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Piece {
+    /// The visual column where it starts.
+    pub col: usize,
+    /// Its bytes in the displayed text.
+    pub bytes: Range<usize>,
+    /// A character drawn instead of the piece's first one: the mirror image
+    /// of a bracket in right-to-left text, `(` for `)` (of the same length
+    /// in UTF-8).
+    pub mirror: Option<char>,
+}
+
+/// The mirror image of `c` in right-to-left text, if any and of the same
+/// length in UTF-8 (so that colour runs still line up).
+fn mirror(c: char) -> Option<char> {
+    unicode_bidi_mirroring::get_mirrored(c).filter(|m| m.len_utf8() == c.len_utf8())
+}
+
+/// A displayed text in visual order (variar/klogg#839): right-to-left
+/// scripts (Hebrew, Arabic) reordered by the Unicode bidirectional
+/// algorithm, with a left-to-right paragraph direction, as a log reads.
+///
+/// Columns stay logical everywhere else (selection, matches, highlighters);
+/// this maps them to the visual columns where they are drawn, and back for
+/// the mouse. Text without right-to-left characters is left as it is, at
+/// no cost but a scan.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VisualLine {
+    /// Pieces to draw, like [`grid_segments`]. Each piece is all
+    /// left-to-right or all right-to-left: the text shaper draws a
+    /// right-to-left piece right to left (and joins Arabic letters), so it
+    /// is given in logical order. Brackets in right-to-left text are pieces
+    /// of their own, mirrored here: shapers don't all mirror them.
+    pub pieces: Vec<Piece>,
+    /// Visual column of each logical column; `None` when they are the same.
+    to_visual: Option<Vec<usize>>,
+    /// The inverse of `to_visual`.
+    to_logical: Vec<usize>,
+}
+
+impl VisualLine {
+    /// Lays out `display` (as from [`window`]). Nothing moves across the
+    /// columns in `breaks` (the frozen columns' separator).
+    pub fn new(display: &str, breaks: &[usize]) -> Self {
+        use unicode_bidi::{BidiClass, BidiInfo, Level, bidi_class};
+
+        if !needs_bidi(display) {
+            return Self {
+                pieces: grid_segments(display)
+                    .into_iter()
+                    .map(|(col, bytes)| Piece {
+                        col,
+                        bytes,
+                        mirror: None,
+                    })
+                    .collect(),
+                to_visual: None,
+                to_logical: Vec::new(),
+            };
+        }
+        let cells: Vec<(usize, usize, char)> = cells(display).collect();
+        let total = cells.last().map_or(0, |&(col, _, c)| col + width(c));
+        // The logical column where the char at `byte` starts.
+        let col_at = |byte: usize| match cells.binary_search_by_key(&byte, |&(_, i, _)| i) {
+            Ok(k) => cells[k].0,
+            Err(k) => cells.get(k).map_or(total, |c| c.0),
+        };
+        let mut bounds: Vec<usize> = breaks
+            .iter()
+            .map(|&col| byte_at_column(display, col))
+            .collect();
+        bounds.push(display.len());
+        bounds.sort_unstable();
+
+        let mut pieces = Vec::new();
+        let mut to_visual: Vec<usize> = (0..total).collect();
+        let mut start = 0;
+        for end in bounds {
+            if end <= start {
+                continue;
+            }
+            let chunk = &display[start..end];
+            let info = BidiInfo::new(chunk, Some(Level::ltr()));
+            for para in &info.paragraphs {
+                let (levels, runs) = info.visual_runs(para, para.range.clone());
+                let mut v = col_at(start + para.range.start);
+                for run in runs {
+                    let (bs, be) = (start + run.start, start + run.end);
+                    let (a, e) = (col_at(bs), col_at(be));
+                    let rtl = levels[run.start].is_rtl();
+                    let text = &display[bs..be];
+                    // A character against the run's direction (under an
+                    // override) stands alone, or the shaper would reorder it
+                    // again.
+                    let pieces_of = if rtl {
+                        segments(text, |c| {
+                            width(c) > 1 || mirror(c).is_some() || bidi_class(c) == BidiClass::L
+                        })
+                    } else {
+                        segments(text, |c| {
+                            width(c) > 1 || matches!(bidi_class(c), BidiClass::R | BidiClass::AL)
+                        })
+                    };
+                    for (c, bytes) in pieces_of {
+                        let from = a + c;
+                        let to = from
+                            + display[bs..be][bytes.clone()]
+                                .chars()
+                                .map(width)
+                                .sum::<usize>();
+                        let at = if rtl { v + (e - to) } else { v + (from - a) };
+                        let first = text[bytes.clone()].chars().next();
+                        pieces.push(Piece {
+                            col: at,
+                            mirror: first.filter(|_| rtl).and_then(mirror),
+                            bytes: bs + bytes.start..bs + bytes.end,
+                        });
+                        for (visual, col) in to_visual[from..to].iter_mut().zip(from..) {
+                            *visual = if rtl {
+                                v + (e - 1 - col)
+                            } else {
+                                v + (col - a)
+                            };
+                        }
+                    }
+                    v += e - a;
+                }
+            }
+            start = end;
+        }
+        pieces.sort_by_key(|p| p.col);
+        let mut to_logical = vec![0; total];
+        for (logical, &visual) in to_visual.iter().enumerate() {
+            to_logical[visual] = logical;
+        }
+        Self {
+            pieces,
+            to_visual: Some(to_visual),
+            to_logical,
+        }
+    }
+
+    /// Whether anything was reordered.
+    pub fn is_reordered(&self) -> bool {
+        self.to_visual.is_some()
+    }
+
+    /// The visual column ranges `(from, to)` where logical columns
+    /// `from..to` are drawn: one range, or several where the text was
+    /// reordered. Columns past the text stay where they are.
+    pub fn visual_ranges(&self, from: usize, to: usize) -> Vec<(usize, usize)> {
+        let Some(map) = &self.to_visual else {
+            return vec![(from, to)];
+        };
+        let n = map.len();
+        let mut cols: Vec<usize> = (from.min(n)..to.min(n)).map(|c| map[c]).collect();
+        cols.sort_unstable();
+        let mut out: Vec<(usize, usize)> = Vec::new();
+        let mut push = |a: usize, b: usize| match out.last_mut() {
+            Some(last) if last.1 == a => last.1 = b,
+            _ => out.push((a, b)),
+        };
+        for c in cols {
+            push(c, c + 1);
+        }
+        if to > n {
+            push(from.max(n), to);
+        }
+        out
+    }
+
+    /// The logical column drawn at visual column `visual`.
+    pub fn logical_column(&self, visual: usize) -> usize {
+        self.to_logical.get(visual).copied().unwrap_or(visual)
+    }
+}
+
+/// Whether `display` holds characters that the bidirectional algorithm
+/// can move: right-to-left letters, Arabic digits or right-to-left
+/// embeddings.
+fn needs_bidi(display: &str) -> bool {
+    use unicode_bidi::BidiClass::{AL, AN, R, RLE, RLI, RLO};
+    display.chars().any(|c| {
+        c >= '\u{590}' && matches!(unicode_bidi::bidi_class(c), R | AL | AN | RLE | RLI | RLO)
+    })
 }
 
 /// The whole line as displayed (klogg: `getExpandedLineString`).
@@ -425,6 +620,85 @@ mod tests {
         assert_eq!(slice_columns("a日本b", 1..5), "日本");
         assert_eq!(slice_columns("a日本b", 2..6), "本b", "starts inside 日");
         assert_eq!(slice_columns("cafe\u{301} x", 0..4), "cafe\u{301}");
+    }
+
+    #[test]
+    fn right_to_left_text_is_reordered() {
+        // No right-to-left text: as before.
+        let plain = VisualLine::new("ab 日本", &[]);
+        assert!(!plain.is_reordered());
+        let tuples = |v: &VisualLine| -> Vec<(usize, Range<usize>)> {
+            v.pieces.iter().map(|p| (p.col, p.bytes.clone())).collect()
+        };
+        assert_eq!(tuples(&plain), grid_segments("ab 日本"));
+        assert_eq!(plain.visual_ranges(1, 3), [(1, 3)]);
+        assert_eq!(plain.logical_column(4), 4);
+
+        // Hebrew between Latin words: the Hebrew word reads right to left.
+        let s = "ab אבג cd";
+        let v = VisualLine::new(s, &[]);
+        assert!(v.is_reordered());
+        let heb = 3..9; // the bytes of אבג
+        assert_eq!(tuples(&v), [(0, 0..3), (3, heb), (6, 9..12)]);
+        assert_eq!(v.visual_ranges(3, 4), [(5, 6)], "א is drawn rightmost");
+        assert_eq!(v.visual_ranges(3, 5), [(4, 6)]);
+        assert_eq!(v.visual_ranges(0, 9), [(0, 9)]);
+        assert_eq!(v.visual_ranges(7, 20), [(7, 20)], "past the text");
+        assert_eq!(v.logical_column(5), 3);
+        assert_eq!(v.logical_column(3), 5);
+        assert_eq!(v.logical_column(30), 30);
+
+        // Numbers in right-to-left text keep their order: "א 12 ב" is
+        // drawn "ב 12 א".
+        let v = VisualLine::new("א 12 ב", &[]);
+        let drawn: Vec<usize> = (0..6).map(|c| v.logical_column(c)).collect();
+        assert_eq!(drawn, [5, 4, 2, 3, 1, 0]);
+        assert_eq!(v.visual_ranges(2, 4), [(2, 4)]);
+
+        // Frozen columns: each side is reordered on its own.
+        let v = VisualLine::new("אבגד", &[2]);
+        let drawn: Vec<usize> = (0..4).map(|c| v.logical_column(c)).collect();
+        assert_eq!(drawn, [1, 0, 3, 2]);
+
+        // Combining marks stay with their letter; Arabic is one piece for
+        // the shaper to join.
+        let v = VisualLine::new("x سلام", &[]);
+        assert_eq!(tuples(&v), [(0, 0..2), (2, 2..10)]);
+        let v = VisualLine::new("שָׁ ל", &[]);
+        let drawn: Vec<usize> = (0..3).map(|c| v.logical_column(c)).collect();
+        assert_eq!(drawn, [2, 1, 0]);
+
+        // Brackets in right-to-left text are mirrored: "(123)" still reads
+        // "(123)" (the Arabic letters are listed one per column here; the
+        // shaper draws each word right to left).
+        let s = "WARN مرحبا (123) done";
+        let v = VisualLine::new(s, &[]);
+        let chars: Vec<char> = s.chars().collect();
+        let mut drawn: Vec<char> = (0..chars.len())
+            .map(|c| chars[v.logical_column(c)])
+            .collect();
+        for p in &v.pieces {
+            if let Some(m) = p.mirror {
+                drawn[p.col] = m;
+            }
+        }
+        let drawn: String = drawn.into_iter().collect();
+        assert_eq!(drawn, "WARN (123) ابحرم done");
+        assert!(v.pieces.iter().filter(|p| p.mirror.is_some()).count() == 2);
+
+        // Overrides: letters against the forced direction are drawn one by
+        // one, in the forced order.
+        // (The controls themselves are zero-width pieces.)
+        let v = VisualLine::new("\u{202d}אב\u{202c}", &[]);
+        assert_eq!(tuples(&v), [(0, 0..3), (0, 3..5), (1, 5..7), (2, 7..10)]);
+        assert_eq!(v.logical_column(0), 0);
+        let v = VisualLine::new("\u{202e}ab\u{202c}", &[]);
+        let letters: Vec<(usize, Range<usize>)> = tuples(&v)
+            .into_iter()
+            .filter(|(_, b)| b.len() == 1)
+            .collect();
+        assert_eq!(letters, [(0, 4..5), (1, 3..4)], "b, then a");
+        assert_eq!(v.logical_column(0), 1);
     }
 
     #[test]

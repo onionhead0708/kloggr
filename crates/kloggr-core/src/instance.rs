@@ -9,7 +9,8 @@
 //! first kloggr crashed) just fails to connect: the new kloggr takes over.
 //!
 //! The message is text: the token, then one absolute path per line, then an
-//! empty line. The answer is `ok`.
+//! empty line. The answer is `ok`. A path that isn't valid Unicode is sent
+//! in [`crate::raw_path::encode`]'s escaped form, so it arrives intact.
 
 use std::hash::{BuildHasher, Hasher};
 use std::io::{BufRead, BufReader, Write};
@@ -37,7 +38,7 @@ pub fn send_to_running(config_dir: &Path, files: &[PathBuf]) -> std::io::Result<
         let file = std::path::absolute(file).unwrap_or_else(|_| file.clone());
         // A path with a line break can't be sent; such names don't occur
         // in practice.
-        let file = file.to_string_lossy();
+        let file = crate::raw_path::encode(&file);
         if !file.contains(['\n', '\r']) {
             message += &file;
             message.push('\n');
@@ -105,7 +106,10 @@ impl Server {
             if line.is_empty() {
                 break;
             }
-            files.push(PathBuf::from(line));
+            match crate::raw_path::decode(line) {
+                Some(file) => files.push(file),
+                None => tracing::warn!("ignored a malformed path from another kloggr: {line}"),
+            }
         }
         (&stream).write_all(b"ok\n")?;
         Ok(Some(files))
@@ -235,10 +239,14 @@ mod tests {
 
         let relative = PathBuf::from("logs/app.log");
         let absolute = PathBuf::from("/var/log/syslog");
-        assert!(send_to_running(&dir.0, &[relative.clone(), absolute.clone()]).unwrap());
+        // variar/klogg#223: a name that isn't valid Unicode arrives intact.
+        let odd = crate::raw_path::tests::odd_path();
+        assert!(
+            send_to_running(&dir.0, &[relative.clone(), absolute.clone(), odd.clone()]).unwrap()
+        );
         let got = rx.recv_timeout(Duration::from_secs(5)).unwrap();
         // (On Windows "/var/log/syslog" gets the current drive.)
-        let expected = [&relative, &absolute].map(|p| std::path::absolute(p).unwrap());
+        let expected = [&relative, &absolute, &odd].map(|p| std::path::absolute(p).unwrap());
         assert_eq!(got, expected);
         // No files: the running kloggr is just asked to show itself.
         assert!(send_to_running(&dir.0, &[]).unwrap());

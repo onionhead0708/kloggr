@@ -8,6 +8,36 @@ Newest first. Each entry gives the date, what klogg does, what kloggr does, and 
 
 ---
 
+## 2026-12-27: Right-to-left text in visual order, in a left-to-right line
+
+**klogg:** draws each line with Qt, chunk by chunk; highlighted right-to-left text comes out mangled (variar/klogg#839).
+
+**kloggr:** each visible line is laid out with the Unicode bidirectional algorithm, with the paragraph direction always left to right: a Hebrew or Arabic run reads right to left, numbers in it left to right, and the line stays left-aligned with its timestamp first. Columns stay logical for selection, search matches, quick find and highlighters, and are mapped to where the characters are drawn (a logical range over mixed text can become several drawn ranges). The frozen columns and the rest of the line are laid out separately. Each right-to-left run is shaped as one piece, so Arabic letters join.
+
+**Why:** log lines are left-to-right records even when a message is in a right-to-left language; detecting the direction per line would move timestamps and line layout around from line to line.
+
+**Code:** `kloggr_core::text::VisualLine`, used by the log view's paint and hit testing.
+
+## 2026-12-27: File names that aren't valid Unicode
+
+**klogg:** stores paths as Qt strings, which can't hold such names (variar/klogg#223).
+
+**kloggr:** a path that is valid Unicode is written as a string in `session.toml`, as before; any other path is written as an array of its raw units (bytes on Unix, UTF-16 units on Windows), and the single-instance message sends it as `%` and the units in hexadecimal. Such files can be opened, remembered and handed to the running kloggr.
+
+**Why:** TOML strings must be Unicode, so one such open file used to make saving the whole session fail. Arrays keep old session files readable and Unicode paths readable by hand.
+
+**Code:** `kloggr_core::raw_path`.
+
+## 2026-12-27: Predefined filters that are boolean expressions
+
+**klogg:** in boolean mode, checking a predefined filter puts its pattern in quotes, which breaks a filter that is itself a boolean expression such as `("a") and not("b")` (variar/klogg#847).
+
+**kloggr:** a filter whose pattern parses as a boolean search is used as it is, in parentheses, so that it combines with `or`; other filters are quoted as in klogg. The Filters drop-down still shows which filters the search is made of.
+
+**Why:** a filter is saved to be reused as written.
+
+**Code:** `kloggr_core::searches::filter_piece`.
+
 ## 2026-12-27: Linux title bar with the icon and title, menus on their own row
 
 **klogg:** Qt's native title bar, with the menu bar under it on Windows and Linux.
@@ -485,7 +515,7 @@ klogg also has a digits buffer: `[number] g` jumps to a line, and `[number] j/k`
 **klogg:** ships an .msi and a portable .zip for Windows, and a .dmg for macOS. Its macOS app is unsigned too.
 
 **kloggr:**
-- Windows: `kloggr.exe` carries the icon and has no console window in release builds. Packages are a portable .zip and an .msi made with WiX 5 (per-machine, Start menu shortcut, upgrades in place). Not code-signed.
+- Windows: `kloggr.exe` carries the icon and has no console window in release builds; `--help` and command-line errors attach to the console it was started from, if any (variar/klogg#299). Packages are a portable .zip and an .msi made with WiX 5 (per-machine, Start menu shortcut, upgrades in place). Not code-signed.
 - macOS: one universal `kloggr.app` (Apple Silicon and Intel) in a .dmg, ad-hoc signed only: no Developer ID, no notarization. The README explains how to allow it.
 - The X11/Wayland primary selection only exists on Linux and FreeBSD; elsewhere selecting text no longer touches it.
 - macOS doesn't yet open files from Finder (*Open With*): it would need GPUI's open-URL events and document types in `Info.plist`.
