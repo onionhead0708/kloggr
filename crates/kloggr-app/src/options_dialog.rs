@@ -12,16 +12,19 @@ use gpui::{
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::checkbox::Checkbox;
 use gpui_component::color_picker::{ColorPicker, ColorPickerEvent, ColorPickerState};
-use gpui_component::input::{Input, InputState};
+use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_component::radio::{Radio, RadioGroup};
+use gpui_component::select::{Select, SelectState};
 use gpui_component::tab::{Tab, TabBar};
 use gpui_component::{ActiveTheme, Disableable, Sizable, WindowExt, h_flex, v_flex};
 use kloggr_core::encoding;
 use kloggr_core::highlight::Color;
 use kloggr_core::options::{LogLevel, Options, Style, TextRendering};
 
+use crate::fonts::{self, FontList};
 use crate::highlighters::hsla;
+use crate::icons::Lucide;
 use crate::key_capture;
 use crate::preferences::Preferences;
 use crate::saved_searches::SavedSearches;
@@ -59,18 +62,23 @@ fn slots(keys: &[String]) -> [Option<String>; 2] {
 pub struct OptionsEditor {
     options: Options,
     tab: usize,
-    font_family: Entity<InputState>,
+    /// The installed fonts, monospace first (issue #105).
+    font_family: Entity<SelectState<fonts::FontItems>>,
     font_size: Entity<InputState>,
     recent_files: Entity<InputState>,
     poll_interval: Entity<InputState>,
     editor: Entity<InputState>,
     /// klogg: "Search history size" (kept with the history).
     history_size: Entity<InputState>,
+    /// Quick find counts up to this many occurrences (issue #96).
+    count_limit: Entity<InputState>,
     search_color: Entity<ColorPickerState>,
     quickfind_color: Entity<ColorPickerState>,
     mark_color: Entity<ColorPickerState>,
     selection_color: Entity<ColorPickerState>,
     shortcuts: Vec<ShortcutRow>,
+    /// Filters the Shortcuts tab on the action or the key (issue #106).
+    shortcut_filter: Entity<InputState>,
     /// Why the last Apply was refused.
     error: Option<String>,
     /// The open key dialog (see [`key_capture::open`]).
@@ -94,12 +102,38 @@ impl OptionsEditor {
             };
         let theme_font = cx.theme().mono_font_family.to_string();
         let theme_size = f32::from(cx.theme().mono_font_size).to_string();
-        let font_family = input(
-            options.view.font_family.clone().unwrap_or_default(),
-            &theme_font,
-            window,
-            cx,
-        );
+        let current_font = options.view.font_family.clone();
+        let font_items =
+            |list: &fonts::FontList| fonts::items(list, &theme_font, current_font.as_deref());
+        let initial = fonts::cached(cx).map_or_else(FontList::default, |l| (*l).clone());
+        let font_family = cx.new(|cx| {
+            let mut state =
+                SelectState::new(font_items(&initial), None, window, cx).searchable(true);
+            state.set_selected_value(&current_font.clone().unwrap_or_default(), window, cx);
+            state
+        });
+        // Measured once per run; the list fills when it's done.
+        if fonts::cached(cx).is_none() {
+            let (theme_font, current_font) = (theme_font.clone(), current_font.clone());
+            fonts::load(
+                cx,
+                move |this: &mut Self, list, window, cx| {
+                    let selected = this
+                        .font_family
+                        .read(cx)
+                        .selected_value()
+                        .cloned()
+                        .unwrap_or_default();
+                    let items = fonts::items(&list, &theme_font, current_font.as_deref());
+                    this.font_family.update(cx, |s, cx| {
+                        s.set_items(items, window, cx);
+                        s.set_selected_value(&selected, window, cx);
+                    });
+                    cx.notify();
+                },
+                window,
+            );
+        }
         let font_size = input(
             options
                 .view
@@ -115,6 +149,12 @@ impl OptionsEditor {
         let editor = input(
             options.file.editor.clone().unwrap_or_default(),
             &tr!("The system's default application"),
+            window,
+            cx,
+        );
+        let count_limit = input(
+            options.search.quickfind_count_limit.to_string(),
+            "",
             window,
             cx,
         );
@@ -153,7 +193,13 @@ impl OptionsEditor {
             })
             .collect();
         shortcuts.sort_by_key(|r| crate::i18n::tr(r.shortcut.label).to_lowercase());
+        let shortcut_filter = input(String::new(), &tr!("Filter by action or key"), window, cx);
         let subscriptions = vec![
+            cx.subscribe(&shortcut_filter, |_, _, e: &InputEvent, cx| {
+                if matches!(e, InputEvent::Change) {
+                    cx.notify();
+                }
+            }),
             cx.subscribe(&search_color, |this, _, e: &ColorPickerEvent, cx| {
                 let ColorPickerEvent::Change(c) = e;
                 this.options.search.highlight_color = c.map(to_color);
@@ -184,11 +230,13 @@ impl OptionsEditor {
             poll_interval,
             editor,
             history_size,
+            count_limit,
             search_color,
             quickfind_color,
             mark_color,
             selection_color,
             shortcuts,
+            shortcut_filter,
             error: None,
             capture: None,
             languages: crate::i18n::available(Preferences::config_dir(cx).as_deref())
@@ -204,8 +252,12 @@ impl OptionsEditor {
     pub fn edited(&self, cx: &App) -> Result<Options, String> {
         let mut o = self.options.clone();
         let text = |input: &Entity<InputState>| input.read(cx).value().trim().to_owned();
-        let family = text(&self.font_family);
-        o.view.font_family = (!family.is_empty()).then_some(family);
+        o.view.font_family = self
+            .font_family
+            .read(cx)
+            .selected_value()
+            .filter(|f| !f.is_empty())
+            .cloned();
         let size = text(&self.font_size);
         o.view.font_size = if size.is_empty() {
             None
@@ -229,6 +281,20 @@ impl OptionsEditor {
                     "Recent files: \"{value}\" is not a number from 1 to {max}",
                     value = recent,
                     max = kloggr_core::settings::MAX_RECENT_FILES,
+                )
+                .to_string());
+            }
+        };
+        let limit = text(&self.count_limit);
+        o.search.quickfind_count_limit = match limit.parse::<u64>() {
+            Ok(n) if kloggr_core::options::QUICKFIND_COUNT_LIMITS.contains(&n) => n,
+            _ => {
+                let range = kloggr_core::options::QUICKFIND_COUNT_LIMITS;
+                return Err(tr!(
+                    "Quick find count: \"{value}\" is not a number from {min} to {max}",
+                    value = limit,
+                    min = range.start(),
+                    max = range.end(),
                 )
                 .to_string());
             }
@@ -596,6 +662,16 @@ impl OptionsEditor {
                         cx,
                     )),
             )
+            .child(
+                h_flex()
+                    .gap_2()
+                    .child(div().w(px(160.)).text_sm().child(tr!("Count up to")))
+                    .child(
+                        div()
+                            .w(px(100.))
+                            .child(Input::new(&self.count_limit).small()),
+                    ),
+            )
             .child(self.color_row(
                 "qf-color-default",
                 tr!("Occurrence colour"),
@@ -664,8 +740,13 @@ impl OptionsEditor {
             .child(row(
                 tr!("Font family"),
                 div()
-                    .w(px(220.))
-                    .child(Input::new(&self.font_family).small())
+                    .w(px(260.))
+                    .child(
+                        Select::new(&self.font_family)
+                            .small()
+                            .menu_max_h(px(320.))
+                            .search_placeholder(tr!("Search fonts")),
+                    )
                     .into_any_element(),
             ))
             .child(row(
@@ -960,43 +1041,86 @@ impl OptionsEditor {
             })
     }
 
+    /// The indices of the shortcut rows matching the filter text: in the
+    /// action's name (translated or its id) or in a key as shown.
+    fn shown_shortcuts(&self, filter: &str) -> Vec<usize> {
+        let filter = filter.trim().to_lowercase();
+        self.shortcuts
+            .iter()
+            .enumerate()
+            .filter(|(_, row)| {
+                filter.is_empty()
+                    || crate::i18n::tr(row.shortcut.label)
+                        .to_lowercase()
+                        .contains(&filter)
+                    || row.shortcut.id.to_lowercase().contains(&filter)
+                    || row.keys.iter().flatten().any(|k| {
+                        shortcuts::display(k).to_lowercase().contains(&filter)
+                            || k.to_lowercase().contains(&filter)
+                    })
+            })
+            .map(|(i, _)| i)
+            .collect()
+    }
+
     fn render_shortcuts(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let (muted, border, danger) = (theme.muted_foreground, theme.border, theme.danger);
         let duplicates = self.duplicates();
+        let shown = self.shown_shortcuts(&self.shortcut_filter.read(cx).value());
         let header = h_flex()
             .gap_2()
             .px_2()
             .text_sm()
             .text_color(muted)
-            .child(div().w(px(330.)).child(tr!("Action")))
-            .child(div().flex_1().child(tr!("Primary shortcut")))
-            .child(div().flex_1().child(tr!("Secondary shortcut")));
-        let rows = self.shortcuts.iter().enumerate().map(|(i, row)| {
+            .child(div().flex_1().min_w_0().child(tr!("Action")))
+            .child(div().w(px(240.)).child(tr!("Primary shortcut")))
+            .child(div().w(px(200.)).child(tr!("Secondary shortcut")));
+        let empty = shown.is_empty().then(|| {
+            crate::highlighters_dialog::empty_hint(tr!("No action or key matches the filter"), cx)
+        });
+        let rows = shown.into_iter().map(|i| {
+            let row = &self.shortcuts[i];
             let id = row.shortcut.id;
-            let cell = |slot: usize| {
+            let cell = |slot: usize, width: f32| {
                 let key = row.keys[slot].as_deref();
                 let duplicate = key.is_some_and(|k| duplicates.contains(&shortcuts::normalize(k)));
                 h_flex()
-                    .flex_1()
+                    .w(px(width))
                     .gap_1()
                     .child(
                         div()
                             .flex_1()
+                            .min_w_0()
                             .px_1()
                             .rounded_sm()
                             .text_sm()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
                             .when(duplicate, |d| d.bg(danger.opacity(0.35)))
                             .child(key.map(shortcuts::display).unwrap_or_default()),
                     )
                     .child(
                         Button::new(SharedString::from(format!("key-{i}-{slot}")))
-                            .label("...")
+                            .icon(Lucide::Pencil)
                             .small()
-                            .w(px(40.))
+                            .ghost()
+                            .tooltip(tr!("Change…"))
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.edit_key(id, slot, window, cx)
                             })),
+                    )
+                    .child(
+                        Button::new(SharedString::from(format!("clear-key-{i}-{slot}")))
+                            .icon(Lucide::X)
+                            .small()
+                            .ghost()
+                            .tooltip(tr!("Clear"))
+                            .disabled(key.is_none())
+                            .on_click(
+                                cx.listener(move |this, _, _, cx| this.set_key(id, slot, None, cx)),
+                            ),
                     )
             };
             h_flex()
@@ -1007,18 +1131,20 @@ impl OptionsEditor {
                 .border_color(border)
                 .child(
                     div()
-                        .w(px(330.))
+                        .flex_1()
+                        .min_w_0()
                         .text_sm()
                         .overflow_hidden()
                         .whitespace_nowrap()
                         .text_ellipsis()
                         .child(crate::i18n::tr(row.shortcut.label)),
                 )
-                .child(cell(0))
-                .child(cell(1))
+                .child(cell(0, 240.))
+                .child(cell(1, 200.))
         });
         v_flex()
             .gap_2()
+            .child(Input::new(&self.shortcut_filter).small().cleanable(true))
             .child(header)
             .child(
                 v_flex()
@@ -1028,6 +1154,7 @@ impl OptionsEditor {
                     .border_1()
                     .border_color(border)
                     .rounded_md()
+                    .children(empty)
                     .children(rows),
             )
             .child(
@@ -1076,8 +1203,12 @@ impl Render for OptionsEditor {
                     .child(Tab::new().label(tr!("View")))
                     .child(Tab::new().label(tr!("File")))
                     .child(Tab::new().label(tr!("Shortcuts")))
-                    .on_click(cx.listener(|this, index: &usize, _, cx| {
+                    .on_click(cx.listener(|this, index: &usize, window, cx| {
                         this.tab = *index;
+                        // Shortcuts: type to filter right away.
+                        if *index == 3 {
+                            this.shortcut_filter.update(cx, |s, cx| s.focus(window, cx));
+                        }
                         cx.notify();
                     })),
             )
@@ -1314,6 +1445,50 @@ mod tests {
         assert_eq!(marks(&crawler, cx), [0, 1, 2]);
     }
 
+    /// The Shortcuts tab filters on the action or the key, and a key can be
+    /// cleared (#106).
+    #[gpui::test]
+    fn shortcuts_filter_and_clear(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            Preferences::init(None, cx);
+        });
+        let (editor, cx) = cx.add_window_view(OptionsEditor::new);
+        let label = |e: &OptionsEditor, i: usize| crate::i18n::tr(e.shortcuts[i].shortcut.label);
+        editor.update(cx, |e, _| {
+            let all = e.shown_shortcuts("");
+            assert_eq!(all.len(), e.shortcuts.len());
+            // By the action's name, case ignored.
+            let marks = e.shown_shortcuts("MARK");
+            assert!(!marks.is_empty() && marks.len() < all.len());
+            assert!(
+                marks
+                    .iter()
+                    .all(|&i| label(e, i).to_lowercase().contains("mark")
+                        || e.shortcuts[i].shortcut.id.contains("mark"))
+            );
+            // By the key as shown.
+            let f10 = e.shown_shortcuts("f10");
+            assert!(
+                f10.iter()
+                    .any(|&i| e.shortcuts[i].shortcut.id == "logview.toggle_follow"
+                        || label(e, i).to_lowercase().contains("follow")),
+                "{f10:?}"
+            );
+            assert!(e.shown_shortcuts("no such action or key").is_empty());
+        });
+        editor.update(cx, |e, cx| e.set_key("logview.mark", 0, None, cx));
+        let keys = editor.read_with(cx, |e, _| {
+            e.shortcuts
+                .iter()
+                .find(|r| r.shortcut.id == "logview.mark")
+                .unwrap()
+                .keys
+                .clone()
+        });
+        assert_eq!(keys, [None, None]);
+    }
+
     #[gpui::test]
     fn key_dialog_sets_a_slot(cx: &mut TestAppContext) {
         cx.update(|cx| {
@@ -1381,12 +1556,19 @@ mod tests {
                 .update(cx, |s, cx| s.set_value("900", window, cx));
             assert!(!e.apply(window, cx));
             e.font_size.update(cx, |s, cx| s.set_value("", window, cx));
+            e.count_limit
+                .update(cx, |s, cx| s.set_value("0", window, cx));
+            assert!(!e.apply(window, cx));
+            assert!(e.error.as_ref().unwrap().contains("Quick find count"));
+            e.count_limit
+                .update(cx, |s, cx| s.set_value("500", window, cx));
             e.options_mut().search.match_case = false;
             e.options_mut().view.line_numbers_main = false;
             assert!(e.apply(window, cx));
         });
         let options = cx.update(|_, cx| Preferences::get(cx).clone());
         assert!(!options.search.match_case && !options.view.line_numbers_main);
+        assert_eq!(options.search.quickfind_count_limit, 500);
         assert!(!options.new_file_context().match_case);
     }
 }

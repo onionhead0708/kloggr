@@ -6,13 +6,19 @@
 //! opens a new GitHub issue with klogg's bug template, the version and the
 //! system filled in.
 
+use std::ops::Range;
+
 use crate::tr;
+use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    App, AppContext, Bounds, Context, Global, IntoElement, ParentElement, Render, SharedString,
-    Styled, Window, WindowBounds, WindowHandle, WindowOptions, actions, div, px, size,
+    App, AppContext, Bounds, Context, Entity, FocusHandle, Global, InteractiveElement, IntoElement,
+    KeyDownEvent, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled,
+    Subscription, Window, WindowBounds, WindowHandle, WindowOptions, actions, div, px, size,
 };
-use gpui_component::text::TextView;
-use gpui_component::{ActiveTheme, Root, WindowExt, v_flex};
+use gpui_component::button::{Button, ButtonVariants};
+use gpui_component::input::{Input, InputEvent, InputState};
+use gpui_component::text::{RangeHighlight, TextView, TextViewState};
+use gpui_component::{ActiveTheme, IconName, Root, Sizable, WindowExt, h_flex, v_flex};
 use kloggr_core::crash;
 
 actions!(help, [ShowDocumentation, ReportIssue, About]);
@@ -25,23 +31,344 @@ fn documentation_title() -> SharedString {
     tr!("kloggr documentation")
 }
 
-/// The documentation window's content.
-pub struct Documentation;
+/// A heading of the guide, for the contents list.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Heading {
+    /// 2 for `##`, 3 for `###`.
+    pub level: usize,
+    pub title: String,
+    /// The title's byte range in the guide's Markdown.
+    pub source: Range<usize>,
+}
+
+/// The `##` and `###` headings of `markdown`, outside code blocks.
+pub fn headings(markdown: &str) -> Vec<Heading> {
+    let mut out = Vec::new();
+    let mut fenced = false;
+    let mut offset = 0;
+    for line in markdown.split_inclusive('\n') {
+        let start = offset;
+        offset += line.len();
+        let text = line.trim_end();
+        if text.starts_with("```") {
+            fenced = !fenced;
+            continue;
+        }
+        if fenced {
+            continue;
+        }
+        for (marker, level) in [("### ", 3), ("## ", 2)] {
+            if let Some(title) = text.strip_prefix(marker) {
+                let at = start + marker.len();
+                out.push(Heading {
+                    level,
+                    title: title.trim().to_owned(),
+                    source: at..at + title.trim_end().len(),
+                });
+                break;
+            }
+        }
+    }
+    out
+}
+
+/// The byte ranges of `query` in `text`, case ignored (ASCII and simple
+/// Unicode lower case), not overlapping.
+pub fn find_all(text: &str, query: &str) -> Vec<Range<usize>> {
+    let query = query.to_lowercase();
+    if query.is_empty() {
+        return Vec::new();
+    }
+    // Lower-casing can change byte lengths: map each char of the lowered
+    // text back to its start in `text`.
+    let mut lowered = String::with_capacity(text.len());
+    let mut starts = Vec::with_capacity(text.len());
+    for (at, ch) in text.char_indices() {
+        for low in ch.to_lowercase() {
+            starts.extend(std::iter::repeat_n(at, low.len_utf8()));
+            lowered.push(low);
+        }
+    }
+    starts.push(text.len());
+    let mut out = Vec::new();
+    let mut from = 0;
+    while let Some(i) = lowered[from..].find(&query) {
+        let (a, b) = (from + i, from + i + query.len());
+        let end = starts[b..]
+            .iter()
+            .copied()
+            .find(|&e| e > starts[a])
+            .unwrap_or(text.len());
+        out.push(starts[a]..end);
+        from = b;
+    }
+    out
+}
+
+/// The documentation window's content: the contents on the left, the guide
+/// on the right, and a find bar (Ctrl+F) above it (issue #113).
+pub struct Documentation {
+    text: Entity<TextViewState>,
+    headings: Vec<Heading>,
+    find: Entity<InputState>,
+    finding: bool,
+    /// The matches of the find text, as ranges of the rendered text.
+    matches: Vec<Range<usize>>,
+    current: usize,
+    /// The text `matches` were found for (Enter also reports a change).
+    query: String,
+    focus: FocusHandle,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl Documentation {
+    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let text = cx.new(|cx| {
+            TextViewState::markdown(GUIDE, cx)
+                .selectable(true)
+                .scrollable(true)
+        });
+        let find = cx.new(|cx| InputState::new(window, cx).placeholder(tr!("Find in the guide")));
+        let subscriptions =
+            vec![
+                cx.subscribe_in(&find, window, |this, _, e: &InputEvent, _, cx| match e {
+                    InputEvent::Change => {
+                        if *this.find.read(cx).value() != *this.query {
+                            this.search(cx)
+                        }
+                    }
+                    InputEvent::PressEnter { shift, .. } => this.step(!*shift, cx),
+                    _ => {}
+                }),
+            ];
+        Self {
+            text,
+            headings: headings(GUIDE),
+            find,
+            finding: false,
+            matches: Vec::new(),
+            current: 0,
+            query: String::new(),
+            focus: cx.focus_handle(),
+            _subscriptions: subscriptions,
+        }
+    }
+
+    /// Shows the find bar and puts the cursor in it.
+    pub fn open_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.finding = true;
+        self.find.update(cx, |s, cx| s.focus(window, cx));
+        self.search(cx);
+        cx.notify();
+    }
+
+    fn close_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.finding = false;
+        self.matches.clear();
+        self.text.update(cx, |t, cx| t.clear_range_highlights(cx));
+        window.focus(&self.focus, cx);
+        cx.notify();
+    }
+
+    /// Highlights every match of the find text and shows the first.
+    fn search(&mut self, cx: &mut Context<Self>) {
+        let query = self.find.read(cx).value().to_string();
+        self.query = query.clone();
+        let rendered = self.text.read(cx).rendered_text();
+        self.matches = find_all(rendered.as_str(), &query);
+        self.current = 0;
+        self.show_matches(cx);
+    }
+
+    /// The next (or previous) match, wrapping around.
+    fn step(&mut self, forward: bool, cx: &mut Context<Self>) {
+        let n = self.matches.len();
+        if n == 0 {
+            return;
+        }
+        self.current = if forward {
+            (self.current + 1) % n
+        } else {
+            (self.current + n - 1) % n
+        };
+        self.show_matches(cx);
+    }
+
+    fn show_matches(&mut self, cx: &mut Context<Self>) {
+        let theme = cx.theme();
+        let (all, current) = (theme.yellow.opacity(0.35), theme.yellow.opacity(0.8));
+        let highlights: Vec<_> = self
+            .matches
+            .iter()
+            .enumerate()
+            .map(|(i, r)| {
+                RangeHighlight::new(r.clone(), if i == self.current { current } else { all })
+            })
+            .collect();
+        let shown = self.matches.get(self.current).cloned();
+        self.text.update(cx, |t, cx| {
+            t.set_range_highlights(highlights, cx).ok();
+            if let Some(range) = shown {
+                t.reveal_range(range, cx).ok();
+            }
+        });
+        cx.notify();
+    }
+
+    /// Scrolls the guide to heading `i` of the contents.
+    fn go_to(&mut self, i: usize, cx: &mut Context<Self>) {
+        let Some(heading) = self.headings.get(i) else {
+            return;
+        };
+        let source = heading.source.clone();
+        self.text.update(cx, |t, cx| {
+            if let Some(range) = t.rendered_text().range_for_source(source) {
+                t.reveal_range(range.start..range.start, cx).ok();
+            }
+        });
+    }
+
+    /// "3 of 12", or "Not found".
+    fn find_status(&self, cx: &App) -> String {
+        if self.find.read(cx).value().is_empty() {
+            String::new()
+        } else if self.matches.is_empty() {
+            tr!("Not found").to_string()
+        } else {
+            tr!(
+                "{n} of {total}",
+                n = self.current + 1,
+                total = self.matches.len()
+            )
+            .to_string()
+        }
+    }
+
+    fn render_contents(&self, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
+        let theme = cx.theme();
+        let (border, hover, muted) = (theme.border, theme.muted, theme.muted_foreground);
+        let rows = self.headings.iter().enumerate().map(|(i, h)| {
+            div()
+                .id(("contents", i))
+                .px_2()
+                .py_0p5()
+                .when(h.level == 3, |d| d.pl_5().text_color(muted))
+                .when(h.level == 2, |d| d.font_weight(gpui::FontWeight::SEMIBOLD))
+                .rounded_sm()
+                .cursor_pointer()
+                .hover(|d| d.bg(hover))
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_ellipsis()
+                .child(h.title.clone())
+                .on_click(cx.listener(move |this, _, _, cx| this.go_to(i, cx)))
+        });
+        v_flex()
+            .id("contents")
+            .w(px(230.))
+            .flex_none()
+            .h_full()
+            .py_3()
+            .px_1()
+            .text_sm()
+            .border_r_1()
+            .border_color(border)
+            .overflow_y_scroll()
+            .debug_selector(|| "doc-contents".into())
+            .children(rows)
+    }
+
+    fn render_find(&self, cx: &mut Context<Self>) -> gpui::Div {
+        let theme = cx.theme();
+        let (border, muted, danger) = (theme.border, theme.muted_foreground, theme.danger);
+        let not_found = !self.find.read(cx).value().is_empty() && self.matches.is_empty();
+        h_flex()
+            .gap_1()
+            .px_2()
+            .py_1()
+            .border_b_1()
+            .border_color(border)
+            .child(div().w(px(280.)).child(Input::new(&self.find).small()))
+            .child(
+                Button::new("doc-find-prev")
+                    .icon(IconName::ChevronUp)
+                    .small()
+                    .ghost()
+                    .tooltip(tr!("Previous (Shift+Enter)"))
+                    .on_click(cx.listener(|this, _, _, cx| this.step(false, cx))),
+            )
+            .child(
+                Button::new("doc-find-next")
+                    .icon(IconName::ChevronDown)
+                    .small()
+                    .ghost()
+                    .tooltip(tr!("Next (Enter)"))
+                    .on_click(cx.listener(|this, _, _, cx| this.step(true, cx))),
+            )
+            .child(
+                div()
+                    .px_2()
+                    .text_sm()
+                    .text_color(if not_found { danger } else { muted })
+                    .child(self.find_status(cx)),
+            )
+            .child(div().flex_1())
+            .child(
+                Button::new("doc-find-close")
+                    .icon(IconName::Close)
+                    .small()
+                    .ghost()
+                    .tooltip(tr!("Close (Esc)"))
+                    .on_click(cx.listener(|this, _, window, cx| this.close_find(window, cx))),
+            )
+    }
+}
 
 impl Render for Documentation {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let titlebar = crate::OWN_TITLE_BAR.then(|| crate::title_bar(documentation_title()));
+        let find = if self.finding {
+            Some(self.render_find(cx))
+        } else {
+            None
+        };
+        let contents = self.render_contents(cx);
         v_flex()
             .size_full()
+            .track_focus(&self.focus)
             .bg(cx.theme().background)
+            // Before the guide and the input: Ctrl+F, F3, Esc.
+            .capture_key_down(cx.listener(|this, e: &KeyDownEvent, window, cx| {
+                let k = &e.keystroke;
+                let secondary = k.modifiers.secondary();
+                if secondary && k.key == "f" {
+                    this.open_find(window, cx);
+                    cx.stop_propagation();
+                } else if k.key == "f3" {
+                    this.step(!k.modifiers.shift, cx);
+                    cx.stop_propagation();
+                } else if k.key == "escape" && this.finding {
+                    this.close_find(window, cx);
+                    cx.stop_propagation();
+                }
+            }))
             .children(titlebar)
             .child(
-                div().flex_1().min_h_0().px_6().py_4().child(
-                    TextView::markdown("user-guide", GUIDE)
-                        .selectable(true)
-                        .scrollable(true)
-                        .size_full(),
-                ),
+                h_flex()
+                    .flex_1()
+                    .min_h_0()
+                    .items_start()
+                    .child(contents)
+                    .child(
+                        v_flex().flex_1().min_w_0().h_full().children(find).child(
+                            div().flex_1().min_h_0().px_6().py_4().child(
+                                TextView::new(&self.text)
+                                    .selectable(true)
+                                    .scrollable(true)
+                                    .size_full(),
+                            ),
+                        ),
+                    ),
             )
     }
 }
@@ -72,7 +399,7 @@ pub fn show_documentation(cx: &mut App) {
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
                 None,
-                size(px(820.), px(860.)),
+                size(px(1060.), px(860.)),
                 cx,
             ))),
             app_id: Some(crate::APP_ID.into()),
@@ -80,7 +407,7 @@ pub fn show_documentation(cx: &mut App) {
         };
         let handle = cx
             .open_window(options, |window, cx| {
-                let docs = cx.new(|_| Documentation);
+                let docs = cx.new(|cx| Documentation::new(window, cx));
                 cx.new(|cx| Root::new(docs, window, cx))
             })
             .ok();
@@ -126,4 +453,80 @@ pub fn about(window: &mut Window, cx: &mut App) {
                 .ok_text(tr!("Close"))
         });
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::{TestAppContext, VisualTestContext};
+
+    #[test]
+    fn headings_of_the_guide() {
+        let list = headings("# Title\n## One\ntext\n```\n## not a heading\n```\n### Two  \n");
+        assert_eq!(
+            list,
+            [
+                Heading {
+                    level: 2,
+                    title: "One".into(),
+                    source: 11..14
+                },
+                Heading {
+                    level: 3,
+                    title: "Two".into(),
+                    source: 49..52
+                },
+            ]
+        );
+        let guide = headings(GUIDE);
+        assert!(guide.iter().any(|h| h.level == 2 && h.title == "Searching"));
+        for h in &guide {
+            assert_eq!(&GUIDE[h.source.clone()], h.title);
+        }
+    }
+
+    #[test]
+    fn find_ignores_case() {
+        assert_eq!(find_all("Tab tab TAB", "tab"), [0..3, 4..7, 8..11]);
+        assert_eq!(find_all("aaaa", "aa"), [0..2, 2..4]);
+        assert!(find_all("abc", "").is_empty());
+        // Byte ranges of the original text, whose lower case differs in length.
+        assert_eq!(find_all("İx ix", "x"), [2..3, 5..6]);
+        assert_eq!(find_all("Ärger", "är"), vec![0..3]);
+    }
+
+    /// Ctrl+F finds in the guide; Esc closes the bar (#113).
+    #[gpui::test]
+    fn find_in_the_guide(cx: &mut TestAppContext) {
+        cx.update(gpui_component::init);
+        let (docs, cx) = cx.add_window_view(Documentation::new);
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("doc-contents").is_some());
+        let focus = docs.read_with(cx, |d, _| d.focus.clone());
+        cx.update(|window, cx| window.focus(&focus, cx));
+        cx.simulate_keystrokes("secondary-f");
+        assert!(docs.read_with(cx, |d, _| d.finding));
+        cx.simulate_input("scratchpad");
+        cx.run_until_parked();
+        let (n, status) = docs.read_with(cx, |d, cx| (d.matches.len(), d.find_status(cx)));
+        assert!(n > 2, "{n}");
+        assert_eq!(status, format!("1 of {n}"));
+        cx.simulate_keystrokes("enter");
+        assert_eq!(
+            docs.read_with(cx, |d, cx| d.find_status(cx)),
+            format!("2 of {n}")
+        );
+        cx.simulate_keystrokes("shift-enter shift-enter");
+        assert_eq!(
+            docs.read_with(cx, |d, cx| d.find_status(cx)),
+            format!("{n} of {n}")
+        );
+        cx.simulate_input("zzzz");
+        assert_eq!(docs.read_with(cx, |d, cx| d.find_status(cx)), "Not found");
+        cx.simulate_keystrokes("escape");
+        assert!(!docs.read_with(cx, |d, _| d.finding));
+        // The contents scroll to a heading without error.
+        docs.update(cx, |d, cx| d.go_to(3, cx));
+        let _: &mut VisualTestContext = cx;
+    }
 }

@@ -167,6 +167,9 @@ pub struct Search {
     /// `regexpType.quickfindBackColor`); `None`: the theme's yellow.
     #[serde(with = "crate::highlight::color::optional")]
     pub quickfind_color: Option<Color>,
+    /// Quick find counts the occurrences up to this many ("3 of 10000+");
+    /// a search shows them all. Not in klogg, which doesn't count.
+    pub quickfind_count_limit: u64,
 }
 
 impl Default for Search {
@@ -184,6 +187,7 @@ impl Default for Search {
             quickfind_match_case: true,
             quickfind_wrap: false,
             quickfind_color: None,
+            quickfind_count_limit: QUICKFIND_COUNT_LIMIT,
         }
     }
 }
@@ -285,6 +289,12 @@ pub struct File {
     /// application, as in klogg.
     pub editor: Option<String>,
 }
+
+/// The default of [`Search::quickfind_count_limit`].
+pub const QUICKFIND_COUNT_LIMIT: u64 = 10_000;
+
+/// The quick-find count limits allowed.
+pub const QUICKFIND_COUNT_LIMITS: std::ops::RangeInclusive<u64> = 1..=1_000_000_000;
 
 /// Polling intervals allowed, in milliseconds (klogg: `PollIntervalMin`,
 /// `PollIntervalMax`).
@@ -411,6 +421,7 @@ mod tests {
         assert!(o.search.match_case && o.search.regex && !o.search.boolean);
         assert!(!o.search.auto_refresh);
         assert!(o.search.quickfind_incremental && !o.search.quickfind_regex);
+        assert_eq!(o.search.quickfind_count_limit, 10_000);
         assert!(o.view.overview && o.view.line_numbers_filtered);
         assert!(o.file.follow_on_scroll);
         assert!(o.file.extract_archives && !o.file.extract_without_confirmation);

@@ -8,7 +8,10 @@ use gpui::{App, AssetSource, ElementId, Hsla, SharedString, Styled as _};
 use gpui_component::button::Toggle;
 use gpui_component::{ActiveTheme, Icon, Sizable};
 
-gpui_kit_assets::icon_assets!(ExtraIcons, [Regex, Ampersands, Pin, ArrowDownToLine, Trash]);
+gpui_kit_assets::icon_assets!(
+    ExtraIcons,
+    [Regex, Ampersands, Pin, ArrowDownToLine, Trash, Pencil, X]
+);
 
 pub use gpui_kit_assets::IconName as Lucide;
 
@@ -85,6 +88,8 @@ mod tests {
             Lucide::Plus,
             Lucide::ArrowUp,
             Lucide::ArrowDown,
+            Lucide::Pencil,
+            Lucide::X,
         ] {
             let path = icon.path();
             assert!(AppAssets.load(&path).unwrap().is_some(), "{path}");

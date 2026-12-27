@@ -28,7 +28,9 @@ use crate::{msg, tr};
 
 /// klogg: `DEFAULT_NAME`, `DEFAULT_PATTERN`.
 const NEW_SET_NAME: &str = msg!("New Highlighter set");
-const NEW_PATTERN: &str = msg!("New Highlighter");
+/// The background of a new highlighter: a visible light yellow (klogg:
+/// black on white, which changes nothing visibly; issue #107).
+const NEW_BACKGROUND: &str = "#fff3a0";
 
 /// Emitted when the dialog should close.
 pub struct Close;
@@ -92,7 +94,9 @@ impl HighlightersEditor {
         let input =
             |window: &mut Window, cx: &mut Context<Self>| cx.new(|cx| InputState::new(window, cx));
         let set_name = input(window, cx);
-        let pattern = input(window, cx);
+        let pattern = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(tr!("Text or regular expression to colour"))
+        });
         let variance = input(window, cx);
         let fore = ColorField::new(window, cx);
         let back = ColorField::new(window, cx);
@@ -299,12 +303,12 @@ impl HighlightersEditor {
         let Some(set) = self.current_set_mut() else {
             return;
         };
-        set.highlighters.push(Highlighter {
-            pattern: crate::i18n::tr(NEW_PATTERN).to_string(),
-            ..Highlighter::default()
-        });
+        // An empty pattern (it matches nothing until typed) in a visible
+        // colour, with the cursor in the pattern.
+        set.highlighters.push(new_highlighter());
         let last = set.highlighters.len() - 1;
         self.select_highlighter(last, window, cx);
+        self.pattern.update(cx, |s, cx| s.focus(window, cx));
     }
 
     fn remove_highlighter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -449,6 +453,16 @@ fn label_sample(name: String, fg: Option<Hsla>, bg: Option<Hsla>, cx: &App) -> g
 }
 
 /// A selectable row of a list.
+/// A new highlighter (issue #107): no pattern yet, the text's own colour on
+/// a light yellow.
+fn new_highlighter() -> Highlighter {
+    Highlighter {
+        fore_color: None,
+        back_color: Color::parse(NEW_BACKGROUND),
+        ..Highlighter::default()
+    }
+}
+
 fn list_row(
     id: impl Into<gpui::ElementId>,
     label: impl Into<SharedString>,
@@ -625,7 +639,20 @@ impl HighlightersEditor {
                     h_flex()
                         .gap_2()
                         .child(div().w(px(90.)).text_sm().child(tr!("Pattern")))
-                        .child(div().flex_1().child(Input::new(&self.pattern).small())),
+                        // Marked while the pattern doesn't compile.
+                        .child(
+                            div()
+                                .flex_1()
+                                .rounded_md()
+                                .border_1()
+                                .border_color(if self.pattern_error.is_some() {
+                                    danger
+                                } else {
+                                    gpui::transparent_black()
+                                })
+                                .debug_selector(|| "pattern-field".into())
+                                .child(Input::new(&self.pattern).small()),
+                        ),
                 )
                 .children(self.pattern_error.clone().map(|e| {
                     div()
@@ -977,7 +1004,12 @@ mod tests {
             .iter()
             .map(|h| h.pattern.as_str())
             .collect();
-        assert_eq!(patterns, ["ERROR", NEW_PATTERN]);
+        assert_eq!(patterns, ["ERROR", ""]);
+        assert_eq!(sets.sets[0].highlighters[1], new_highlighter());
+        assert_eq!(
+            sets.sets[0].highlighters[1].back_color,
+            Color::parse(NEW_BACKGROUND)
+        );
         assert!(!sets.sets[0].highlighters[0].capture_groups);
         assert!(sets.sets[0].highlighters[1].capture_groups);
         assert_eq!(sets.color_labels[0].back_color, Color::parse("#123456"));
@@ -1013,7 +1045,7 @@ mod tests {
                 cx,
             );
             assert_eq!(e.sets().sets.len(), 1);
-            assert_eq!(e.sets().sets[0].highlighters[0].pattern, NEW_PATTERN);
+            assert_eq!(e.sets().sets[0].highlighters[0].pattern, "");
             assert!(e.message.as_ref().unwrap().contains("missing.conf"));
             assert_eq!(e.set, Some(0));
         });

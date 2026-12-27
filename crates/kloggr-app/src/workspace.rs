@@ -20,12 +20,12 @@ use gpui::{
     Styled, Subscription, Task, WeakEntity, Window, actions, div, px,
 };
 use gpui_component::button::{Button, ButtonVariants};
-use gpui_component::h_flex;
 use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::menu::{AppMenuBar, ContextMenuExt, PopupMenu};
 use gpui_component::tab::{Tab as GuiTab, TabBar};
 use gpui_component::tooltip::Tooltip;
 use gpui_component::{ActiveTheme, Disableable, GlobalState, Sizable, WindowExt};
+use gpui_component::{h_flex, v_flex};
 use kloggr_core::file::OpenError;
 use kloggr_core::settings::{FileContext, OpenFile, Session, WindowFiles, WindowGeometry};
 use kloggr_core::{Encoding, IndexProgress, LogFile, OpenOptions, encoding};
@@ -360,8 +360,6 @@ pub(crate) const ENCODING_GROUPS: [&str; 16] = [
     msg!("Western European"),
     msg!("Vietnamese"),
 ];
-
-const IDLE_STATUS: &str = msg!("Open a file with Ctrl+O, or drop it here");
 
 /// Messages from the indexing thread.
 enum ExtractEvent {
@@ -1823,10 +1821,10 @@ impl Workspace {
         if let Some(downloading) = &self.downloading {
             return downloading.clone();
         }
-        self.tabs.get(self.active).map_or_else(
-            || crate::i18n::tr(IDLE_STATUS).to_string(),
-            |t| t.status.clone(),
-        )
+        // Empty without a file: the window says what to do (issue #101).
+        self.tabs
+            .get(self.active)
+            .map_or_else(String::new, |t| t.status.clone())
     }
 
     /// The full path of the file the status line is about, for its tooltip.
@@ -2169,19 +2167,130 @@ impl Workspace {
     }
 }
 
+/// The text of the key that runs `action` where the focus is, as the
+/// Shortcuts tab shows it ("Ctrl+O", "Cmd+O"…).
+fn key_text(action: &dyn gpui::Action, window: &Window) -> Option<String> {
+    let binding = window.highest_precedence_binding_for_action(action)?;
+    let keys: Vec<String> = binding
+        .keystrokes()
+        .iter()
+        .map(|k| crate::shortcuts::display(&k.unparse()))
+        .collect();
+    Some(keys.join(" "))
+}
+
+/// How many recent files the empty window lists.
+const EMPTY_RECENT: usize = 10;
+
+impl Workspace {
+    /// The window without a file (issue #101): an Open button with its key,
+    /// then the recent files and the favorites as links.
+    fn render_empty(&self, window: &Window, cx: &mut Context<Self>) -> gpui::Div {
+        let theme = cx.theme();
+        let (muted, hover) = (theme.muted_foreground, theme.muted);
+        let hint = match key_text(&Open, window) {
+            Some(key) => tr!("{key}, or drop a file here", key = key),
+            None => tr!("or drop a file here"),
+        };
+        let link = |id: SharedString, path: PathBuf, favorite: bool, cx: &mut Context<Self>| {
+            let name = file_name(&path);
+            let dir = path
+                .parent()
+                .map(|d| d.display().to_string())
+                .unwrap_or_default();
+            h_flex()
+                .id(id)
+                .w_full()
+                .gap_2()
+                .px_2()
+                .py_0p5()
+                .rounded_sm()
+                .cursor_pointer()
+                .hover(|d| d.bg(hover))
+                .child(
+                    div()
+                        .flex_none()
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .child(name),
+                )
+                .child(
+                    div()
+                        .min_w_0()
+                        .text_sm()
+                        .text_color(muted)
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_ellipsis()
+                        .child(dir),
+                )
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    if favorite {
+                        this.open_favorite(path.clone(), window, cx)
+                    } else {
+                        this.open_recent(path.clone(), window, cx)
+                    }
+                }))
+        };
+        let section = |title: SharedString, links: Vec<gpui::Stateful<gpui::Div>>| {
+            (!links.is_empty()).then(|| {
+                v_flex()
+                    .w_full()
+                    .gap_0p5()
+                    .child(div().px_2().text_sm().text_color(muted).child(title))
+                    .children(links)
+            })
+        };
+        let recent: Vec<_> = self
+            .session
+            .recent_files
+            .shown()
+            .iter()
+            .take(EMPTY_RECENT)
+            .enumerate()
+            .map(|(i, p)| link(format!("empty-recent-{i}").into(), p.clone(), false, cx))
+            .collect();
+        let favorites: Vec<_> = self
+            .session
+            .favorites
+            .iter()
+            .enumerate()
+            .map(|(i, p)| link(format!("empty-favorite-{i}").into(), p.clone(), true, cx))
+            .collect();
+        div().size_full().flex().justify_center().child(
+            v_flex()
+                .debug_selector(|| "empty-window".into())
+                .w(px(520.))
+                .max_w_full()
+                .pt(px(80.))
+                .gap_4()
+                .items_center()
+                .child(
+                    v_flex()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            Button::new("empty-open")
+                                .primary()
+                                .label(tr!("Open File…"))
+                                .on_click(
+                                    cx.listener(|this, _, window, cx| this.prompt_open(window, cx)),
+                                ),
+                        )
+                        .child(div().text_sm().text_color(muted).child(hint)),
+                )
+                .children(section(tr!("Recent files"), recent))
+                .children(section(tr!("Favorites"), favorites)),
+        )
+    }
+}
+
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
-        let (border, drop_bg, muted) = (theme.border, theme.drop_target, theme.muted_foreground);
+        let (border, drop_bg) = (theme.border, theme.drop_target);
         let content = match self.crawler() {
             Some(crawler) => div().size_full().child(crawler.clone()),
-            None => div()
-                .size_full()
-                .flex()
-                .items_center()
-                .justify_center()
-                .text_color(muted)
-                .child(crate::i18n::tr(IDLE_STATUS)),
+            None => self.render_empty(window, cx),
         };
         div()
             .id("workspace")
@@ -2765,7 +2874,18 @@ mod tests {
         cx.simulate_keystrokes("secondary-w");
         cx.run_until_parked();
         assert!(ws.read_with(cx, |ws, _| ws.crawler().is_none()));
-        assert_eq!(ws.read_with(cx, |ws, _| ws.status()), IDLE_STATUS);
+        assert_eq!(ws.read_with(cx, |ws, _| ws.status()), "");
+        // The empty window, with the key of Open as the keymap has it.
+        assert!(cx.debug_bounds("empty-window").is_some());
+        let key = cx.update(|window, _| key_text(&Open, window));
+        assert_eq!(
+            key.as_deref(),
+            Some(if cfg!(target_os = "macos") {
+                "Cmd+O"
+            } else {
+                "Ctrl+O"
+            })
+        );
         assert_eq!(cx.window_title().as_deref(), Some("kloggr"));
     }
 
