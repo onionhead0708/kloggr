@@ -705,20 +705,23 @@ isn't a whole number of rows high, which klogg draws too.
 **Change.** `needs_hscrollbar`: the bar, and the space for it, only when the widest line
 (`Viewport::max_cols`, from the line index) is wider than the columns on screen, or the
 view is scrolled sideways; never with text wrap. Without it the rows, the margin and the
-vertical bar go down to the bottom and the bar's area is empty (nothing to click).
+vertical bar go down to the bottom and the bar's area is empty (nothing to click). Asked
+the owner about the cut row (keep it, as klogg, or draw whole rows): whole rows. The text
+area now ends at the last whole row; less than a row stays blank above the bar.
 
 **Pros.** One more row of text in most logs. **Cons.** The index measures lines in code
 units, so multi-byte UTF-8 text can show the bar a little before a line is really wider.
 
-**klogg.** Its view uses Qt's scroll bars, shown as needed by default; no difference. **Estimate.** ~1 h.
-**Recommendation: do it** (the partial last row is kept; asked the owner).
+**klogg.** Its view uses Qt's scroll bars, shown as needed by default; it draws the cut
+row (decisions entry for whole rows). **Estimate.** ~1 h. **Recommendation: do it.**
 
 ---
 
 ### Outcome (2026-12-27)
 
 All five done, each with a test; the user guide mentions the scrollbar, Add and the
-scratchpad's focus. No difference from klogg, so no `docs/decisions.md` entry.
+scratchpad's focus. One difference from klogg, whole rows in the log views (#93), is in
+`docs/decisions.md`.
 
 | # | Issue | What was done |
 |---|---|---|
@@ -726,6 +729,6 @@ scratchpad's focus. No difference from klogg, so no `docs/decisions.md` entry.
 | 90 | Escape and About | About opens after the menu has closed, so it keeps the focus and Escape closes it |
 | 91 | Window titles on Linux | Every window gets a platform title: "kloggr — scratchpad", "kloggr documentation" |
 | 92 | Focus of new fields | Add focuses the new filter's name; the scratchpad refocuses its text when shown, on tab switch and close |
-| 93 | Horizontal scrollbar | Shown only when a line is wider than the view, never with text wrap |
+| 93 | Horizontal scrollbar | Shown only when a line is wider than the view, never with text wrap; only whole rows drawn |
 
 None held or rejected.

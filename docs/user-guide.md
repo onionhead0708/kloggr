@@ -224,7 +224,8 @@ The keys follow *vi* and *less*. All shortcuts can be changed in
 | Esc | stop the search, or the loading |
 
 Shift or Alt + mouse wheel scrolls horizontally. The horizontal scrollbar
-appears only when a line is wider than the view (never with text wrap).
+appears only when a line is wider than the view (never with text wrap), and
+the views show only whole rows.
 Ctrl + mouse wheel (Cmd on macOS)
 makes the font bigger or smaller, one point per notch; the size is kept in
 **Options > View**.

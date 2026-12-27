@@ -2216,9 +2216,16 @@ impl Element for LogElement {
                     point(bounds.right() - SCROLLBAR, bottom),
                 )
             });
-            let text_bounds =
-                Bounds::from_corners(point(text_left, bounds.top()), point(text_right, bottom));
-            let rows = f64::from(text_bounds.size.height / metrics.line_height);
+            // Whole rows only: what is left, less than a row, stays blank
+            // above the scrollbar (klogg draws a cut row there).
+            let rows = ((bottom - bounds.top()) / metrics.line_height)
+                .floor()
+                .max(0.);
+            let text_bounds = Bounds::from_corners(
+                point(text_left, bounds.top()),
+                point(text_right, bounds.top() + metrics.line_height * rows),
+            );
+            let rows = f64::from(rows);
             view.wrapping = text_wrap;
             // With text wrap, the scroll range ends where the last lines fit
             // at the bottom (klogg: `getNbBottomWrappedVisibleLines`).
@@ -3381,6 +3388,15 @@ mod tests {
         assert_eq!(selection(&view, cx), Selection::None);
     }
 
+    /// The text area holds whole rows and ends less than a row above
+    /// `bottom` (issue #93).
+    fn assert_whole_rows_above(l: &Layout, bottom: Pixels) {
+        let rows = l.text.size.height / l.line_height;
+        assert!((rows - rows.round()).abs() < 1e-3, "{rows} rows");
+        assert!(l.text.bottom() <= bottom, "{l:?}");
+        assert!(bottom - l.text.bottom() < l.line_height, "{l:?}");
+    }
+
     /// No horizontal scrollbar when every line fits: the rows go down to
     /// the bottom (issue #93).
     #[gpui::test]
@@ -3389,7 +3405,7 @@ mod tests {
         let l = layout(&view, cx);
         assert_eq!(l.htrack.size.height, px(0.));
         assert_eq!(l.hthumb.size.height, px(0.));
-        assert_eq!(l.text.bottom(), l.vtrack.bottom());
+        assert_whole_rows_above(&l, l.vtrack.bottom());
         // Nothing to grab where the bar would be.
         let below = point(l.text.left() + px(5.), l.text.bottom() - px(2.));
         cx.simulate_mouse_down(below, MouseButton::Left, Modifiers::none());
@@ -3408,7 +3424,7 @@ mod tests {
         assert!(vp.max_left() >= 200_000 - vp.cols(), "{vp:?}");
         // The horizontal scrollbar, below the rows (issue #93).
         assert_eq!(l.htrack.size.height, SCROLLBAR);
-        assert_eq!(l.text.bottom(), l.htrack.top());
+        assert_whole_rows_above(&l, l.htrack.top());
 
         cx.simulate_keystrokes("end");
         cx.run_until_parked();
