@@ -7,8 +7,8 @@ use crate::{msg, tr};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     App, AppContext, Bounds, ClipboardItem, Context, Entity, Focusable, Global, InteractiveElement,
-    IntoElement, KeyBinding, ParentElement, Render, SharedString, Styled, Subscription,
-    TitlebarOptions, Window, WindowBounds, WindowHandle, WindowOptions, actions, div, px, size,
+    IntoElement, KeyBinding, ParentElement, Render, SharedString, Styled, Subscription, Window,
+    WindowBounds, WindowHandle, WindowOptions, actions, div, px, size,
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::input::{InputEvent, Textarea, TextareaState};
@@ -67,9 +67,14 @@ impl Scratchpad {
             text,
         });
         self.active = self.tabs.len() - 1;
-        let focus = self.tabs[self.active].text.focus_handle(cx);
-        window.focus(&focus, cx);
+        self.focus_text(window, cx);
         cx.notify();
+    }
+
+    /// Puts the keyboard focus in the current tab's text area.
+    fn focus_text(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let focus = self.current().focus_handle(cx);
+        window.focus(&focus, cx);
     }
 
     fn close_tab(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
@@ -80,6 +85,7 @@ impl Scratchpad {
             self.add_tab(window, cx);
         }
         self.active = self.active.min(self.tabs.len() - 1);
+        self.focus_text(window, cx);
         cx.notify();
     }
 
@@ -223,8 +229,9 @@ impl Render for Scratchpad {
                     .tooltip(tr!("New tab (Ctrl+N)"))
                     .on_click(cx.listener(|this, _, window, cx| this.add_tab(window, cx))),
             )
-            .on_click(cx.listener(|this, index: &usize, _, cx| {
+            .on_click(cx.listener(|this, index: &usize, window, cx| {
                 this.active = *index;
+                this.focus_text(window, cx);
                 cx.notify();
             }));
         let body = v_flex()
@@ -272,10 +279,15 @@ impl Render for Scratchpad {
             .bg(bg)
             .on_action(cx.listener(|this, _: &NewTab, window, cx| this.add_tab(window, cx)))
             .when(crate::OWN_TITLE_BAR, |this| {
-                this.child(crate::title_bar(tr!("kloggr - scratchpad")))
+                this.child(crate::title_bar(title()))
             })
             .child(body)
     }
+}
+
+/// The scratchpad window's title (the main window's has the same dash).
+fn title() -> SharedString {
+    tr!("kloggr — scratchpad")
 }
 
 /// The scratchpad window, opened once and then shown again (klogg: the
@@ -308,21 +320,15 @@ pub fn show(
         let (handle, pad) = match existing {
             Some((handle, pad)) if handle.update(cx, |_, _, _| ()).is_ok() => (handle, pad),
             _ => {
-                let mut options = WindowOptions {
+                let options = WindowOptions {
                     window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
                         None,
                         size(px(980.), px(640.)),
                         cx,
                     ))),
                     app_id: Some(crate::APP_ID.into()),
-                    ..crate::window_base_options()
+                    ..crate::window_base_options(title())
                 };
-                if !crate::OWN_TITLE_BAR {
-                    options.titlebar = Some(TitlebarOptions {
-                        title: Some(tr!("kloggr - scratchpad")),
-                        ..Default::default()
-                    });
-                }
                 let mut pad = None;
                 let Ok(handle) = cx.open_window(options, |window, cx| {
                     let p = cx.new(|cx| Scratchpad::new(window, cx));
@@ -341,7 +347,10 @@ pub fn show(
         handle
             .update(cx, |_, window, cx| {
                 window.activate_window();
-                pad.update(cx, |p, cx| f(p, window, cx));
+                pad.update(cx, |p, cx| {
+                    f(p, window, cx);
+                    p.focus_text(window, cx);
+                });
             })
             .ok();
     });
@@ -380,5 +389,46 @@ mod tests {
             cx.read_from_clipboard().and_then(|c| c.text()),
             Some("hello".into())
         );
+    }
+
+    /// The text area has the focus when the window opens, and after a new
+    /// tab is added or a tab is closed (issue #92).
+    #[gpui::test]
+    fn text_area_has_the_focus(cx: &mut TestAppContext) {
+        cx.update(gpui_component::init);
+        cx.update(|cx| show(cx, |_, _, _| {}));
+        cx.run_until_parked();
+        let (handle, pad) = cx.update(|cx| {
+            cx.global::<ScratchpadWindow>()
+                .window
+                .clone()
+                .expect("opened")
+        });
+        let focused = |cx: &mut TestAppContext| {
+            handle
+                .update(cx, |_, window, cx| {
+                    pad.read(cx).current().focus_handle(cx).is_focused(window)
+                })
+                .unwrap()
+        };
+        assert!(focused(cx), "when the window opens");
+        handle
+            .update(cx, |_, window, cx| {
+                pad.update(cx, |p, cx| p.add_tab(window, cx))
+            })
+            .unwrap();
+        cx.run_until_parked();
+        assert!(focused(cx), "in a new tab");
+        handle
+            .update(cx, |_, window, cx| {
+                pad.update(cx, |p, cx| p.close_tab(1, window, cx))
+            })
+            .unwrap();
+        cx.run_until_parked();
+        assert!(focused(cx), "after closing a tab");
+        // Shown again from a log view.
+        cx.update(|cx| show(cx, |p, window, cx| p.add_data("x", window, cx)));
+        cx.run_until_parked();
+        assert!(focused(cx), "when shown again");
     }
 }

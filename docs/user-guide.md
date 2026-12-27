@@ -189,7 +189,8 @@ over a line's margin in the filtered view flashes its place in the overview.
 ### Predefined filters
 
 **Tools > Predefined Filters…** edits filters you use often. Each has a name,
-a pattern, and whether the pattern is a regular expression. **Import…** and
+a pattern, and whether the pattern is a regular expression; **Add** adds a row
+and puts the cursor in its name. **Import…** and
 **Export…** read and write klogg's filter files (`.conf`). When the list
 isn't empty, an import asks whether to **add** the imported filters to it
 (those whose pattern is already there are skipped) or to **replace** it; OK
@@ -222,7 +223,10 @@ The keys follow *vi* and *less*. All shortcuts can be changed in
 | F5 | reload the file |
 | Esc | stop the search, or the loading |
 
-Shift or Alt + mouse wheel scrolls horizontally. Ctrl + mouse wheel (Cmd on macOS)
+Shift or Alt + mouse wheel scrolls horizontally. The horizontal scrollbar
+appears only when a line is wider than the view (never with text wrap), and
+the views show only whole rows.
+Ctrl + mouse wheel (Cmd on macOS)
 makes the font bigger or smaller, one point per notch; the size is kept in
 **Options > View**.
 
@@ -315,7 +319,7 @@ isn't part of a longer word (a label on `error` then leaves `errors` alone).
 **Tools > Scratchpad** opens a window for pieces of text: paste or send text
 there to convert Base64 or hex, decode URLs, or format JSON or XML. Ctrl+Z sends the
 selection from a log view, Ctrl+Shift+Z replaces the scratchpad's text with
-it.
+it. Ctrl+N adds a tab; the text of the current tab has the keyboard focus.
 
 ## Options
 
