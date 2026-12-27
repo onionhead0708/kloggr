@@ -28,8 +28,9 @@ mod update_check;
 mod workspace;
 
 use std::path::PathBuf;
+use std::sync::{Arc, LazyLock};
 
-use gpui::{App, AppContext, WindowOptions};
+use gpui::{App, AppContext, SharedString, WindowOptions};
 use gpui_component::Root;
 use workspace::{Quit, Workspace};
 
@@ -338,7 +339,7 @@ fn init_logging(args: &Args, options: Option<&kloggr_core::options::Options>) ->
 /// `MessageReceiver`, `loadFileNonInteractive`).
 fn receive_files(config_dir: PathBuf, cx: &mut App) {
     let server = match kloggr_core::instance::Server::start(&config_dir) {
-        Ok(server) => std::sync::Arc::new(server),
+        Ok(server) => Arc::new(server),
         Err(e) => {
             tracing::warn!("other launches won't find this kloggr: {e}");
             return;
@@ -437,10 +438,47 @@ pub(crate) const OWN_TITLE_BAR: bool = cfg!(target_os = "linux");
 /// Window options shared by every window (see [`OWN_TITLE_BAR`]).
 pub(crate) fn window_base_options() -> WindowOptions {
     if OWN_TITLE_BAR {
-        gpui_component::TitleBar::window_options()
+        WindowOptions {
+            icon: window_icon().map(|(_, rgba)| rgba),
+            ..gpui_component::TitleBar::window_options()
+        }
     } else {
         WindowOptions::default()
     }
+}
+
+/// kloggr's icon (`packaging/icon`), for X11 windows and our own title bar.
+/// Wayland takes it from the desktop file named like the app id, Windows
+/// from `kloggr.exe`, macOS from the `.app`.
+fn window_icon() -> Option<(Arc<gpui::Image>, Arc<image::RgbaImage>)> {
+    static ICON: LazyLock<Option<(Arc<gpui::Image>, Arc<image::RgbaImage>)>> =
+        LazyLock::new(|| {
+            let png = include_bytes!("../assets/kloggr-128.png");
+            let rgba = image::load_from_memory(png)
+                .inspect_err(|e| tracing::warn!("window icon: {e}"))
+                .ok()?;
+            let image = gpui::Image::from_bytes(gpui::ImageFormat::Png, png.to_vec());
+            Some((Arc::new(image), Arc::new(rgba.into_rgba8())))
+        });
+    ICON.clone()
+}
+
+/// Our title bar (Linux, [`OWN_TITLE_BAR`]): the icon, `title` in the
+/// middle, and the window buttons. The menus go on a row of their own under it.
+pub(crate) fn title_bar(title: impl Into<SharedString>) -> gpui_component::TitleBar {
+    use gpui::{ParentElement as _, Styled as _, div, img, px};
+    gpui_component::TitleBar::new()
+        .children(window_icon().map(|(icon, _)| img(icon).size(px(18.)).flex_none()))
+        .child(
+            div()
+                .flex_1()
+                .text_sm()
+                .text_center()
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_ellipsis()
+                .child(title.into()),
+        )
 }
 
 #[cfg(test)]

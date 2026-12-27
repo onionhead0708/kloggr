@@ -38,6 +38,16 @@ Newest first. Each entry gives the date, what klogg does, what kloggr does, and 
 
 **Code:** `kloggr_core::searches::filter_piece`.
 
+## 2026-12-27: Linux title bar with the icon and title, menus on their own row
+
+**klogg:** Qt's native title bar, with the menu bar under it on Windows and Linux.
+
+**kloggr:** the same layout. On Linux kloggr still draws the title bar itself, now holding only the app icon, the window title (the current file, then "kloggr") and the window buttons; the menus moved to a row under it, as on Windows. The scratchpad and documentation windows show their icon and title the same way. X11 windows also get the icon (`WindowOptions::icon`). The icon itself is new, in the line style of rr-commander's (`packaging/icon`).
+
+**Why:** with the menus inside the title bar, the window had no title and looked unlike other Linux and Windows programs.
+
+**Code:** `title_bar` and `window_icon` in `main.rs`, `Workspace::render`.
+
 ## 2026-11-13: Translations: TOML catalogs keyed by the English text, none shipped yet
 
 **klogg:** Qt Linguist `.ts` files compiled into the app; Simplified and Traditional Chinese ship. Options > General > Language, applied after a restart.
@@ -473,7 +483,7 @@ klogg also has a digits buffer: `[number] g` jumps to a line, and `[number] j/k`
 - `scripts/package-linux.sh` builds a tarball (a `bin/` + `share/` tree to extract into `~/.local` or `/usr/local`) and a .deb with `dpkg-deb`. The .deb's dependencies come from `dpkg-shlibdeps`, plus `libvulkan1` and `libwayland-client0`, which GPUI loads at run time.
 - An AppImage is built only when `appimagetool` is installed. It bundles nothing besides the binary: kloggr links only libc, libxcb and libxkbcommon, which desktops have.
 - No .rpm yet.
-- The icon is kloggr's own (`packaging/linux/kloggr.svg`), not klogg's. Windows use app id `kloggr`, matching `kloggr.desktop`.
+- The icon is kloggr's own (`packaging/icon/kloggr.svg`), not klogg's. Windows use app id `kloggr`, matching `kloggr.desktop`.
 
 **Why:** a Rust binary has few shared-library dependencies, so plain tools are enough and no extra cargo tools are needed. Using klogg's icon would make the two apps look the same.
 
