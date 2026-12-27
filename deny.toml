@@ -17,7 +17,15 @@ targets = [
 # Unmaintained crates deep in the GPUI tree are not actionable here; only fail
 # on our direct dependencies.
 unmaintained = "workspace"
-ignore = []
+ignore = [
+    # chrono: no maintained successor yet, and gpui-component builds it anyway.
+    # kloggr only formats local times with it (status line, log file name).
+    { id = "RUSTSEC-2026-0543", reason = "chrono unmaintained; also in gpui-component's tree" },
+    # zbus 5 (D-Bus, from GPUI's accesskit_unix and ashpd) has no fix; zbus 6
+    # is updated. A malformed D-Bus message can only drop the session bus
+    # connection (accessibility, portals), not run code.
+    { id = "RUSTSEC-2026-0724", reason = "zbus 5 in the GPUI tree, no fixed release" },
+]
 
 [licenses]
 confidence-threshold = 0.9
