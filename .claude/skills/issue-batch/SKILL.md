@@ -115,7 +115,9 @@ PR description as held or rejected.
 - If master moved (e.g. the previous batch's PR merged), merge or rebase on it and keep both
   sides in the template and the `docs/decisions.md` index (regenerate both; decision
   files themselves don't conflict).
-- Put the implemented issues and the PR in the milestone (`-F milestone=1` for v0.5.0).
+- Put the PR and each issue it implements in the next release's milestone: the open one with
+  the lowest version, now v0.6.0 (`-F milestone=2`; see "Milestone" in `CLAUDE.md`, and check
+  the list if a release has happened since).
 - PR to `master` with a `Closes #N` line per implemented issue, an outcome table (each
   issue: done, held or rejected, and what changed) and what was checked. Don't merge it.
 - Comment on each implemented issue (see "Closing an issue" in `CLAUDE.md`): what was
