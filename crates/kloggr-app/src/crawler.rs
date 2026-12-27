@@ -679,7 +679,6 @@ impl Crawler {
         self.log.as_deref()
     }
 
-    #[cfg(test)]
     pub fn main_view(&self) -> &Entity<LogView> {
         &self.main
     }

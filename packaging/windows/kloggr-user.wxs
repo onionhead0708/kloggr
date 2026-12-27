@@ -1,0 +1,60 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- kloggr per-user installer (WiX 5): installs into
+     %LOCALAPPDATA%\Programs\kloggr without administrator rights, with a Start
+     menu shortcut for the current user only. Built by scripts/package-windows.sh
+     next to the per-machine kloggr.wxs:
+     wix build kloggr-user.wxs -arch x64 -d Version=… -d BinFile=… -d IconFile=… -d LicenseFile=… -->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <!-- Its own UpgradeCode: per-user and per-machine products can't upgrade
+       each other, so they are separate products (both can be installed).
+       It stays the same for every version, so a new per-user installer
+       replaces the old one. -->
+  <Package Name="kloggr (current user)"
+           Manufacturer="kloggr"
+           Version="$(var.Version)"
+           UpgradeCode="68e81947-dda5-46a8-9ece-b4222e1ebcfa"
+           Scope="perUser">
+    <MajorUpgrade DowngradeErrorMessage="A newer version of kloggr is already installed for this user." />
+    <MediaTemplate EmbedCab="yes" />
+
+    <Icon Id="kloggr.ico" SourceFile="$(var.IconFile)" />
+    <Property Id="ARPPRODUCTICON" Value="kloggr.ico" />
+    <Property Id="ARPURLINFOABOUT" Value="https://github.com/onionhead0708/kloggr" />
+
+    <StandardDirectory Id="LocalAppDataFolder">
+      <Directory Id="UserProgramsFolder" Name="Programs">
+        <Directory Id="INSTALLFOLDER" Name="kloggr" />
+      </Directory>
+    </StandardDirectory>
+
+    <!-- Files in the user's profile need a registry value under HKCU as the
+         key path (ICE38), and the folders they create removed on uninstall
+         (ICE64). Such components can't have generated GUIDs (WIX0230), so
+         they are fixed here; keep them when the files stay the same. -->
+    <ComponentGroup Id="Files" Directory="INSTALLFOLDER">
+      <Component Guid="7832e17b-4a94-452f-ae13-b817cf3da705">
+        <File Source="$(var.BinFile)">
+          <Shortcut Name="kloggr"
+                    Description="Log file viewer"
+                    Directory="ProgramMenuFolder"
+                    WorkingDirectory="INSTALLFOLDER"
+                    Icon="kloggr.ico"
+                    Advertise="no" />
+        </File>
+        <RegistryValue Root="HKCU" Key="Software\kloggr\UserInstall"
+                       Name="Binary" Type="integer" Value="1" KeyPath="yes" />
+        <RemoveFolder Id="RemoveInstallFolder" On="uninstall" />
+        <RemoveFolder Id="RemoveUserProgramsFolder" Directory="UserProgramsFolder" On="uninstall" />
+      </Component>
+      <Component Guid="554c1f32-78fe-4693-857c-32f95c732876">
+        <File Source="$(var.LicenseFile)" Name="LICENSE.txt" />
+        <RegistryValue Root="HKCU" Key="Software\kloggr\UserInstall"
+                       Name="License" Type="integer" Value="1" KeyPath="yes" />
+      </Component>
+    </ComponentGroup>
+
+    <Feature Id="Main">
+      <ComponentGroupRef Id="Files" />
+    </Feature>
+  </Package>
+</Wix>

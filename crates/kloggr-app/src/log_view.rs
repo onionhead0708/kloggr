@@ -949,9 +949,9 @@ impl LogView {
     }
 
     /// The file line of the selection's first or last line, for Set search
-    /// start / end (klogg: `selection_.selectedLine()`; nothing selected
-    /// means the start or end of the file).
-    fn selected_line(&self, last: bool, cx: &App) -> Option<usize> {
+    /// start / end and Open in Editor (klogg: `selection_.selectedLine()`;
+    /// nothing selected means the start or end of the file).
+    pub fn selected_line(&self, last: bool, cx: &App) -> Option<usize> {
         let row = match self.selection {
             Selection::None => return None,
             Selection::Line(row) => row,

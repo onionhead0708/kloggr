@@ -63,6 +63,7 @@ pub struct OptionsEditor {
     font_size: Entity<InputState>,
     recent_files: Entity<InputState>,
     poll_interval: Entity<InputState>,
+    editor: Entity<InputState>,
     /// klogg: "Search history size" (kept with the history).
     history_size: Entity<InputState>,
     search_color: Entity<ColorPickerState>,
@@ -111,6 +112,12 @@ impl OptionsEditor {
         );
         let recent_files = input(options.file.recent_files.to_string(), "", window, cx);
         let poll_interval = input(options.file.poll_interval_ms.to_string(), "", window, cx);
+        let editor = input(
+            options.file.editor.clone().unwrap_or_default(),
+            &tr!("The system's default application"),
+            window,
+            cx,
+        );
         let history_size = input(
             SavedSearches::get(cx).history_size.to_string(),
             "",
@@ -168,6 +175,7 @@ impl OptionsEditor {
             font_size,
             recent_files,
             poll_interval,
+            editor,
             history_size,
             search_color,
             quickfind_color,
@@ -232,6 +240,8 @@ impl OptionsEditor {
                 .to_string());
             }
         };
+        let editor = text(&self.editor);
+        o.file.editor = (!editor.is_empty()).then_some(editor);
         if let Some(key) = self.duplicates().first() {
             return Err(tr!(
                 "{key} is used by more than one action",
@@ -764,6 +774,22 @@ impl OptionsEditor {
                     .gap_2()
                     .child(div().text_sm().child(tr!("Encoding of new files")))
                     .child(self.encoding_button(cx)),
+            )
+            // Not in klogg, which always uses the system's default
+            // application (variar/klogg#116).
+            .child(
+                h_flex()
+                    .gap_2()
+                    .child(div().text_sm().child(tr!("External editor")))
+                    .child(div().w(px(420.)).child(Input::new(&self.editor).small())),
+            )
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(tr!(
+                        "For Edit > Open in Editor. {file} is the file and {line} the selected line, e.g. code -g {file}:{line}"
+                    )),
             )
             .child(heading(tr!("File change monitoring")))
             .child(self.check(

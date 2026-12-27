@@ -77,7 +77,11 @@ on most Linux systems).
 
 ### Windows (10 and 11, x64)
 
-- **Installer**: run `kloggr-*-x64.msi`. kloggr appears in the Start menu.
+- **Installer**: run `kloggr-*-x64.msi` to install for all users (asks for
+  administrator rights), or `kloggr-*-x64-user.msi` to install for yourself
+  only, into `%LOCALAPPDATA%\Programs\kloggr`, without administrator rights.
+  kloggr appears in the Start menu and can be uninstalled from Settings >
+  Apps. The two are separate installations; use one of them.
 - **Portable**: unzip `kloggr-*-windows-x64.zip` anywhere and run
   `kloggr.exe`.
 

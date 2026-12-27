@@ -265,7 +265,16 @@ Right-click a line for more:
 
 - **Copy**, **Select All**, **Find…** and **Go to Line…**, as above.
 - **Copy Path** and **Open Containing Folder** for the current file.
-- **Open in Editor** opens the file in the system's default application.
+- **Open in Editor** opens the file in the editor set in **Options > File >
+  External editor**, or else in the system's default application. The editor
+  is a command line: `{file}` is replaced by the file's path and `{line}` by
+  the selected line's number; without `{file}` the path is added at the end.
+  Quote words that contain spaces with `"…"` or `'…'`. Examples:
+  `code -g {file}:{line}`, `notepad++ -n{line} {file}`,
+  `"C:\Program Files\Notepad++\notepad++.exe" -n{line} {file}`,
+  `gnome-text-editor`, `open -a TextEdit` (macOS). If no editor is set and
+  the system's default application for the file is kloggr itself, kloggr
+  says so and offers to open the options.
 - **Clear File…** (Ctrl+X) empties the file on disk after asking. This
   can't be undone. A byte-order mark at the start of the file (UTF-8,
   UTF-16) is kept, so what is written next is read in the same encoding.
@@ -288,7 +297,9 @@ can be active.
 (regular expression or plain text, case sensitive or not), foreground and
 background colours, and colours either the whole line or only the matching
 text. When only the matching text is coloured and the pattern has capture
-groups, only the groups are coloured. *Colour variance* gives different
+groups, only the groups are coloured; turn off **Capture groups only** to
+colour the whole match instead (the colour variance then also depends on the
+whole match). *Colour variance* gives different
 matching strings slightly different colours. Highlighters lower in a set win
 over the ones above. Sets can be exported to and imported from klogg's
 `.conf` files.
@@ -321,7 +332,8 @@ it.
   close buttons and Ctrl+Tab order; the colours of marks and of the
   selection.
 - **File**: follow on scrolling past the end, archive extraction, the
-  number of recent files, and how files are watched for changes
+  number of recent files, the encoding of new files, the external editor of
+  **Edit > Open in Editor**, and how files are watched for changes
   (notifications, checking at an interval, or both).
 - **Shortcuts**: a primary and a secondary key for every action.
 
