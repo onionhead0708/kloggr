@@ -1,5 +1,10 @@
 # Enhancement issues: effort triage and low-effort review
 
+> **Frozen on 2026-12-27.** New triage goes on the issues: labels for the category and a
+> triage comment (Category, Now, Change, Pros, Cons, klogg, Estimate, Recommendation) on
+> each issue, as `.claude/skills/issue-batch/SKILL.md` describes. This file stays for the
+> issues triaged before then, which earlier PRs and comments link to by section.
+
 Date: 2026-12-27. Covers the 77 open issues labelled `enhancement` on
 `onionhead0708/kloggr` (all came from the klogg open-issue review, `docs/klogg-issues.md`).
 

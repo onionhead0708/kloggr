@@ -1,0 +1,42 @@
+name: Decisions index
+
+# CI (ci.yml) skips changes that touch only documentation, so a PR that only
+# adds a decision would never run the check that docs/decisions.md lists every
+# file in docs/decisions/. This runs just that check, on Linux: it needs only
+# kloggr-core, not the app or GPUI. Changes that also touch code run it in CI
+# as part of the full test suite.
+on:
+  push:
+    branches: [master]
+    paths:
+      - "docs/decisions.md"
+      - "docs/decisions/**"
+      - "crates/kloggr-core/tests/decisions_index.rs"
+  pull_request:
+    paths:
+      - "docs/decisions.md"
+      - "docs/decisions/**"
+      - "crates/kloggr-core/tests/decisions_index.rs"
+  workflow_dispatch:
+
+concurrency:
+  group: decisions-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  index:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - name: Rust (version from rust-toolchain.toml)
+        run: rustup show active-toolchain || rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+        with:
+          # Its own small cache (kloggr-core only), saved from master as in ci.yml.
+          shared-key: decisions-index
+          save-if: ${{ github.ref == 'refs/heads/master' }}
+      - name: docs/decisions.md is up to date
+        run: cargo test -p kloggr-core --test decisions_index
