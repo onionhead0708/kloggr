@@ -29,9 +29,10 @@
 
     <!-- Files in the user's profile need a registry value under HKCU as the
          key path (ICE38), and the folders they create removed on uninstall
-         (ICE64). -->
+         (ICE64). Such components can't have generated GUIDs (WIX0230), so
+         they are fixed here; keep them when the files stay the same. -->
     <ComponentGroup Id="Files" Directory="INSTALLFOLDER">
-      <Component>
+      <Component Guid="7832e17b-4a94-452f-ae13-b817cf3da705">
         <File Source="$(var.BinFile)">
           <Shortcut Name="kloggr"
                     Description="Log file viewer"
@@ -45,7 +46,7 @@
         <RemoveFolder Id="RemoveInstallFolder" On="uninstall" />
         <RemoveFolder Id="RemoveUserProgramsFolder" Directory="UserProgramsFolder" On="uninstall" />
       </Component>
-      <Component>
+      <Component Guid="554c1f32-78fe-4693-857c-32f95c732876">
         <File Source="$(var.LicenseFile)" Name="LICENSE.txt" />
         <RegistryValue Root="HKCU" Key="Software\kloggr\UserInstall"
                        Name="License" Type="integer" Value="1" KeyPath="yes" />
