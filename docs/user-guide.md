@@ -31,7 +31,10 @@ in the margin of both views.
 
 The status line at the bottom shows the file's path, size, modification time,
 number of lines and encoding, or the progress of indexing, searching and
-saving.
+saving. On the right it shows where the selection is (the line, and the
+column you clicked; for part of a line, how many characters are selected;
+for several lines, how many) and how long ago the file last changed
+("changed 12 s ago", for up to a day).
 
 ## Opening files
 
@@ -51,6 +54,10 @@ recent files.
 Each file opens in its own tab; drag a tab to move it. Ctrl+1 to Ctrl+8
 show the first eight tabs,
 Ctrl+9 the last one, and Ctrl+Tab / Ctrl+Shift+Tab cycle through them.
+With **Options > View > Ctrl+Tab: most recently used first**, Ctrl+Tab goes
+to the tab used before instead; keep Ctrl held and press Tab again to go
+further back. Middle-click closes a tab; **Options > View > Close buttons on
+the tabs** hides the × buttons, against closing files by mistake.
 **View > Opened Files** lists the open files; its **Switch to File…**
 (Ctrl+Shift+O) filters them as you type (`*` and `?` are wildcards). The
 tab's context menu renames the tab, copies the file's path, opens its folder
@@ -149,7 +156,9 @@ the sub-patterns are highlighted in the text, except those under `not`
 
 Click the margin in front of a line, or select lines and press `m`, to mark
 them. Marks show in the filtered view with the matches. `[` and `]` jump to
-the previous and next mark.
+the previous and next mark. **Options > View** chooses the colour of the
+marks, can colour the background of marked lines too, and chooses the
+colour of the selection.
 
 The menu at the left of the search bar (or `v`, Alt+1, Alt+2, Alt+3) chooses
 what the filtered view shows: marks and matches, only marks, or only
@@ -225,14 +234,15 @@ an interval** in **Options > File** (on by default on Windows). When a file
 grows, the new lines appear;
 with auto-refresh on, they are searched too. When a file is truncated,
 rewritten or rotated, kloggr indexes it again and drops the marks and
-search results.
+search results. Checking at an interval looks at the file every second by default.
 
 `f` follows the end of the file as it grows. Scrolling up stops following;
 scrolling down at the end, or Shift+G, starts again (**Options > File** can
 turn off the scrolling part).
 
-**View > Reload** (F5) indexes the file again. **View > Stop** (Esc) stops a
-search; while a file is loading, it closes the tab.
+**View > Reload** (F5) indexes the file again, keeping the marks on lines
+the file still has and running the last search again. **View > Stop** (Esc)
+stops a search; while a file is loading, it closes the tab.
 
 ## Selecting and copying
 
@@ -286,7 +296,8 @@ over the ones above. Sets can be exported to and imported from klogg's
 *Color labels* are quick highlights of selected text, for this tab only:
 Ctrl+Shift+1 to Ctrl+Shift+9 apply a label, Ctrl+D the next one, and
 Ctrl+Shift+0 removes them all. Their colours are set in the highlighters
-dialog.
+dialog, where **Whole words** makes a label colour its text only where it
+isn't part of a longer word (a label on `error` then leaves `errors` alone).
 
 ## Scratchpad
 
@@ -306,7 +317,9 @@ it.
 - **View**: font (family, size, bold), text smoothing (the system's
   choice, subpixel or grayscale, for every window), overview bar, line
   numbers, and hiding ANSI colour
-  sequences (`ESC[…m`) that some programs write for terminals.
+  sequences (`ESC[…m`) that some programs write for terminals; the tabs'
+  close buttons and Ctrl+Tab order; the colours of marks and of the
+  selection.
 - **File**: follow on scrolling past the end, archive extraction, the
   number of recent files, and how files are watched for changes
   (notifications, checking at an interval, or both).

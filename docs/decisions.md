@@ -8,6 +8,46 @@ Newest first. Each entry gives the date, what klogg does, what kloggr does, and 
 
 ---
 
+## 2026-12-27: Reload (F5) keeps the marks and searches again
+
+**klogg:** View > Reload drops the marks and the search results, as for a file that was replaced (klogg issue #179; glogg kept them).
+
+**kloggr:** Reload keeps the marks on lines the file still has and runs the last search again, with or without auto-refresh. A file that is truncated, rewritten or rotated on disk still drops both, as in klogg: its lines are not the same lines any more.
+
+**Why:** F5 is usually pressed on the same file (e.g. after a missed change on a share), where losing the marks is the surprise.
+
+**Code:** `Crawler::reload_file`, `apply_replaced(keep)` in `follow.rs`.
+
+## 2026-12-27: Polling every second by default
+
+**klogg:** `filewatch.pollingIntervalMs` defaults to 2000 ms (klogg issue #301).
+
+**kloggr:** 1000 ms, for Options > File > Check files at an interval and for the fallback when native watching can't start. Values saved in `settings.toml` are kept.
+
+**Why:** new lines on a share show up within a second, and a check is a `stat` plus reading what was added.
+
+**Code:** `options::DEFAULT_POLL_INTERVAL_MS`, `watch::POLL_INTERVAL`.
+
+## 2026-12-27: Tab, mark, selection and colour label options; position in the status line
+
+**klogg:** every tab has a close button (klogg issue #383); Ctrl+Tab cycles left to right (#214); mark bullets are a fixed blue and marked lines have no background (#387, #692, #708); the selection uses the palette's highlight (#704); a color label colours every occurrence of its text (#720); the status bar has no column or selection length (#260) and no age of the last change (#34).
+
+**kloggr:** new options, all off or as klogg by default: **Options > View** > *Close buttons on the tabs* (on), *Ctrl+Tab: most recently used first* (off; while Ctrl is held, Tab goes further back, as in editors), *Mark colour* (the theme's blue), *Colour the background of marked lines* (off; the mark colour at 15 % so highlighters still show) and *Selection colour* (the theme's). Each color label has *Whole words* in the highlighters dialog (off): a word boundary is required where the text starts or ends with a word character. It is kept in `highlighters.toml` only; klogg's `.conf` has no such key, so import leaves it off and export drops it. The status line shows, on the right, the line and clicked column, the number of characters or lines selected, and "changed N s/min/h ago" for up to a day, updated every second.
+
+**Why:** small, asked-for options that leave klogg's look unless turned on. The column is only shown after a click because a keyboard move has no column.
+
+**Code:** `options::View::{tab_close_buttons, mark_color, mark_lines, selection_color}`, `General::tabs_mru`, `Workspace::{cycle_tab, end_mru_cycle, file_age}`, `ColorLabelStyle::whole_words`, `Highlighter::whole_word_match`, `LogView::position_status`.
+
+## 2026-12-27: SHA256SUMS with each release
+
+**klogg:** CI packages come without checksums or signatures (klogg issue #590).
+
+**kloggr:** the release workflow adds a `SHA256SUMS` file covering every package. Packages are still not signed: signing needs a key kept as a repository secret and a decision on GPG or minisign, left for later.
+
+**Why:** a checksum file costs one step and lets users check a download.
+
+**Code:** `.github/workflows/release.yml` (Checksums).
+
 ## 2026-12-27: Boolean searches highlight their matches
 
 **klogg:** with logical combining on, the matches aren't highlighted in the text (klogg issues #370, #693, #795).

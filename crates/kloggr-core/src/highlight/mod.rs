@@ -87,6 +87,29 @@ impl Highlighter {
         }
     }
 
+    /// Like [`plain_match`](Self::plain_match), but `text` only matches
+    /// where it isn't part of a longer word: a word boundary is required
+    /// where `text` starts or ends with a word character, so `"[ERR]"` or
+    /// `"id="` still match next to letters.
+    pub fn whole_word_match(text: &str, colors: Colors) -> Self {
+        let is_word = |c: Option<char>| c.is_some_and(|c| c.is_alphanumeric() || c == '_');
+        let start = if is_word(text.chars().next()) {
+            r"\b"
+        } else {
+            ""
+        };
+        let end = if is_word(text.chars().next_back()) {
+            r"\b"
+        } else {
+            ""
+        };
+        Self {
+            pattern: format!("{start}{}{end}", regex::escape(text)),
+            use_regex: true,
+            ..Self::plain_match(text, colors)
+        }
+    }
+
     pub fn colors(&self) -> Colors {
         Colors {
             fore: self.fore_color,
@@ -299,6 +322,10 @@ pub struct ColorLabelStyle {
     /// Used by "next color label" (Ctrl+D).
     #[serde(default = "yes")]
     pub cycle: bool,
+    /// Only whole words are coloured: not the text inside a longer word
+    /// (klogg issue #720; klogg colours every occurrence).
+    #[serde(default)]
+    pub whole_words: bool,
 }
 
 fn yes() -> bool {
@@ -320,6 +347,7 @@ impl ColorLabelStyle {
             fore_color: fore.and_then(Color::parse),
             back_color: Color::parse(back),
             cycle: true,
+            whole_words: false,
         };
         vec![
             label(1, Some("#001e80"), "#a1b7ff"),
@@ -518,16 +546,22 @@ impl ColorLabels {
     }
 
     /// Highlighters for the labelled strings: case-sensitive plain text,
-    /// matches only, in label order.
+    /// matches only, in label order. With the style's
+    /// [`whole_words`](ColorLabelStyle::whole_words), a string doesn't
+    /// match inside a longer word.
     pub fn compile(&self, styles: &[ColorLabelStyle]) -> CompiledSet {
         let highlighters: Vec<Highlighter> = self
             .words
             .iter()
             .zip(styles)
             .flat_map(|(words, style)| {
-                words
-                    .iter()
-                    .map(|w| Highlighter::plain_match(w.clone(), style.colors()))
+                words.iter().map(|w| {
+                    if style.whole_words {
+                        Highlighter::whole_word_match(w, style.colors())
+                    } else {
+                        Highlighter::plain_match(w.clone(), style.colors())
+                    }
+                })
             })
             .collect();
         CompiledSet::compile(&highlighters).0
@@ -800,5 +834,39 @@ mod tests {
             [(4..7, styles[0].colors()), (8..11, styles[8].colors())]
         );
         assert_eq!(styles[8].colors().fore, None);
+    }
+
+    #[test]
+    fn color_labels_whole_words() {
+        let mut styles = ColorLabelStyle::defaults();
+        styles[0].whole_words = true;
+        let mut labels = ColorLabels::new();
+        labels.set(0, "err");
+        labels.set(0, "[id]");
+        labels.set(0, "x.y");
+        let ranges_with = |styles: &[ColorLabelStyle], line: &str| -> Vec<_> {
+            let mut spans = Spans::new();
+            labels.compile(styles).add_matches(line, &mut spans);
+            spans.as_slice().iter().map(|s| s.range.clone()).collect()
+        };
+        let ranges = |line: &str| ranges_with(&styles, line);
+        // Not inside "error" or "_err", but next to punctuation.
+        assert_eq!(ranges("error _err err: (err)"), [11..14, 17..20]);
+        // Non-word ends need no boundary; the dot is literal.
+        assert_eq!(ranges("a[id]b xzy x.y"), [1..5, 11..14]);
+        assert_eq!(ranges("éerr err2"), Vec::<std::ops::Range<usize>>::new());
+        // Without the option, every occurrence.
+        let mut plain = styles.clone();
+        plain[0].whole_words = false;
+        assert_eq!(ranges_with(&plain, "error"), vec![0..3]);
+        // Saved in highlighters.toml, off when missing.
+        let text = toml::to_string(&ColorLabelStyle {
+            whole_words: true,
+            ..ColorLabelStyle::defaults()[0].clone()
+        })
+        .unwrap();
+        assert!(text.contains("whole_words = true"), "{text}");
+        let old: ColorLabelStyle = toml::from_str("name = \"x\"\n").unwrap();
+        assert!(!old.whole_words && old.cycle);
     }
 }

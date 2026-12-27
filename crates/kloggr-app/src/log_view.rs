@@ -460,6 +460,9 @@ pub struct LogView {
     selection: Selection,
     /// Line moved to by the keyboard (klogg: `selectionCurrentEndPos_`).
     cursor: usize,
+    /// Where the text was last clicked (row, display column), for the
+    /// column in the status line.
+    clicked: Option<Position>,
     viewport: Viewport,
     layout: Option<Layout>,
     grab: Option<MouseGrab>,
@@ -520,6 +523,7 @@ impl LogView {
             _observe_filter: None,
             selection: Selection::None,
             cursor: 0,
+            clicked: None,
             viewport: Viewport::default(),
             layout: None,
             grab: None,
@@ -686,6 +690,60 @@ impl LogView {
         if let Some(line) = self.line_of(self.cursor, cx) {
             cx.emit(LogViewEvent::LineSelected(line));
         }
+    }
+
+    /// Where the selection is, for the status line (klogg issue #260):
+    /// "Line 12, column 5" after a click, "Line 12, column 5, 8 selected"
+    /// for part of a line, "20 lines selected" for whole lines.
+    pub fn position_status(&self, cx: &App) -> Option<String> {
+        let log = self.log.as_ref()?;
+        let number = |row: usize| self.line_of(row, cx).map(|l| l + 1);
+        Some(match self.selection {
+            Selection::None => return None,
+            Selection::Line(row) => {
+                let line = number(row)?;
+                match self.clicked.filter(|c| c.line == row) {
+                    Some(c) => tr!(
+                        "Line {line}, column {column}",
+                        line = line,
+                        column = c.col + 1
+                    )
+                    .to_string(),
+                    None => tr!("Line {line}", line = line).to_string(),
+                }
+            }
+            Selection::Range { start, end, .. } => {
+                tr!("{count} lines selected", count = end - start + 1).to_string()
+            }
+            Selection::Portion {
+                line: row,
+                start,
+                end,
+            } => {
+                let line = self.line_of(row, cx)?;
+                // Characters, which differ from columns with tabs and wide
+                // characters; columns on lines too long to decode each frame.
+                let short = log
+                    .index()
+                    .line_span(line)
+                    .is_some_and(|s| s.len() <= MAX_HIGHLIGHT_LINE);
+                let count = if short {
+                    let expanded = text::expand(&log.line_text(line).unwrap_or_default());
+                    text::slice_columns(&expanded, start..end + 1)
+                        .chars()
+                        .count()
+                } else {
+                    end - start + 1
+                };
+                tr!(
+                    "Line {line}, column {column}, {count} selected",
+                    line = line + 1,
+                    column = start + 1,
+                    count = count
+                )
+                .to_string()
+            }
+        })
     }
 
     /// Selects `row` and scrolls to it (klogg: `selectAndDisplayLine`).
@@ -1416,6 +1474,7 @@ impl LogView {
             } else {
                 let (drag, selection) = Drag::start(pos);
                 self.grab = Some(MouseGrab::Text(drag));
+                self.clicked = Some(pos);
                 self.select(selection, cx);
             }
         }
@@ -2492,11 +2551,12 @@ impl Element for LogElement {
             theme.background,
             theme.muted,
             theme.border,
-            theme.selection,
-            theme.selection.opacity(0.5),
+            Preferences::selection(theme.selection, cx),
+            Preferences::selection(theme.selection, cx).opacity(0.5),
             theme.scrollbar,
             theme.scrollbar_thumb,
         );
+        let marked_bg = Preferences::marked_line(theme.blue, cx);
         let found_bg = Preferences::quickfind_highlight(theme.yellow, cx);
         let fg = theme.foreground;
         // klogg's default `mainSearchBackColor` is light gray; by default a
@@ -2504,7 +2564,7 @@ impl Element for LogElement {
         let search_bg = Preferences::search_highlight(fg, cx);
         let bullet_colors = BulletColors {
             matched: theme.red,
-            marked: theme.blue,
+            marked: Preferences::mark_color(theme.blue, cx),
             both: theme.magenta,
         };
         let layout = frame.layout;
@@ -2534,6 +2594,13 @@ impl Element for LogElement {
             |window| {
                 for row in &frame.rows {
                     if let Some(back) = row.line_back {
+                        let w = layout.text.size.width;
+                        window.paint_quad(fill(
+                            Bounds::new(point(layout.text.left(), row.y), size(w, lh)),
+                            back,
+                        ));
+                    }
+                    if let Some(back) = marked_bg.filter(|_| row.kind.marked) {
                         let w = layout.text.size.width;
                         window.paint_quad(fill(
                             Bounds::new(point(layout.text.left(), row.y), size(w, lh)),
@@ -3006,6 +3073,29 @@ mod tests {
     }
 
     #[gpui::test]
+    fn position_in_the_status_line(cx: &mut TestAppContext) {
+        let (view, cx) = open(cx, "position.log", "a\tbé wide 漢字 x\nsecond\nthird\n");
+        let l = layout(&view, cx);
+        let status = |cx: &mut VisualTestContext| view.read_with(cx, |v, cx| v.position_status(cx));
+        assert_eq!(status(cx), None);
+        // A click: its line and column (1-based).
+        cx.simulate_click(cell(&l, 1., 3.), Modifiers::none());
+        assert_eq!(status(cx).as_deref(), Some("Line 2, column 4"));
+        // Moved by the keyboard: the column isn't known.
+        cx.simulate_keystrokes("down");
+        assert_eq!(status(cx).as_deref(), Some("Line 3"));
+        // Part of a line: characters, not columns. "a" + tab to column 8,
+        // then "bé wide 漢字" (the two CJK characters take two columns each).
+        cx.simulate_mouse_down(cell(&l, 0., 8.), MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_move(cell(&l, 0., 20.), MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_up(cell(&l, 0., 20.), MouseButton::Left, Modifiers::none());
+        assert_eq!(selection(&view, cx), Selection::portion(0, 8, 20));
+        assert_eq!(status(cx).as_deref(), Some("Line 1, column 9, 11 selected"));
+        cx.simulate_keystrokes("shift-down shift-down");
+        assert_eq!(status(cx).as_deref(), Some("3 lines selected"));
+    }
+
+    #[gpui::test]
     fn mouse_selection(cx: &mut TestAppContext) {
         let (view, cx) = open(cx, "mouse.log", &numbered(100));
         let l = layout(&view, cx);
@@ -3327,6 +3417,37 @@ mod tests {
         assert_eq!(save(true, cx), "line 0 word_0\nline 1 word_1\n");
         assert!(view.read_with(cx, |v, _| v.save_cancel.is_none()));
         std::fs::remove_file(out).unwrap();
+    }
+
+    #[gpui::test]
+    fn mark_and_selection_colours(cx: &mut TestAppContext) {
+        let (_view, cx) = open(cx, "colours.log", &numbered(3));
+        let blue = gpui::blue();
+        let selection = gpui::green();
+        // Defaults: the theme's colours, marked lines not coloured.
+        cx.update(|_, cx| {
+            assert_eq!(Preferences::mark_color(blue, cx), blue);
+            assert_eq!(Preferences::marked_line(blue, cx), None);
+            assert_eq!(Preferences::selection(selection, cx), selection);
+        });
+        cx.update(|window, cx| {
+            let mut options = Preferences::get(cx).clone();
+            options.view.mark_color = kloggr_core::highlight::Color::parse("#ff0000");
+            options.view.selection_color = kloggr_core::highlight::Color::parse("#8000ff00");
+            options.view.mark_lines = true;
+            Preferences::set(options, Some(window), cx);
+        });
+        cx.update(|_, cx| {
+            let red = gpui::red();
+            assert_eq!(Preferences::mark_color(blue, cx), red);
+            // Translucent, so that highlighters still show.
+            assert_eq!(
+                Preferences::marked_line(blue, cx),
+                Some(red.opacity(crate::preferences::MARKED_LINE_OPACITY))
+            );
+            let chosen = Preferences::selection(selection, cx);
+            assert!((chosen.a - 128. / 255.).abs() < 1e-3, "{chosen:?}");
+        });
     }
 
     #[gpui::test]

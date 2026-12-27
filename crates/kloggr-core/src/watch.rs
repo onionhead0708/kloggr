@@ -6,7 +6,7 @@
 //! directory, not the file, so a log that is rotated (renamed, then
 //! recreated under the same name) keeps being followed. When the native
 //! watcher can't start (e.g. out of inotify watches), it falls back to
-//! polling every [`POLL_INTERVAL`] (klogg's default interval).
+//! polling every [`POLL_INTERVAL`] (the default of Options > File).
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -14,8 +14,9 @@ use std::time::Duration;
 use notify::event::{AccessKind, AccessMode};
 use notify::{Event, EventKind, RecursiveMode};
 
-/// klogg: `pollIntervalMs_`.
-pub const POLL_INTERVAL: Duration = Duration::from_secs(2);
+/// klogg: `pollIntervalMs_` (2 s there).
+pub const POLL_INTERVAL: Duration =
+    Duration::from_millis(crate::options::DEFAULT_POLL_INTERVAL_MS as u64);
 
 #[derive(Debug, thiserror::Error)]
 #[error("cannot watch {path}: {source}")]
