@@ -24,6 +24,7 @@ tracing-subscriber.workspace = true
 ureq.workspace = true
 chrono.workspace = true
 sys-locale.workspace = true
+image.workspace = true
 
 [dev-dependencies]
 flate2.workspace = true

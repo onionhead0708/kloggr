@@ -28,7 +28,7 @@ install_tree() {
     local prefix=$1
     install -Dm755 "$bin" "$prefix/bin/kloggr"
     install -Dm644 packaging/linux/kloggr.desktop "$prefix/share/applications/kloggr.desktop"
-    install -Dm644 packaging/linux/kloggr.svg "$prefix/share/icons/hicolor/scalable/apps/kloggr.svg"
+    install -Dm644 packaging/icon/kloggr.svg "$prefix/share/icons/hicolor/scalable/apps/kloggr.svg"
     install -Dm644 packaging/linux/kloggr.png "$prefix/share/icons/hicolor/256x256/apps/kloggr.png"
     install -Dm644 LICENSE "$prefix/share/doc/kloggr/LICENSE"
 }
