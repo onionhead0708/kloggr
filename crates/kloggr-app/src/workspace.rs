@@ -56,6 +56,9 @@ actions!(
         PrevTab,
         LastTab,
         CloseAllTabs,
+        CloseOthers,
+        CloseLeft,
+        CloseRight,
         ShowOptions,
         OpenScratchpad,
         ToggleOverview,
@@ -202,6 +205,29 @@ pub fn shortcuts() -> Vec<Shortcut> {
             None,
             &[],
             CloseAllTabs,
+        ),
+        // Not in klogg, where these are only in the tab's context menu
+        // (klogg issue #752); no default keys.
+        Shortcut::new(
+            "mainwindow.close_other_files",
+            msg!("Close other files"),
+            None,
+            &[],
+            CloseOthers,
+        ),
+        Shortcut::new(
+            "mainwindow.close_files_left",
+            msg!("Close files to the left"),
+            None,
+            &[],
+            CloseLeft,
+        ),
+        Shortcut::new(
+            "mainwindow.close_files_right",
+            msg!("Close files to the right"),
+            None,
+            &[],
+            CloseRight,
         ),
         Shortcut::new(
             "mainwindow.quit",
@@ -587,6 +613,7 @@ impl Workspace {
                 ),
                 MenuItem::separator(),
                 MenuItem::action(tr!("Close"), Close),
+                MenuItem::action(tr!("Close Others"), CloseOthers),
                 MenuItem::action(tr!("Close All"), CloseAllTabs),
                 MenuItem::action(tr!("Quit"), Quit),
             ]),
@@ -1963,6 +1990,18 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &CloseAllTabs, window, cx| {
                 this.close_tabs(|_| true, window, cx)
             }))
+            .on_action(cx.listener(|this, _: &CloseOthers, window, cx| {
+                let keep = this.active;
+                this.close_tabs(|i| i != keep, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &CloseLeft, window, cx| {
+                let keep = this.active;
+                this.close_tabs(|i| i < keep, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &CloseRight, window, cx| {
+                let keep = this.active;
+                this.close_tabs(|i| i > keep, window, cx)
+            }))
             .on_action(cx.listener(|this, a: &CopyTabPath, _, cx| this.copy_path(a.index, cx)))
             .on_action(
                 cx.listener(|this, a: &ActivateTab, window, cx| this.activate(a.index, window, cx)),
@@ -2468,6 +2507,19 @@ mod tests {
         cx.dispatch_action(CloseAllTabs);
         assert!(tab_names(&ws, cx).0.is_empty());
         assert_eq!(cx.window_title().as_deref(), Some("kloggr"));
+
+        // The same for the current tab, from shortcuts (klogg issue #752).
+        for path in &paths {
+            ws.update_in(cx, |ws, window, cx| ws.open(path.clone(), window, cx));
+        }
+        cx.dispatch_action(ActivateTab { index: 2 });
+        cx.dispatch_action(CloseRight);
+        assert_eq!(tab_names(&ws, cx), (names(&["a.log", "b.log", "c.log"]), 2));
+        cx.dispatch_action(ActivateTab { index: 1 });
+        cx.dispatch_action(CloseLeft);
+        assert_eq!(tab_names(&ws, cx), (names(&["b.log", "c.log"]), 0));
+        cx.dispatch_action(CloseOthers);
+        assert_eq!(tab_names(&ws, cx), (names(&["b.log"]), 0));
     }
 
     #[gpui::test]

@@ -54,7 +54,9 @@ Ctrl+9 the last one, and Ctrl+Tab / Ctrl+Shift+Tab cycle through them.
 **View > Opened Files** lists the open files; its **Switch to File…**
 (Ctrl+Shift+O) filters them as you type (`*` and `?` are wildcards). The
 tab's context menu renames the tab, copies the file's path, opens its folder
-and closes tabs.
+and closes tabs. **File > Close Others** closes every tab but the current one;
+it, Close to the left and Close to the right can be given keys in
+**Tools > Options… > Shortcuts**.
 
 **File > New Window** opens another window, with its own tabs. kloggr
 reopens every window that was open when it closed, at the same size and
@@ -98,6 +100,12 @@ choose how the pattern is read:
 | ⟳ | Auto-refresh: search new lines as the file grows | Alt+8 |
 | Keep | Keep results: the next search opens a new results tab | Alt+9 |
 
+Clicking a results tab shows its results again and puts its pattern and
+options back in the search bar. Selecting a result shows its line in the
+main view, scrolled sideways to the first match on it.
+**Options > General > Focus the results after a search** moves the focus to
+the filtered view after Enter, so the arrow keys go through the results.
+
 Regular expressions use the syntax of Rust's
 [regex](https://docs.rs/regex/latest/regex/#syntax) crate, which is close to
 Perl's but has no look-around and no back-references. Alternation is the
@@ -129,7 +137,9 @@ With &| on, the pattern is a combination of quoted sub-patterns:
 | `xor`, `nand`, `nor`, `xnor` | as in logic |
 
 Each sub-pattern follows the other buttons (regular expression or plain
-text, case). Inside a sub-pattern, `\"` stands for a quote.
+text, case). Inside a sub-pattern, `\"` stands for a quote. The matches of
+the sub-patterns are highlighted in the text, except those under `not`
+(or `nand`, `nor`), which only reject lines.
 
 ### Marks
 
@@ -153,7 +163,9 @@ Ctrl+F opens a find bar that looks for the next occurrence in the current
 view without changing the search. In the log views, `'` and `"` start a quick
 find forward or backward, `n` and `N` (or F3 and Shift+F3) repeat it, and
 `*` / `.` and `/` / `,` look for the next or previous occurrence of the
-selected text.
+selected text. At the end (or start) of the file it stops, unless
+**Options > General > Quick find > Wrap around** is on: then it goes on
+from the other end and says so.
 
 ### The overview bar
 
@@ -165,8 +177,10 @@ over a line's margin in the filtered view flashes its place in the overview.
 
 **Tools > Predefined Filters…** edits filters you use often. Each has a name,
 a pattern, and whether the pattern is a regular expression. **Import…** and
-**Export…** read and write klogg's filter files (`.conf`); an import replaces
-the list in the dialog, and OK keeps it. Checking filters
+**Export…** read and write klogg's filter files (`.conf`). When the list
+isn't empty, an import asks whether to **add** the imported filters to it
+(those whose pattern is already there are skipped) or to **replace** it; OK
+keeps the result. Checking filters
 in the **Filters** drop-down builds the search from them; several checked
 filters are combined with "or".
 
@@ -179,7 +193,7 @@ The keys follow *vi* and *less*. All shortcuts can be changed in
 |---|---|
 | arrows, `j` `k` `h` `l` | move the selection, scroll left or right |
 | \[number\] `j` / `k` | move the selection that many lines |
-| PageUp / PageDown | scroll a page |
+| PageUp / PageDown | scroll a page, moving the selected line with it |
 | `^` / `$`, Home | start or end of the selected line |
 | \[number\] `g` | go to that line, or the first one |
 | Ctrl+Home, Ctrl+End, Shift+G | first or last line |
@@ -237,7 +251,8 @@ Right-click a line for more:
 - **Copy Path** and **Open Containing Folder** for the current file.
 - **Open in Editor** opens the file in the system's default application.
 - **Clear File…** (Ctrl+X) empties the file on disk after asking. This
-  can't be undone.
+  can't be undone. A byte-order mark at the start of the file (UTF-8,
+  UTF-16) is kept, so what is written next is read in the same encoding.
 
 ## View menu
 

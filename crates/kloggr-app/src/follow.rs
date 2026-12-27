@@ -25,7 +25,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use gpui::{Context, Task, actions};
 use kloggr_core::file::OpenError;
 use kloggr_core::search::FilteredLines;
-use kloggr_core::{FileChange, LogFile, OpenOptions, Watcher};
+use kloggr_core::{Encoding, FileChange, LogFile, OpenOptions, Watcher};
 
 use crate::background;
 use crate::crawler::{self, Crawler, CrawlerEvent, SearchInfo};
@@ -331,7 +331,9 @@ impl Crawler {
     }
 
     /// Edit > Clear File (klogg: `MainWindow::clearLog`): empties the file
-    /// on disk, then shows it again. Everything that reads the file lets go
+    /// on disk, then shows it again. A byte-order mark of the file's encoding
+    /// is kept, so that what is written next is still read in that encoding
+    /// (klogg issue #132). Everything that reads the file lets go
     /// of it first: reading a mapping past the end of a truncated file
     /// crashes (SIGBUS), and Windows refuses to truncate a mapped file.
     pub(crate) fn clear_file(&mut self, cx: &mut Context<Self>) -> Task<std::io::Result<()>> {
@@ -339,6 +341,7 @@ impl Crawler {
             return Task::ready(Ok(()));
         };
         let path = log.path().to_path_buf();
+        let encoding = log.encoding();
         let mapped = Arc::downgrade(&log);
         drop(log);
         self.stop(cx);
@@ -365,10 +368,7 @@ impl Crawler {
                     let cleared = if busy {
                         Err(std::io::Error::other("the file is still being read"))
                     } else {
-                        std::fs::OpenOptions::new()
-                            .write(true)
-                            .open(&path)
-                            .and_then(|f| f.set_len(0))
+                        clear_keeping_bom(&path, encoding)
                     };
                     let log = LogFile::open_with(&path, options, &AtomicBool::new(false), |_| {});
                     (cleared, log)
@@ -414,5 +414,43 @@ impl Crawler {
             view.update(cx, |v, cx| v.set_following(on, cx));
         }
         cx.notify();
+    }
+}
+
+/// Truncates `path` to the length of its byte-order mark for `encoding` (0
+/// without one).
+fn clear_keeping_bom(path: &std::path::Path, encoding: Encoding) -> std::io::Result<()> {
+    use std::io::Read;
+    let mut file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(path)?;
+    let mut head = Vec::with_capacity(4);
+    (&mut file).take(4).read_to_end(&mut head)?;
+    file.set_len(encoding.bom_len(&head) as u64)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn clearing_keeps_the_bom_of_the_encoding() {
+        let dir = std::env::temp_dir().join(format!("kloggr-clear-bom-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let cases: [(&[u8], Encoding, &[u8]); 4] = [
+            (b"\xFF\xFEa\0\n\0", Encoding::UTF_16LE, b"\xFF\xFE"),
+            (b"\xEF\xBB\xBFabc\n", Encoding::UTF_8, b"\xEF\xBB\xBF"),
+            (b"abc\n", Encoding::UTF_8, b""),
+            // A BOM of another encoding than the one shown isn't kept.
+            (b"\xFF\xFEa\0\n\0", Encoding::UTF_8, b""),
+        ];
+        for (i, (content, encoding, kept)) in cases.into_iter().enumerate() {
+            let path = dir.join(format!("{i}.log"));
+            std::fs::write(&path, content).unwrap();
+            clear_keeping_bom(&path, encoding).unwrap();
+            assert_eq!(std::fs::read(&path).unwrap(), kept, "case {i}");
+        }
+        std::fs::remove_dir_all(&dir).ok();
     }
 }

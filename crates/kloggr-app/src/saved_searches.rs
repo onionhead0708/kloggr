@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use crate::tr;
 use gpui::{
     App, AppContext, Context, Entity, EventEmitter, Focusable, Global, InteractiveElement,
-    IntoElement, ParentElement, PathPromptOptions, Render, SharedString,
+    IntoElement, ParentElement, PathPromptOptions, PromptLevel, Render, SharedString,
     StatefulInteractiveElement, Styled, Window, div, px,
 };
 use gpui_component::button::{Button, ButtonVariants};
@@ -160,6 +160,15 @@ struct FilterRow {
     regex: bool,
 }
 
+/// How [`FiltersEditor::import_file`] treats the rows already there.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ImportMode {
+    /// Keep them and add the imported filters that aren't in the list.
+    Add,
+    /// Replace them, as klogg does.
+    Replace,
+}
+
 /// klogg: `PredefinedFiltersDialog` (Tools > Predefined filters…): a table
 /// of name, pattern and "regex"; add, remove, move up and down, import and
 /// export klogg `.conf` files.
@@ -242,15 +251,55 @@ impl FiltersEditor {
             let Some(path) = paths.into_iter().next() else {
                 return;
             };
-            this.update_in(cx, |this, window, cx| this.import_file(&path, window, cx))
-                .ok();
+            // With filters in the list, ask whether to add to it or replace
+            // it (klogg always replaces: klogg issue #539).
+            let answer = this.update_in(cx, |this, window, cx| {
+                (!this.filters(cx).is_empty()).then(|| {
+                    let (add, replace, cancel) = (
+                        tr!("Add to the list"),
+                        tr!("Replace the list"),
+                        tr!("Cancel"),
+                    );
+                    window.prompt(
+                        PromptLevel::Info,
+                        &tr!("Import filters from {file}", file = path.display()),
+                        Some(&tr!(
+                            "Add the imported filters to the list, or replace the list with them?"
+                        )),
+                        &[add.as_ref(), replace.as_ref(), cancel.as_ref()],
+                        cx,
+                    )
+                })
+            });
+            let Ok(answer) = answer else {
+                return;
+            };
+            let mode = match answer {
+                None => ImportMode::Replace,
+                Some(answer) => match answer.await {
+                    Ok(0) => ImportMode::Add,
+                    Ok(1) => ImportMode::Replace,
+                    _ => return,
+                },
+            };
+            this.update_in(cx, |this, window, cx| {
+                this.import_file(&path, mode, window, cx)
+            })
+            .ok();
         })
         .detach();
     }
 
-    /// Replaces the rows with the filters of a klogg `.conf` file, as klogg
-    /// does (`importFilters`); OK keeps them.
-    pub fn import_file(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
+    /// Reads the filters of a klogg `.conf` file into the rows: replacing
+    /// them as klogg does (`importFilters`), or adding those whose pattern
+    /// (and regex flag) isn't in the list yet. OK keeps the result.
+    pub fn import_file(
+        &mut self,
+        path: &Path,
+        mode: ImportMode,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let filters = std::fs::read_to_string(path)
             .map_err(|e| e.to_string())
             .and_then(|text| {
@@ -258,7 +307,7 @@ impl FiltersEditor {
                     .ok_or_else(|| tr!("no predefined filters in it").to_string())
             });
         self.message = Some(match filters {
-            Ok(filters) => {
+            Ok(filters) if mode == ImportMode::Replace => {
                 let n = filters.len();
                 self.rows.clear();
                 for f in filters {
@@ -268,6 +317,31 @@ impl FiltersEditor {
                     "Imported {count} filter(s) from {file}",
                     count = n,
                     file = path.display()
+                )
+                .to_string()
+            }
+            Ok(filters) => {
+                let mut present: Vec<(String, bool)> = self
+                    .filters(cx)
+                    .into_iter()
+                    .map(|f| (f.pattern, f.regex))
+                    .collect();
+                let (mut added, mut skipped) = (0, 0);
+                for f in filters {
+                    let key = (f.pattern.clone(), f.regex);
+                    if present.contains(&key) {
+                        skipped += 1;
+                    } else {
+                        present.push(key);
+                        self.push(f, window, cx);
+                        added += 1;
+                    }
+                }
+                tr!(
+                    "Added {count} filter(s) from {file}; {skipped} already in the list",
+                    count = added,
+                    file = path.display(),
+                    skipped = skipped
                 )
                 .to_string()
             }
@@ -479,7 +553,7 @@ mod tests {
         let text = std::fs::read_to_string(&exported).unwrap();
         assert!(text.starts_with("[PredefinedFiltersCollection]"));
 
-        // Import replaces the rows (klogg does too); OK would keep them.
+        // Replace replaces the rows (klogg does too); OK would keep them.
         let other = dir.join("other.conf");
         std::fs::write(
             &other,
@@ -487,7 +561,9 @@ mod tests {
              filters\\1\\filter=WARN\nfilters\\1\\regex=false\nfilters\\size=1\n",
         )
         .unwrap();
-        editor.update_in(cx, |e, window, cx| e.import_file(&other, window, cx));
+        editor.update_in(cx, |e, window, cx| {
+            e.import_file(&other, ImportMode::Replace, window, cx)
+        });
         let filters = editor.read_with(cx, |e, cx| e.filters(cx));
         assert_eq!(
             filters,
@@ -499,9 +575,25 @@ mod tests {
         );
         assert!(cx.update(|_, cx| SavedSearches::get(cx).filters[0].name == "Errors"));
 
+        // Add keeps the rows and adds the filters not already in the list
+        // (same pattern and regex flag, whatever the name).
+        editor.update_in(cx, |e, window, cx| {
+            e.import_file(&exported, ImportMode::Add, window, cx);
+            e.import_file(&other, ImportMode::Add, window, cx);
+        });
+        let filters = editor.read_with(cx, |e, cx| e.filters(cx));
+        let names: Vec<&str> = filters.iter().map(|f| f.name.as_str()).collect();
+        assert_eq!(names, ["Warn", "Errors"]);
+        let message = editor.read_with(cx, |e, _| e.message.clone().unwrap());
+        assert!(message.starts_with("Added 0 filter(s)"), "{message}");
+        assert!(message.ends_with("1 already in the list"), "{message}");
+        editor.update_in(cx, |e, window, cx| {
+            e.import_file(&other, ImportMode::Replace, window, cx)
+        });
+
         // A file without filters leaves the rows and says why.
         editor.update_in(cx, |e, window, cx| {
-            e.import_file(&exported.with_extension("txt"), window, cx)
+            e.import_file(&exported.with_extension("txt"), ImportMode::Add, window, cx)
         });
         assert_eq!(editor.read_with(cx, |e, cx| e.filters(cx)).len(), 1);
         let message = editor.read_with(cx, |e, _| e.message.clone().unwrap());

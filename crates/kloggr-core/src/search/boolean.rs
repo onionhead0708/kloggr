@@ -45,6 +45,27 @@ pub(crate) enum Expr {
 }
 
 impl Expr {
+    /// The sub-patterns whose matches select a line rather than reject it:
+    /// those under an even number of negations (`not`, `nand`, `nor`). The
+    /// operands of `xor` and `xnor` count as positive.
+    pub(crate) fn positive_patterns(&self) -> Vec<usize> {
+        fn walk(e: &Expr, negated: bool, out: &mut Vec<usize>) {
+            match e {
+                Expr::Pattern(i) if !negated => out.push(*i),
+                Expr::Pattern(_) => {}
+                Expr::Not(e) => walk(e, !negated, out),
+                Expr::Binary(op, a, b) => {
+                    let negated = negated != matches!(op, Op::Nand | Op::Nor);
+                    walk(a, negated, out);
+                    walk(b, negated, out);
+                }
+            }
+        }
+        let mut out = Vec::new();
+        walk(self, false, &mut out);
+        out
+    }
+
     /// Evaluates the expression given which sub-patterns match.
     pub(crate) fn eval(&self, matched: &impl Fn(usize) -> bool) -> bool {
         match self {

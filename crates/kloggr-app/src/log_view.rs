@@ -714,6 +714,28 @@ impl LogView {
         cx.notify();
     }
 
+    /// [`show_line`](Self::show_line), also scrolling sideways to the first
+    /// match of the search pattern on the line, as quick find does (klogg
+    /// issue #767; klogg only shows the line). Not with text wrap, where
+    /// the whole line is visible, nor on lines too long to highlight.
+    pub fn show_line_match(&mut self, line: usize, cx: &mut Context<Self>) {
+        self.show_line(line, cx);
+        if self.wrapping {
+            return;
+        }
+        let (Some(log), Some(matcher)) = (&self.log, &self.search_highlight) else {
+            return;
+        };
+        if log.line(line).is_none_or(|b| b.len() > MAX_HIGHLIGHT_LINE) {
+            return;
+        }
+        if let Some(cols) = find::match_columns(log, matcher, line).first() {
+            let last = cols.end.max(cols.start + 1) - 1;
+            self.viewport.reveal_col(last);
+            self.viewport.reveal_col(cols.start);
+        }
+    }
+
     #[cfg(test)]
     pub fn color_labels(&self) -> &ColorLabels {
         &self.color_labels
@@ -1079,6 +1101,27 @@ impl LogView {
             Some(lines) => lines.end().saturating_add(count),
         };
         self.select_and_reveal(line, cx);
+    }
+
+    /// PageUp / PageDown: scrolls a page and moves the selected line by a
+    /// page with it, as editors and `less` do, so the next arrow key goes on
+    /// from there (klogg issue #440; klogg only scrolls). Without a
+    /// selection it only scrolls.
+    fn page(&mut self, up: bool, cx: &mut Context<Self>) {
+        let page = self.viewport.page();
+        self.viewport.scroll_lines(if up { -page } else { page });
+        if let Some(lines) = self.selection.lines() {
+            let page = page as usize;
+            let row = if up {
+                lines.start().saturating_sub(page)
+            } else {
+                lines.end().saturating_add(page)
+            };
+            self.select_and_reveal(row, cx);
+        } else {
+            self.check_follow(cx);
+            cx.notify();
+        }
     }
 
     fn take_number(&mut self) -> Option<u64> {
@@ -1618,15 +1661,8 @@ impl Render for LogView {
             .on_action(cx.listener(|v, _: &SelectDown, _, cx| v.move_selection(false, cx)))
             .on_action(cx.listener(|v, _: &ExtendUp, _, cx| v.extend_selection(true, cx)))
             .on_action(cx.listener(|v, _: &ExtendDown, _, cx| v.extend_selection(false, cx)))
-            .on_action(cx.listener(|v, _: &PageUp, _, cx| {
-                v.viewport.scroll_lines(-v.viewport.page());
-                v.check_follow(cx);
-                cx.notify();
-            }))
-            .on_action(cx.listener(|v, _: &PageDown, _, cx| {
-                v.viewport.scroll_lines(v.viewport.page());
-                cx.notify();
-            }))
+            .on_action(cx.listener(|v, _: &PageUp, _, cx| v.page(true, cx)))
+            .on_action(cx.listener(|v, _: &PageDown, _, cx| v.page(false, cx)))
             .on_action(cx.listener(|v, _: &ScrollLeft, _, cx| {
                 v.viewport
                     .scroll_cols(-(v.viewport.scroll_page_cols() as isize));
@@ -2901,6 +2937,15 @@ mod tests {
         assert_eq!(viewport(&view, cx).top(), 0.0);
         cx.simulate_keystrokes("pagedown pagedown pageup");
         assert_eq!(viewport(&view, cx).top(), page);
+        // The selected line moves with the page (klogg issue #440), so the
+        // arrows go on from there.
+        let page_rows = page as usize;
+        assert_eq!(selection(&view, cx), Selection::Line(page_rows));
+        cx.simulate_keystrokes("down");
+        assert_eq!(selection(&view, cx), Selection::Line(page_rows + 1));
+        cx.simulate_keystrokes("pageup pageup");
+        assert_eq!(selection(&view, cx), Selection::Line(0));
+        assert_eq!(viewport(&view, cx).top(), 0.0);
         cx.simulate_keystrokes("shift-g");
         assert_eq!(selection(&view, cx), Selection::Line(999));
 
