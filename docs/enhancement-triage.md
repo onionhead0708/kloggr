@@ -1,0 +1,356 @@
+# Enhancement issues: effort triage and low-effort review
+
+Date: 2026-12-27. Covers the 77 open issues labelled `enhancement` on
+`onionhead0708/kloggr` (all came from the klogg open-issue review, `docs/klogg-issues.md`).
+
+Effort scale used here:
+
+- **low-effort**: one or two files, no new subsystem, existing patterns to copy; about half a day to a day with tests.
+- **medium-effort**: several files or a new small module, a design choice or a UI piece that doesn't exist yet, or a change that can only be checked by CI (Windows/macOS); a few days.
+- **high-effort**: a new subsystem, a change to a core model (selection, row mapping, the single-file view, the search engine), or an external dependency (network protocols, stores); a week or more.
+
+## 1. Effort tags for every issue
+
+### low-effort (23)
+
+| # | Title | Why low |
+|---|---|---|
+| 82 | Checksums and signatures for release packages | One `sha256sum` step in `release.yml` (signing would be medium) |
+| 75 | Shorter default polling interval | One default in `options.rs` (`poll_interval_ms: 2000`) |
+| 68 | Shortcut for Close Other Tabs | One entry in the shortcut table, action exists |
+| 65 | Option to hide the tabs' close buttons | One option, the `.suffix(...)` in the tab bar made conditional |
+| 64 | Most-recently-used order for Ctrl+Tab | An MRU list in the workspace, used by `cycle_tab` |
+| 60 | Option to clear a file without asking | One option, skips one prompt |
+| 58 | Open in Editor when kloggr is the default app | An editor command option |
+| 50 | Show column and selection length | Status line text from the existing selection |
+| 46 | Show how long ago the file last changed | Status line text, a 1 s timer while following |
+| 40 | Color labels: whole-word matching | `\b…\b` around the escaped label text, one option |
+| 36 | Choose the colours of marks and the selected line | Two colour options, like the match colours |
+| 35 | Colour marked lines | A background in the row painter for marked rows |
+| 34 | Highlighter: capture groups or whole match | One flag per highlighter, one branch in the matcher |
+| 27 | Scroll the main view to the match column | Reuse `Viewport::reveal_col` from quick find |
+| 25 | Switching results tabs should restore their search | The pattern is already stored per tab |
+| 23 | Import of predefined filters could merge | Append and dedupe instead of replace |
+| 13 | Option to focus the results after a search | One option, one focus call |
+| 12 | Quick find: wrap around at the end of the file | Restart the find from the other end |
+| 7 | PageUp/PageDown should move the selection | Two action handlers in `log_view.rs` |
+| 6 | Keep marks when a file is reloaded | Keep marks below the new line count in `apply_replaced`, re-run search |
+| 5 | Clear File should keep the BOM | `set_len(bom)` instead of `set_len(0)` |
+| 4 | Highlight search matches for boolean searches | `match_ranges` already handles boolean; drop a filter |
+| 79 | Per-user Windows install | Low on paper (WiX scope), but only CI can check it — borderline medium |
+
+### medium-effort (34)
+
+| # | Title | Why medium |
+|---|---|---|
+| 81 | Flatpak, Snap and distribution packages | Manifests plus store submission and upkeep |
+| 80 | Windows: Open with kloggr in Explorer | WiX registry entries, only testable by CI |
+| 78 | Ship Chinese translations | No code, but ~all strings to translate and review |
+| 77 | Leader-key shortcuts | GPUI supports multi-keystroke bindings; the shortcut editor and capture need it |
+| 76 | Export and import all settings | Bundle format covering several TOML files |
+| 69 | Open the selection in a new tab | Temp file + new tab plumbing (save-selected streaming exists) |
+| 67 | Tabs on several rows | gpui-component `TabBar` scrolls only; needs a custom bar |
+| 63 | Restore searches and results tabs at startup | Session format change, re-run searches on restore |
+| 62 | Named sessions and file groups | Session storage and a File > Sessions menu |
+| 61 | Clear the view without deleting the file | A view start offset through views, search and overview |
+| 59 | Clear File with admin rights | pkexec / UAC per platform |
+| 57 | Open part of a very large file | Index a byte range; offsets throughout |
+| 56 | Notes on lines | Session storage, margin UI, editor popup |
+| 55 | Resolve IP addresses to host names | Background DNS, tooltip/status UI |
+| 52 | Select non-adjacent lines with Ctrl+click | `selection` is one range; copy/mark must handle a set |
+| 51 | Column (block) selection | New selection kind, column/byte mapping with wide chars and tabs |
+| 49 | Follow main and filtered views separately | Follow state split in two, both views' scrolling |
+| 48 | Insert a visual separator while following | Virtual rows in the view's row mapping |
+| 47 | Tooltip with the full text of a long line | Windowed long-line tooltip, hover timing |
+| 45 | Show control characters | Glyph substitution keeping column mapping; FIX formatter |
+| 44 | Render ANSI colour sequences | SGR parser, styled runs mapped to hidden-ANSI columns |
+| 42 | Color labels on a multi-line selection | Line labels are a new kind beside text labels |
+| 41 | Go to the next/previous highlighted line | A background scan like quick find, over highlighters |
+| 39 | Toggle highlighter sets without the menu closing | GPUI menus close on click; needs a popover list |
+| 38 | Highlighters dialog: duplicate, copy/paste, keys | Several dialog features |
+| 37 | Colour scheme for the log views | Theme options, shipped schemes |
+| 33 | Choose highlighter sets by file name | Per-file set resolution, dialog UI |
+| 32 | Shared and built-in highlighter sets | Content to write; URL sync |
+| 26 | One list of marks across results tabs | Marks moved from tab to file level |
+| 21 | Edit alternatives of a search as separate items | New chip-input widget |
+| 19 | Boolean searches without quotes | Parser change with ambiguity (`and`/`or` as words) and error messages |
+| 18 | Separate exclude field / condition builder | New search bar UI, combine to boolean |
+| 17 | Read search patterns from a file | Pattern-file filter kind, CLI flag, reload |
+| 14 | Show context lines around matches | Context rows in `FilteredLines`, dimmed rendering |
+
+### high-effort (20)
+
+| # | Title | Why high |
+|---|---|---|
+| 74 | Follow a file opened from a URL | Range requests/streaming into a growing temp file, follow loop |
+| 73 | Open files over SSH/SFTP or FTP | Protocol crates, auth, remote follow |
+| 72 | View several files as one | Multi-file line index, timestamp merge |
+| 71 | Read from a command's output or stdin | Process spawn, spooling, live follow on a pipe |
+| 70 | Dockable panels | Workspace re-layout on gpui-component dock |
+| 66 | Move a tab to a new window | Moving crawler state between windows |
+| 54 | Show times in another time zone | Timestamp detection and rewriting at render time |
+| 53 | Table mode | Columnar renderer, column config |
+| 43 | Copy and export with highlight colours | HTML/RTF clipboard formats per platform |
+| 31 | Log layouts | Format language, per-field colouring |
+| 30 | Alerts when a highlighter matches | Highlighting new lines in the background, actions, OS notifications |
+| 29 | Statistics: counts, counters, histogram | Timestamp parsing, chart UI |
+| 28 | Substitute view | A rewritten-lines view that isn't backed by the file |
+| 24 | Sort search results | Filtered view assumes file order (sync, marks, overview) |
+| 22 | Groups of predefined filters and highlighters | Data model, dialogs, import/export |
+| 20 | Search within search results | Nested results tabs, search over a line set |
+| 16 | Patterns that match across lines | Engine matches per line throughout |
+| 15 | Fuzzy matching | New matcher, no `regex` support |
+| 11 | Search in all open files | Multi-file results view |
+| 10 | Hide lines matching a pattern in the main view | Main view row mapping becomes filtered everywhere |
+
+(Totals: 23 + 34 + 20 = 77. Issue 79 is
+counted as low but flagged.)
+
+## 2. Ten low-effort issues in detail
+
+Picked for user value and for being contained in code I read. Each has: current code,
+the change, pros, cons, the klogg difference (for `docs/decisions.md`) and a
+recommendation. Estimates include tests and user-guide updates.
+
+---
+
+### #4 Highlight search matches for boolean searches
+
+**Now.** `crawler.rs:888` builds the highlight only for `!pattern.exclude && !pattern.boolean`;
+`results.rs` `show_results` repeats the same filter. `Matcher::match_ranges`
+(`kloggr-core/src/search/matcher.rs:240`) already returns every sub-pattern's matches for
+`Kind::Boolean`, *including* sub-patterns under `not`.
+
+**Change.**
+1. `boolean.rs`: add `Expr::positive_patterns() -> Vec<usize>`, the `Pattern(i)` leaves under an even number of `Not`s.
+2. `Kind::Boolean` keeps that index list; `match_ranges` only runs those regexes.
+3. Drop `&& !pattern.boolean` in `crawler.rs` and `results.rs`; update the doc comment at `crawler.rs:775` and the test at `crawler.rs:1990` ("no highlight for … boolean patterns").
+4. Core tests: `"a" and not "b"` highlights only `a`; `not not "a"` highlights `a`.
+5. `docs/decisions.md` entry, user guide sentence.
+
+**Pros.** Three upstream klogg issues ask for it (#370, #693, #795): a frequently felt gap.
+Engine work is already done; only visible lines are matched, so no performance cost.
+
+**Cons.** Differs from klogg (needs a decisions entry). `"a" or "b"` highlights `b` even on
+lines matched because of `a`, which is correct but may look noisy. Patterns under
+`not(... and ...)` with mixed polarity are skipped entirely, which is simple and conservative.
+
+**Estimate.** ~3–4 h. **Recommendation: do it.**
+
+---
+
+### #5 Clear File should keep the BOM
+
+**Now.** `follow.rs:337` `Crawler::clear_file` truncates with `f.set_len(0)`. Next writes
+by a program that doesn't write a BOM (most appenders) leave a UTF-16 file without one,
+which detection may then read as something else.
+
+**Change.** Before `drop(log)`, compute `let keep = log.encoding().bom_len(head)` from the
+first bytes of the mapping (`Encoding::bom_len`, `encoding.rs:139`), move it into the
+worker and call `set_len(keep as u64)`. Test: a UTF-16LE file with BOM is cleared to 2
+bytes, reopens as UTF-16LE with 0 lines (check `LineIndex::new(lf, bom)` handles a file
+that is only a BOM).
+
+**Pros.** Tiny, correct, matches what klogg's issue asks; prevents a confusing encoding flip
+after clearing.
+
+**Cons.** If the user overrode the encoding (View > Encoding) the BOM test uses that
+encoding; a BOM that doesn't match it is dropped as today, which is fine. Same Windows
+mapped-file limitation as now. Very few users clear UTF-16 logs, so the benefit is narrow.
+
+**Estimate.** ~1–2 h. **Recommendation: do it** (cheap, no downside).
+
+---
+
+### #7 PageUp/PageDown should move the selection
+
+**Now.** `log_view.rs:1621` PageUp/PageDown only `viewport.scroll_lines(±page)`. The
+cursor stays, so the next arrow key jumps back pages away.
+
+**Change.** In both handlers also move `self.cursor` by the page (clamped to the row count),
+set `Selection::Line(cursor)` and emit `LogViewEvent::LineSelected`, as `move_selection`
+does. Optionally Shift+PageUp/Down extend the selection (as `ExtendUp/Down`). Tests in the
+log view test module; decisions entry.
+
+**Pros.** Matches editors, `less` and most viewers; fixes a real annoyance. In the
+filtered view, paging then also syncs the main view, which is consistent with arrows.
+
+**Cons.** Differs from klogg. Paging now replaces a partial-line selection the user may
+have wanted to copy. In the filtered view every PageDown moves the main view too (some
+may prefer browsing results without the main view jumping). Interaction with follow mode
+(PageDown at the end should still turn following on via `check_follow`) needs a test.
+Alternative, smaller change: keep scrolling only, but make the next arrow key start from
+the visible page when the cursor is off screen.
+
+**Estimate.** ~3 h. **Recommendation: do it** (the editor-like version; decide whether you prefer the alternative).
+
+---
+
+### #12 Quick find: wrap around at the end of the file
+
+**Now.** `quick_find.rs:424`: on `FindEvent::Done(Ok(None))` it shows "Reached end of file,
+no occurrence found." (or beginning).
+
+**Change.** Option `search.quickfind_wrap` (Options > Search, default **off** like klogg,
+or on — your call). When set and the find from the selection fails, start one more find
+from line 0 col 0 (forward) or the last line (backward), with a flag so it doesn't loop;
+on success show "Search wrapped to the beginning/end." in `qf.info`. Ideally bound the
+second pass to stop at the original start (`kloggr_core::search::find` may need an end
+position; without it, a wrapped pass with no match just scans the whole file once more).
+
+**Pros.** Standard in every editor's find; asked upstream (#48).
+
+**Cons.** On a multi-GB file with no match, a wrapped find scans twice (progress is shown,
+Esc cancels). Incremental quick find while typing must not wrap on every keystroke
+in a surprising way (wrap only on explicit next/previous, or also incremental — to decide).
+
+**Estimate.** ~4–5 h (+1–2 h if `find` gets an end bound). **Recommendation: do it**, option default off.
+
+---
+
+### #13 Option to focus the results after a search
+
+**Now.** `crawler.rs:745` `start_search` runs the search; focus stays in the search box.
+
+**Change.** Option `search.focus_results` (default off). After `self.run(...)` in
+`start_search`, focus the filtered view (`window.focus(&self.filtered.focus_handle(cx))`).
+Because results arrive asynchronously, the filtered view should put its cursor on the first
+row when it gets its first rows with focus and no selection, so ↓ starts at result 1.
+
+**Pros.** Keyboard-only workflow: type, Enter, arrows through results. Trivial and opt-in.
+
+**Cons.** With it on, refining the search needs Ctrl+F or a click back; typing in the
+filtered view triggers view shortcuts (e.g. `w`, `m`) instead of editing the pattern,
+which can surprise. Low demand (marked "Minor" upstream).
+
+**Estimate.** ~2–3 h. **Recommendation: do it** (opt-in), lower priority.
+
+---
+
+### #23 Import of predefined filters could merge
+
+**Now.** `saved_searches.rs:253` `import_file` replaces the dialog's rows with
+`import_klogg_filters` output; OK keeps them, Cancel discards. The user guide documents
+replace (klogg does the same).
+
+**Change.** After a successful parse, ask with `window.prompt`: **Add to the list** /
+**Replace the list** / Cancel. Merge appends filters whose (pattern, regex flag) aren't
+already present, keeping the existing order; status line "Imported N filter(s), M already
+present". Update the test at `saved_searches.rs:459` and the user guide.
+
+**Pros.** Prevents losing your own filters when importing a colleague's file; tiny change;
+the dialog's Cancel already protects against mistakes, so the risk is low.
+
+**Cons.** One more prompt on every import. Dedupe rule is a choice: same pattern with a
+different name counts as a duplicate (proposed) — someone may expect both kept.
+
+**Estimate.** ~2 h. **Recommendation: do it.**
+
+---
+
+### #25 Switching results tabs should restore their search
+
+**Now.** `results.rs:109` `show_results` swaps `last_pattern`, `searched`, `info`, filter and
+highlight per tab, but leaves the search box text and the option toggles as they were.
+
+**Change.** After restoring `self.last_pattern`, if it is `Some(p)`: set the input to
+`p.text` (`input.set_value`, needs `window`, so `show_results` gains a `&mut Window`
+parameter — its callers are UI handlers that have one) and set the toggles from
+`p.case_sensitive`, `p.exclude`, `p.boolean`, `!p.plain_text`, without adding to history
+or re-running. Test: two kept tabs with different patterns, switching shows each one's.
+
+**Pros.** Two upstream requests (#746, #781); makes Keep Results usable for comparing
+searches — today you can't tell which pattern a tab came from except by its title.
+
+**Cons.** Text typed but not yet searched is lost when switching tabs. The toggles
+changing per tab may surprise someone who set Match case before switching. Slight
+difference from klogg (decisions entry).
+
+**Estimate.** ~3 h. **Recommendation: do it.**
+
+---
+
+### #27 Scroll the main view to the match column
+
+**Now.** `results.rs:50`: selecting a result calls `main.show_line(line)`, which reveals the
+row only (`log_view.rs:706`). Quick find already reveals columns in `show_found`
+(`log_view.rs:1005`, `viewport.reveal_col`).
+
+**Change.** Add `LogView::show_line_match(line)`: after `show_line`, if `search_highlight`
+is set and text wrap is off, run `matcher.match_ranges` on the line's text (windowed for
+very long lines, e.g. the first few MB), map the first range's byte start/end to display
+columns with the same mapping the highlighter painter uses (tabs, wide chars, hidden
+ANSI), then `reveal_col(end)` and `reveal_col(start)`. Use it from `results.rs`.
+
+**Pros.** Wide logs (JSON, long stack lines) are the main case where results are hard to
+read; this makes clicking a result show the hit. Reuses existing pieces.
+
+**Cons.** Moving through results with arrows can jump the main view sideways from line to
+line, which some find jarring (an option could turn it off). Does nothing for boolean or
+exclude searches until #4 is done (exclude never has a match). One extra regex pass per
+selected line — negligible except on huge single lines, hence the window.
+
+**Estimate.** ~4 h. **Recommendation: do it**, after #4.
+
+---
+
+### #60 Option to clear a file without asking
+
+**Now.** `workspace.rs:1556` always shows "Clear file …? Its content will be removed from
+disk. This can't be undone."
+
+**Change.** Option `file.clear_without_confirmation` (default off) next to the existing
+`extract_without_confirmation`, a checkbox in Options > File, and skip the prompt when set.
+
+**Pros.** Saves a click for people who clear logs repeatedly while testing; trivial.
+
+**Cons.** The default shortcut is Ctrl+X (`workspace.rs:250`, klogg's `QKeySequence::Cut`):
+with the option on, a reflexive "cut" deletes a log from disk with no undo. That's the
+exact failure the prompt exists for. A safer variant is #61 (clear the *view*), which
+covers most of the same need without touching the file.
+
+**Estimate.** ~1–2 h. **Recommendation: hold**, or do it only if the prompt-free path
+ignores the Ctrl+X default (shortcut still asks, menu doesn't) — consider #61 instead.
+
+---
+
+### #68 Shortcut for Close Other Tabs
+
+**Now.** `CloseOtherTabs { index }` exists and is in the tab context menu
+(`workspace.rs:1812`), but isn't in the shortcut table, so it can't be bound.
+
+**Change.** A parameterless action (e.g. `CloseOtherTabsActive`) handled with
+`close_tabs(|i| i != this.active, …)`, and a `Shortcut::new("mainwindow.close_other_tabs",
+msg!("Close other tabs"), None, &[], …)` entry with no default key. Optionally the same for
+Close to the left/right/all, and a File menu item. Regenerate the translation template.
+
+**Pros.** Trivial; makes Options > Shortcuts complete for tab management.
+
+**Cons.** Introduces shortcut IDs klogg doesn't have (fine: only ids, no default keys;
+note in decisions). Very small benefit.
+
+**Estimate.** ~1 h (2 h with the sibling actions). **Recommendation: do it**, bundled with the siblings.
+
+---
+
+## 3. Summary of recommendations
+
+| # | Issue | Estimate | Recommendation |
+|---|---|---|---|
+| 4 | Boolean search highlighting | 3–4 h | Do (decisions entry) |
+| 27 | Scroll to match column | 4 h | Do, after #4 |
+| 25 | Results tabs restore their search | 3 h | Do |
+| 7 | PageUp/PageDown move the selection | 3 h | Do (pick variant) |
+| 12 | Quick find wrap | 4–7 h | Do, option default off |
+| 23 | Merge on filter import | 2 h | Do |
+| 5 | Keep BOM on clear | 1–2 h | Do |
+| 68 | Close others shortcut | 1–2 h | Do, with sibling actions |
+| 13 | Focus results after search | 2–3 h | Do, low priority |
+| 60 | Clear without asking | 1–2 h | Hold; prefer #61 |
+
+Other low-effort issues not analysed here and worth a quick look next: #75 (polling
+default, one line), #82 (SHA256SUMS in the release workflow), #6 (keep marks on reload),
+#35/#36 (mark colours), #50/#46 (status line info), #40 (whole-word labels).
+
+Decisions needed from you, per issue: do / don't, and where marked, the default of the
+new option (#12, #13) and the variant (#7, #60).
