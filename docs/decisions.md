@@ -15,8 +15,9 @@ gives what klogg does, what kloggr does, why, and where the code is.
    **Code:**, as in the other entries. Several small related differences can share one file.
 3. Regenerate this index:
    `KLOGGR_UPDATE_DECISIONS=1 cargo test -p kloggr-core --test decisions_index`.
-   The same test fails in CI while the index is out of date. After a merge conflict in
-   this file, take either side and regenerate.
+   The same test fails in CI while the index is out of date (the *Decisions index*
+   workflow runs it even for PRs that change only documentation). After a merge conflict
+   in this file, take either side and regenerate.
 
 To change a decision, edit its file; give it a new file only when the decision itself
 changes, and say in the new one which entry it replaces.
