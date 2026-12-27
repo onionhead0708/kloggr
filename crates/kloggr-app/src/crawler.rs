@@ -728,6 +728,12 @@ impl Crawler {
             .update(cx, |input, cx| input.set_value(text.to_owned(), window, cx));
     }
 
+    /// The search box and the quick find box.
+    #[cfg(test)]
+    pub(crate) fn inputs_for_test(&self) -> [Entity<InputState>; 2] {
+        [self.input.clone(), self.qf.input.clone()]
+    }
+
     #[cfg(test)]
     pub fn toggle_marks_for_test(&mut self, line: usize, cx: &mut Context<Self>) {
         self.filter

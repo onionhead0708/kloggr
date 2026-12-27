@@ -221,7 +221,8 @@ it is, in parentheses; other filters are put in quotes.
 ## Moving around
 
 The keys follow *vi* and *less*. All shortcuts can be changed in
-**Tools > Options… > Shortcuts**.
+**Tools > Options… > Shortcuts**. In a text box, such as the search or quick
+find box, Ctrl+C, Ctrl+X and Ctrl+V copy, cut and paste its text.
 
 | Keys | Action |
 |---|---|
