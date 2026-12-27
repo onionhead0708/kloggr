@@ -458,7 +458,9 @@ pub fn open_from_another_launch(files: Vec<PathBuf>, config_dir: Option<PathBuf>
         .update(cx, |_, window, cx| {
             ws.update(cx, |ws, cx| {
                 for file in files {
-                    ws.open(file, window, cx);
+                    if !ws.came_back(&file, window, cx) {
+                        ws.open(file, window, cx);
+                    }
                 }
             });
             window.activate_window();
@@ -484,6 +486,10 @@ pub struct Workspace {
     focus: FocusHandle,
     /// Why the last file could not be opened, when no tab is left to show it.
     error: Option<String>,
+    /// The file Open in Editor last gave to the system's default
+    /// application, and when: if it comes back to kloggr soon after, kloggr
+    /// is that application (see [`Self::came_back`]).
+    opened_with_system: Option<(PathBuf, Instant)>,
     /// Enter in the rename dialog's input.
     _prompt: Option<gpui::Subscription>,
     /// "Extracting app.log.gz… 40%", while an archive is opened.
@@ -554,6 +560,7 @@ impl Workspace {
             tab_scroll: ScrollHandle::new(),
             focus,
             error: None,
+            opened_with_system: None,
             _prompt: None,
             extracting: None,
             extract_cancel: Arc::default(),
@@ -1590,6 +1597,70 @@ impl Workspace {
 
     /// Edit > Clear File (klogg: `clearLog`): empties the current file on
     /// disk after a warning.
+    /// Edit > Open in Editor: the editor command of Options > File, else the
+    /// system's default application (klogg: `openFileInDefaultApplication`).
+    fn open_in_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(tab) = self.tabs.get(self.active) else {
+            return;
+        };
+        let path = tab.path.clone();
+        let Some(command) = Preferences::get(cx).file.editor.clone() else {
+            cx.open_with_system(&path);
+            self.opened_with_system = Some((path, Instant::now()));
+            return;
+        };
+        let line = self
+            .crawler()
+            .and_then(|c| c.read(cx).main_view().read(cx).selected_line(false, cx))
+            .map_or(1, |l| l as u64 + 1);
+        if let Err(e) = kloggr_core::editor::open(&command, &path, line) {
+            tracing::warn!("cannot start the editor {command:?}: {e}");
+            let description = tr!(
+                "Cannot start \"{command}\": {error}\n\nCheck the external editor in Options > File.",
+                command = command,
+                error = e,
+            );
+            window.open_alert_dialog(cx, move |alert, _, _| {
+                alert
+                    .title(tr!("Open in Editor"))
+                    .description(description.clone())
+            });
+        }
+    }
+
+    /// Whether `file`, just sent by another launch, is the one Open in
+    /// Editor gave to the system a moment ago: then kloggr is the system's
+    /// default application for it, and says how to choose an editor
+    /// (variar/klogg#116).
+    fn came_back(&mut self, file: &Path, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        const SOON: std::time::Duration = std::time::Duration::from_secs(5);
+        let Some((sent, at)) = &self.opened_with_system else {
+            return false;
+        };
+        let same = sent == file
+            || std::fs::canonicalize(sent)
+                .is_ok_and(|a| std::fs::canonicalize(file).is_ok_and(|b| a == b));
+        if !same || at.elapsed() > SOON {
+            return false;
+        }
+        self.opened_with_system = None;
+        window.open_alert_dialog(cx, move |alert, _, _| {
+            alert
+                .title(tr!("kloggr is the default application for this file"))
+                .description(tr!(
+                    "Open in Editor asked the system to open the file, and the system opened it in kloggr. Set the editor to use in Options > File > External editor."
+                ))
+                .show_cancel(true)
+                .ok_text(tr!("Options…"))
+                .cancel_text(tr!("Close"))
+                .on_ok(|_, window, cx| {
+                    window.dispatch_action(Box::new(ShowOptions), cx);
+                    true
+                })
+        });
+        true
+    }
+
     fn clear_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(tab) = self.tabs.get(self.active) else {
             return;
@@ -2060,12 +2131,9 @@ impl Render for Workspace {
                     cx.reveal_path(&tab.path);
                 }
             }))
-            // klogg: `openFileInDefaultApplication`.
-            .on_action(cx.listener(|this, _: &OpenInEditor, _, cx| {
-                if let Some(tab) = this.tabs.get(this.active) {
-                    cx.open_with_system(&tab.path);
-                }
-            }))
+            .on_action(
+                cx.listener(|this, _: &OpenInEditor, window, cx| this.open_in_editor(window, cx)),
+            )
             .on_action(cx.listener(|this, _: &ClearFile, window, cx| this.clear_file(window, cx)))
             .on_action(
                 cx.listener(|_, _: &help::ShowDocumentation, _, cx| help::show_documentation(cx)),
@@ -2964,6 +3032,78 @@ mod tests {
         });
         assert_eq!(wait_indexed(&ws2, cx), 3);
         assert_eq!(ws.read_with(cx, |ws, _| ws.tabs.len()), 1);
+    }
+
+    #[gpui::test]
+    fn open_in_editor_coming_back_explains(cx: &mut TestAppContext) {
+        let fx = Fixture::new("editor-back");
+        let a = fx.log("a.log", 2);
+        let (ws, cx) = workspace(cx, fx.config());
+        ws.update_in(cx, |ws, window, cx| ws.open(a.clone(), window, cx));
+        wait_indexed(&ws, cx);
+        let config = Some(fx.config());
+        let dialog =
+            |cx: &mut VisualTestContext| cx.update(|window, cx| window.has_active_dialog(cx));
+        // An ordinary second launch with the open file: no message.
+        cx.cx
+            .update(|cx| open_from_another_launch(vec![a.clone()], config.clone(), cx));
+        cx.run_until_parked();
+        assert!(!dialog(cx));
+        // Just given to the system's default application: kloggr is it.
+        ws.update(cx, |ws, _| {
+            ws.opened_with_system = Some((a.clone(), Instant::now()));
+        });
+        cx.cx
+            .update(|cx| open_from_another_launch(vec![a.clone()], config.clone(), cx));
+        cx.run_until_parked();
+        assert!(dialog(cx));
+        assert!(ws.read_with(cx, |ws, _| ws.opened_with_system.is_none()));
+        assert_eq!(ws.read_with(cx, |ws, _| ws.tabs.len()), 1);
+        cx.update(|window, cx| window.close_dialog(cx));
+        // Another file, or too late: opened as usual.
+        let b = fx.log("b.log", 3);
+        ws.update(cx, |ws, _| {
+            ws.opened_with_system = Some((a.clone(), Instant::now()));
+        });
+        cx.cx
+            .update(|cx| open_from_another_launch(vec![b.clone()], config.clone(), cx));
+        wait_indexed(&ws, cx);
+        assert!(!dialog(cx));
+        assert_eq!(ws.read_with(cx, |ws, _| ws.tabs.len()), 2);
+    }
+
+    #[cfg(unix)]
+    #[gpui::test]
+    fn open_in_editor_runs_the_command(cx: &mut TestAppContext) {
+        let fx = Fixture::new("editor-run");
+        let a = fx.log("a.log", 5);
+        let out = a.with_file_name("editor-out");
+        let (ws, cx) = workspace(cx, fx.config());
+        ws.update_in(cx, |ws, window, cx| ws.open(a.clone(), window, cx));
+        wait_indexed(&ws, cx);
+        let command = format!("sh -c 'echo \"$0 $1\" > {}' {{line}}", out.display());
+        cx.update(|window, cx| {
+            let mut o = Preferences::get(cx).clone();
+            o.file.editor = Some(command);
+            Preferences::set(o, Some(window), cx);
+        });
+        // Line 3 selected in the main view.
+        let main = ws.read_with(cx, |ws, cx| {
+            ws.crawler().unwrap().read(cx).main_view().clone()
+        });
+        main.update(cx, |v, cx| v.show_line(2, cx));
+        cx.dispatch_action(OpenInEditor);
+        cx.run_until_parked();
+        let mut text = String::new();
+        for _ in 0..100 {
+            text = std::fs::read_to_string(&out).unwrap_or_default();
+            if !text.is_empty() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert_eq!(text, format!("3 {}\n", a.display()));
+        assert!(ws.read_with(cx, |ws, _| ws.opened_with_system.is_none()));
     }
 
     #[gpui::test]

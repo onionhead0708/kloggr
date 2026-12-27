@@ -633,7 +633,16 @@ impl HighlightersEditor {
                         ))
                         .child(div().text_sm().text_color(muted).child(tr!("by ±")))
                         .child(div().w(px(56.)).child(Input::new(&self.variance).xsmall()))
-                        .child(div().text_sm().text_color(muted).child("%")),
+                        .child(div().text_sm().text_color(muted).child("%"))
+                        .child(div().w(px(8.)))
+                        .child(check(
+                            "capture-groups",
+                            tr!("Capture groups only"),
+                            h.capture_groups,
+                            h.match_only && h.use_regex,
+                            |h, v| h.capture_groups = v,
+                            cx,
+                        )),
                 )
                 .child(
                     h_flex()
@@ -857,6 +866,7 @@ mod tests {
             assert!(e.pattern_error.is_some(), "invalid regex is reported");
             e.edit_highlighter(|h| h.pattern = "ERROR".into(), cx);
             assert!(e.pattern_error.is_none());
+            e.edit_highlighter(|h| h.capture_groups = false, cx);
             e.move_highlighter(true, cx);
             e.set_color(Target::LabelBack(0), Color::parse("#123456"), cx);
         });
@@ -871,6 +881,8 @@ mod tests {
             .map(|h| h.pattern.as_str())
             .collect();
         assert_eq!(patterns, ["ERROR", NEW_PATTERN]);
+        assert!(!sets.sets[0].highlighters[0].capture_groups);
+        assert!(sets.sets[0].highlighters[1].capture_groups);
         assert_eq!(sets.color_labels[0].back_color, Color::parse("#123456"));
 
         // Removing an active set deactivates it.

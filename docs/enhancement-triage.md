@@ -395,7 +395,7 @@ path to the running window (`instance::send_to_running` → `receive_files` →
 shown: nothing visible happens. No option names an editor (`options::General` has none).
 
 **Change.**
-1. `options::General::editor: Option<String>`, a command line, empty = the system's
+1. `options::File::editor: Option<String>`, a command line, empty = the system's
    default application as now. `{file}` is replaced by the path and `{line}` by the
    selected line's number (1-based, the main view's selection, else 1); without `{file}`
    the path is appended. Examples in the user guide: `code -g {file}:{line}`,
@@ -404,11 +404,11 @@ shown: nothing visible happens. No option names an editor (`options::General` ha
    paths work) with unit tests: quoting, placeholders, appended path, empty command.
 3. The handler spawns it with `std::process::Command` (detached, stdin/stdout null); a
    failure to start shows a notification with the error.
-4. Options > General: an "External editor" input with the placeholders in a hint.
-5. Without an editor set: if the running window receives, within 3 s of
+4. Options > File: an "External editor" input with the placeholders in a hint.
+5. Without an editor set: if the running window receives, within 5 s of
    `open_with_system`, a request for exactly that path (in `open_from_another_launch`, and
    the macOS open-URL path), show a notification "kloggr is the default application for
-   this file. Choose an editor in Options > General." Portable, needs no association query
+   this file. Choose an editor in Options > File." Portable, needs no association query
    (`xdg-mime`, `AssocQueryString`, Launch Services).
 
 **Pros.** Fixes the "nothing happens" case for anyone who made kloggr the default for logs,
@@ -472,7 +472,8 @@ tags, or by hand with *Run workflow*); `ci.yml` builds and tests on Windows but 
 package.
 
 **Change.** A second installer from the same source rather than changing the existing one:
-1. `kloggr.wxs` takes `-d Scope=perMachine|perUser`. For per-user: `Scope="perUser"`,
+1. A second source, `kloggr-user.wxs` (so the per-machine one stays untouched):
+   `Scope="perUser"`,
    install to `LocalAppDataFolder\Programs\kloggr`, a separate UpgradeCode (per-user and
    per-machine products can't upgrade each other anyway), each component with an `HKCU`
    registry value as key path and a `RemoveFolder` (required by ICE38/ICE64 for
@@ -512,4 +513,19 @@ per-user MSI, last in the batch so CI rounds don't hold up the other two.
 | 34 | Highlighters: capture groups or whole match | 1.5–2 h | Do: per-highlighter flag, default groups (klogg) |
 | 79 | Per-user Windows install | 3–4 h | Do: second, per-user MSI; smoke test in the Release workflow |
 
-The Outcome table follows once implemented.
+### Outcome (2026-12-27)
+
+All three done as recommended, each with tests (except #79, checked by the Release
+workflow on Windows), a user-guide or README update and one grouped `docs/decisions.md`
+entry:
+
+| # | Issue | What was done |
+|---|---|---|
+| 58 | Open in Editor when kloggr is the default app | Options > File > **External editor** (`kloggr_core::editor`: `{file}`, `{line}`, quoting); without one, a message when the system hands the file straight back to kloggr (within 5 s) |
+| 34 | Highlighters: capture groups or whole match | **Capture groups only** per highlighter, on by default; `capture_groups` in `.conf` exports |
+| 79 | Per-user Windows install | `kloggr-<version>-x64-user.msi` from `packaging/windows/kloggr-user.wxs` into `%LOCALAPPDATA%\Programs\kloggr`; install/uninstall smoke test in `release.yml` |
+
+Differences from the analysis: the editor option is on the File tab (with the other
+file options) rather than General, the loop-back window is 5 s (a second launch can take
+a few seconds to start), and the per-user installer is a separate `.wxs` file instead of a
+`-d Scope` switch, so the per-machine package source is unchanged.

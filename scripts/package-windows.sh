@@ -2,7 +2,9 @@
 # Builds kloggr's Windows packages into target/package/ (run in Git Bash on
 # Windows, as GitHub's runners do):
 #   kloggr-<version>-windows-x64.zip   portable: unzip and run kloggr.exe
-#   kloggr-<version>-x64.msi           installer (needs WiX 5: dotnet tool install --global wix --version 5.0.2)
+#   kloggr-<version>-x64.msi           installer for all users (needs administrator rights)
+#   kloggr-<version>-x64-user.msi      installer for the current user only (no administrator rights)
+# The installers need WiX 5: dotnet tool install --global wix --version 5.0.2
 # Neither is code-signed: Windows SmartScreen warns on the first start.
 #
 # Usage: scripts/package-windows.sh [--no-build]
@@ -33,15 +35,18 @@ echo "built $out/$name.zip"
 
 # --- msi -------------------------------------------------------------------
 if command -v wix >/dev/null; then
-    msi="$out/kloggr-$version-x64.msi"
-    wix build packaging/windows/kloggr.wxs -arch x64 \
-        -d "Version=$version" \
-        -d "BinFile=$bin" \
-        -d "IconFile=packaging/windows/kloggr.ico" \
-        -d "LicenseFile=LICENSE" \
-        -o "$msi"
+    # kloggr.wxs: per machine; kloggr-user.wxs: per user.
+    for kind in "" "-user"; do
+        msi="$out/kloggr-$version-x64$kind.msi"
+        wix build "packaging/windows/kloggr$kind.wxs" -arch x64 \
+            -d "Version=$version" \
+            -d "BinFile=$bin" \
+            -d "IconFile=packaging/windows/kloggr.ico" \
+            -d "LicenseFile=LICENSE" \
+            -o "$msi"
+        echo "built $msi"
+    done
     rm -f "$out"/*.wixpdb
-    echo "built $msi"
 else
     echo "skipped .msi: wix not found (dotnet tool install --global wix --version 5.0.2)"
 fi

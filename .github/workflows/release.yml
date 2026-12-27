@@ -67,6 +67,26 @@ jobs:
       - name: Packages
         shell: bash
         run: scripts/package-windows.sh
+      # The per-user installer must install into the user's profile and
+      # uninstall cleanly. (The runner is an administrator, so this doesn't
+      # prove it needs no elevation; its perUser scope does that.)
+      - name: Per-user installer
+        shell: pwsh
+        run: |
+          $msi = Get-ChildItem target/package/*-x64-user.msi | Select-Object -First 1
+          $exe = Join-Path $env:LOCALAPPDATA 'Programs\kloggr\kloggr.exe'
+          $p = Start-Process msiexec.exe -Wait -PassThru -ArgumentList '/i', "`"$($msi.FullName)`"", '/qn', '/l*v', 'install.log'
+          if ($p.ExitCode -ne 0) { Get-Content install.log -Tail 50; exit $p.ExitCode }
+          if (-not (Test-Path $exe)) { Get-Content install.log -Tail 50; throw "missing $exe" }
+          if (Test-Path "$env:ProgramFiles\kloggr") { throw "installed per machine" }
+          $lnk = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\kloggr.lnk'
+          if (-not (Test-Path $lnk)) { throw "missing $lnk" }
+          $v = Start-Process $exe -Wait -PassThru -ArgumentList '--version'
+          if ($v.ExitCode -ne 0) { throw "kloggr --version failed" }
+          $p = Start-Process msiexec.exe -Wait -PassThru -ArgumentList '/x', "`"$($msi.FullName)`"", '/qn'
+          if ($p.ExitCode -ne 0) { exit $p.ExitCode }
+          if (Test-Path $exe) { throw "$exe left after uninstall" }
+          Write-Output "per-user install and uninstall OK"
       - uses: actions/upload-artifact@v7
         with:
           name: windows
