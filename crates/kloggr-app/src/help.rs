@@ -504,7 +504,7 @@ mod tests {
         assert!(cx.debug_bounds("doc-contents").is_some());
         let focus = docs.read_with(cx, |d, _| d.focus.clone());
         cx.update(|window, cx| window.focus(&focus, cx));
-        cx.simulate_keystrokes("ctrl-f");
+        cx.simulate_keystrokes("secondary-f");
         assert!(docs.read_with(cx, |d, _| d.finding));
         cx.simulate_input("scratchpad");
         cx.run_until_parked();
