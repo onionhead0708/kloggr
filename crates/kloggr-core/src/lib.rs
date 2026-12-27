@@ -7,6 +7,7 @@
 //! - [`line_index`]: parallel, incremental, compressed index of line starts
 //!   (klogg: `LogDataWorker`, `CompressedLineStorage`)
 //! - [`text`]: display text: tab expansion, long-line windowing (klogg: `untabify`)
+//! - [`editor`]: the external editor command of Open in Editor
 //! - [`download`]: downloading a file from a URL (klogg: `Downloader`)
 //! - [`digits`]: the number typed before a view command (klogg: `DigitsBuffer`)
 //! - [`selection`]: line / range / portion selection (klogg: `Selection`)
@@ -32,6 +33,7 @@ pub mod archive;
 pub mod crash;
 pub mod digits;
 pub mod download;
+pub mod editor;
 pub mod encoding;
 pub mod file;
 pub mod highlight;

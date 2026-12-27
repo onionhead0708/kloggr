@@ -280,6 +280,10 @@ pub struct File {
     /// The encoding of files opened for the first time, by name; `None`:
     /// detected (klogg: `defaultView.encodingMib`, "Auto").
     pub default_encoding: Option<String>,
+    /// The command of Edit > Open in Editor, with `{file}` and `{line}`
+    /// placeholders (`kloggr_core::editor`); `None`: the system's default
+    /// application, as in klogg.
+    pub editor: Option<String>,
 }
 
 /// Polling intervals allowed, in milliseconds (klogg: `PollIntervalMin`,
@@ -302,6 +306,7 @@ impl Default for File {
             poll: cfg!(windows),
             poll_interval_ms: DEFAULT_POLL_INTERVAL_MS,
             default_encoding: None,
+            editor: None,
         }
     }
 }
@@ -366,6 +371,7 @@ impl Options {
             .font_size
             .filter(|s| s.is_finite() && (4.0..=72.0).contains(s));
         options.view.font_family = options.view.font_family.filter(|f| !f.trim().is_empty());
+        options.file.editor = options.file.editor.filter(|e| !e.trim().is_empty());
         options.file.recent_files = options
             .file
             .recent_files
@@ -408,6 +414,7 @@ mod tests {
         assert!(o.view.overview && o.view.line_numbers_filtered);
         assert!(o.file.follow_on_scroll);
         assert!(o.file.extract_archives && !o.file.extract_without_confirmation);
+        assert_eq!(o.file.editor, None);
         assert_eq!(o.new_file_context(), FileContext::default());
         // Not klogg's 2000 ms (`docs/decisions.md`).
         assert_eq!(o.file.poll_interval_ms, 1000);
@@ -438,6 +445,7 @@ mod tests {
         o.view.style = Style::Dark;
         o.view.font_bold = true;
         o.general.language = Some("zh-CN".into());
+        o.file.editor = Some("code -g {file}:{line}".into());
         o.view.text_rendering = TextRendering::Grayscale;
         o.search.highlight_color = Color::parse("#80c0c0c0");
         o.view.mark_color = Color::parse("#ff8000");
@@ -454,12 +462,13 @@ mod tests {
         // Partial and out-of-range values.
         std::fs::write(
             dir.join(OPTIONS_FILE),
-            "version = 1\n[view]\nfont_size = 900.0\nfont_family = \" \"\n[search]\nregex = false\n",
+            "version = 1\n[view]\nfont_size = 900.0\nfont_family = \" \"\n[search]\nregex = false\n[file]\neditor = \"  \"\n",
         )
         .unwrap();
         let o = Options::load(&dir);
         assert_eq!(o.view.font_size, None);
         assert_eq!(o.view.font_family, None);
+        assert_eq!(o.file.editor, None);
         assert!(!o.search.regex && o.search.match_case);
         std::fs::write(dir.join(OPTIONS_FILE), "version = 3\n").unwrap();
         assert_eq!(Options::load(&dir), Options::default());

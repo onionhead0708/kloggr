@@ -114,6 +114,8 @@ fn read_highlighter(ini: &Ini, prefix: &str) -> Highlighter {
         ignore_case: ini.bool(&key("ignore_case"), false),
         use_regex: ini.bool(&key("use_regex"), true),
         match_only: ini.bool(&key("match_only"), false),
+        // kloggr only: klogg ignores the key and always colours the groups.
+        capture_groups: ini.bool(&key("capture_groups"), true),
         variate_colors: ini.bool(&key("variate_colors"), false),
         color_variance: ini
             .int(&key("color_variance"))
@@ -154,6 +156,7 @@ pub fn export(sets: &HighlighterSets) -> String {
             put(&format!("{q}/regexp"), &escape(&h.pattern));
             put(&format!("{q}/ignore_case"), bool(h.ignore_case));
             put(&format!("{q}/match_only"), bool(h.match_only));
+            put(&format!("{q}/capture_groups"), bool(h.capture_groups));
             put(&format!("{q}/use_regex"), bool(h.use_regex));
             put(&format!("{q}/variate_colors"), bool(h.variate_colors));
             put(
@@ -280,6 +283,7 @@ version=2
             ignore_case: true,
             variate_colors: true,
             color_variance: 40,
+            capture_groups: false,
             fore_color: None,
             ..Highlighter::default()
         });

@@ -8,7 +8,8 @@
 //! Copyright (C) 2019, 2021 Anton Filimonov and other contributors.
 //!
 //! - [`Highlighter`]: a pattern and its colours, for the whole line or only
-//!   the matching text (or its capture groups).
+//!   the matching text (or its capture groups, unless
+//!   [`Highlighter::capture_groups`] is off).
 //! - [`HighlighterSet`]: a named, ordered list of highlighters. Any number of
 //!   sets can be active; their highlighters are combined in collection order.
 //! - [`HighlighterSets`]: every set, which are active, and the styles of the
@@ -46,6 +47,10 @@ pub struct Highlighter {
     pub use_regex: bool,
     /// Colour only the matches (or their capture groups), not the line.
     pub match_only: bool,
+    /// With `match_only`, a pattern with capture groups colours only the
+    /// groups (klogg's behaviour, the default); off, the whole match.
+    /// Not in klogg (variar/klogg#373).
+    pub capture_groups: bool,
     /// Vary the colours slightly with the matched text (only with
     /// `match_only`).
     pub variate_colors: bool,
@@ -65,6 +70,7 @@ impl Default for Highlighter {
             ignore_case: false,
             use_regex: true,
             match_only: false,
+            capture_groups: true,
             variate_colors: false,
             color_variance: DEFAULT_COLOR_VARIANCE,
             fore_color: Some(Color::rgb(0, 0, 0)),
@@ -136,6 +142,7 @@ impl Highlighter {
         Ok(CompiledHighlighter {
             regex,
             match_only: self.match_only,
+            capture_groups: self.capture_groups,
             variance: (self.variate_colors && self.match_only).then_some(self.color_variance),
             colors: self.colors(),
         })
@@ -147,6 +154,7 @@ impl Highlighter {
 pub struct CompiledHighlighter {
     regex: Option<Regex>,
     match_only: bool,
+    capture_groups: bool,
     variance: Option<u32>,
     colors: Colors,
 }
@@ -157,7 +165,8 @@ impl CompiledHighlighter {
     }
 
     /// The matches in `line` (klogg: `Highlighter::matchLine`): with capture
-    /// groups, the text of each group; otherwise the whole match.
+    /// groups (and `capture_groups` on), the text of each group; otherwise
+    /// the whole match.
     fn matches(&self, line: &str, out: &mut Vec<Span>) {
         let Some(re) = &self.regex else { return };
         let mut push = |m: regex::Match<'_>| {
@@ -168,7 +177,7 @@ impl CompiledHighlighter {
                 });
             }
         };
-        if re.captures_len() > 1 {
+        if self.capture_groups && re.captures_len() > 1 {
             for caps in re.captures_iter(line) {
                 caps.iter().skip(1).flatten().for_each(&mut push);
             }
@@ -643,6 +652,28 @@ mod tests {
             spans(&h),
             [(5..8, colors(1)), (18..20, colors(1)), (24..25, colors(1))]
         );
+    }
+
+    #[test]
+    fn whole_match_despite_capture_groups() {
+        let mut h = hl("user=(\\w+) id=(\\d+)?", true, 1);
+        h.capture_groups = false;
+        let set = compile(&[h]);
+        let h = set.match_line("user=bob id= user=al id=3");
+        assert_eq!(spans(&h), [(0..12, colors(1)), (13..25, colors(1))]);
+    }
+
+    #[test]
+    fn capture_groups_default_on_and_load_from_older_files() {
+        assert!(Highlighter::default().capture_groups);
+        let h: Highlighter = toml::from_str("pattern = \"x\"\nmatch_only = true\n").unwrap();
+        assert!(h.capture_groups);
+        let off = Highlighter {
+            capture_groups: false,
+            ..Highlighter::default()
+        };
+        let text = toml::to_string(&off).unwrap();
+        assert_eq!(toml::from_str::<Highlighter>(&text).unwrap(), off);
     }
 
     #[test]
