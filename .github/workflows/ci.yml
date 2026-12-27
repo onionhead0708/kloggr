@@ -1,9 +1,35 @@
 name: CI
 
+# Pull requests are checked once, on the pull_request event (the PR merged into
+# master). Pushes are checked only on master, after a merge: checking every
+# branch push as well ran each PR twice, and the two runs fought for the
+# same runners (macOS above all) and wrote separate caches. Start a run by
+# hand (Actions > CI > Run workflow) to check a branch without a PR.
+#
+# Changes only to documentation skip CI, except the user guide: it is built
+# into the binary and a test reads it.
 on:
   push:
-    branches: ["**"]
+    branches: [master]
+    paths:
+      - "**"
+      - "!**/*.md"
+      - "!docs/**"
+      - "docs/user-guide.md"
+      - "!LICENSE"
   pull_request:
+    paths:
+      - "**"
+      - "!**/*.md"
+      - "!docs/**"
+      - "docs/user-guide.md"
+      - "!LICENSE"
+  workflow_dispatch:
+
+# A new push to a PR cancels its run still in progress; master runs all finish.
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   CARGO_TERM_COLOR: always
@@ -28,6 +54,11 @@ jobs:
       - name: Rust (version from rust-toolchain.toml)
         run: rustup show active-toolchain || rustup toolchain install
       - uses: Swatinem/rust-cache@v2
+        with:
+          # Only master saves a cache; PRs restore master's. Every branch and
+          # PR saving its own filled the 10 GB cache limit, which evicted
+          # master's caches and made runs build from scratch (~20 min).
+          save-if: ${{ github.ref == 'refs/heads/master' }}
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-nextest,cargo-deny
@@ -50,6 +81,11 @@ jobs:
         shell: bash
         run: rustup show active-toolchain || rustup toolchain install
       - uses: Swatinem/rust-cache@v2
+        with:
+          # Only master saves a cache; PRs restore master's. Every branch and
+          # PR saving its own filled the 10 GB cache limit, which evicted
+          # master's caches and made runs build from scratch (~20 min).
+          save-if: ${{ github.ref == 'refs/heads/master' }}
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-nextest

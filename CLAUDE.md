@@ -116,7 +116,8 @@ check new shortcuts in the real app too (see the color-label entry in `docs/deci
 - For headless visual checks: `xvfb xdotool imagemagick`
 - For packaging: `dpkg-dev fakeroot`, and `appimagetool` (github.com/AppImage/appimagetool releases) on PATH
 - Platforms: develop and test on Linux (X11 and Wayland). Keep code portable; Windows
-  and macOS are built and tested by CI (`.github/workflows/ci.yml`) on every push.
+  and macOS are built and tested by CI (`.github/workflows/ci.yml`) on each pull request
+  and on master.
 
 ## Roadmap
 
