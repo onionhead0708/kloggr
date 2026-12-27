@@ -4,7 +4,9 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::icons::Lucide;
 use crate::tr;
+use gpui::prelude::FluentBuilder as _;
 use gpui::{
     App, AppContext, Context, Entity, EventEmitter, Focusable, Global, InteractiveElement,
     IntoElement, ParentElement, PathPromptOptions, PromptLevel, Render, SharedString,
@@ -13,7 +15,7 @@ use gpui::{
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::checkbox::Checkbox;
 use gpui_component::input::{Input, InputState, Textarea, TextareaState};
-use gpui_component::{ActiveTheme, Sizable, WindowExt, h_flex, v_flex};
+use gpui_component::{ActiveTheme, Disableable, Sizable, WindowExt, h_flex, v_flex};
 use kloggr_core::searches::{PredefinedFilter, Searches};
 
 pub struct SavedSearches {
@@ -408,9 +410,11 @@ impl Render for FiltersEditor {
                 )
                 .child(
                     Button::new(id("up"))
-                        .label("↑")
-                        .xsmall()
-                        .ghost()
+                        .icon(Lucide::ArrowUp)
+                        .small()
+                        .outline()
+                        .tooltip(tr!("Move up"))
+                        .disabled(i == 0)
                         .on_click(cx.listener(move |this, _, _, cx| {
                             if i > 0 {
                                 this.rows.swap(i, i - 1);
@@ -420,9 +424,11 @@ impl Render for FiltersEditor {
                 )
                 .child(
                     Button::new(id("down"))
-                        .label("↓")
-                        .xsmall()
-                        .ghost()
+                        .icon(Lucide::ArrowDown)
+                        .small()
+                        .outline()
+                        .tooltip(tr!("Move down"))
+                        .disabled(i + 1 == n)
                         .on_click(cx.listener(move |this, _, _, cx| {
                             if i + 1 < n {
                                 this.rows.swap(i, i + 1);
@@ -432,9 +438,9 @@ impl Render for FiltersEditor {
                 )
                 .child(
                     Button::new(id("remove"))
-                        .label("−")
-                        .xsmall()
-                        .ghost()
+                        .icon(Lucide::Trash)
+                        .small()
+                        .outline()
                         .tooltip(tr!("Remove"))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.rows.remove(i);
@@ -445,23 +451,36 @@ impl Render for FiltersEditor {
         v_flex()
             .gap_2()
             .child(
-                h_flex()
-                    .gap_2()
-                    .text_sm()
-                    .text_color(muted)
-                    .child(div().w(px(180.)).child(tr!("Name")))
-                    .child(div().flex_1().child(tr!("Pattern"))),
-            )
-            .child(
+                // The headers inside the list's border, above their fields.
                 v_flex()
-                    .id("filter-rows")
-                    .h(px(300.))
-                    .overflow_y_scroll()
+                    .h(px(330.))
                     .border_1()
                     .border_color(border)
                     .rounded_md()
                     .p_2()
-                    .children(rows),
+                    .gap_1()
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .text_sm()
+                            .text_color(muted)
+                            .child(div().w(px(180.)).child(tr!("Name")))
+                            .child(div().flex_1().child(tr!("Pattern"))),
+                    )
+                    .child(
+                        v_flex()
+                            .id("filter-rows")
+                            .flex_1()
+                            .min_h_0()
+                            .overflow_y_scroll()
+                            .when(n == 0, |list| {
+                                list.child(crate::highlighters_dialog::empty_hint(
+                                    tr!("No filters yet: click Add"),
+                                    cx,
+                                ))
+                            })
+                            .children(rows),
+                    ),
             )
             .child(
                 h_flex()
@@ -614,8 +633,11 @@ mod tests {
         });
         let (editor, cx): (Entity<FiltersEditor>, &mut VisualTestContext) =
             cx.add_window_view(FiltersEditor::new);
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("empty-hint").is_some(), "issue #108");
         editor.update_in(cx, |e, window, cx| e.add(window, cx));
         cx.run_until_parked();
+        assert!(cx.debug_bounds("empty-hint").is_none());
         editor.update_in(cx, |e, window, cx| {
             assert_eq!(e.rows.len(), 1);
             assert!(e.rows[0].name.focus_handle(cx).is_focused(window));

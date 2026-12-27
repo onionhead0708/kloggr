@@ -25,7 +25,7 @@ use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::menu::{AppMenuBar, ContextMenuExt, PopupMenu};
 use gpui_component::tab::{Tab as GuiTab, TabBar};
 use gpui_component::tooltip::Tooltip;
-use gpui_component::{ActiveTheme, GlobalState, Sizable, WindowExt};
+use gpui_component::{ActiveTheme, Disableable, GlobalState, Sizable, WindowExt};
 use kloggr_core::file::OpenError;
 use kloggr_core::settings::{FileContext, OpenFile, Session, WindowFiles, WindowGeometry};
 use kloggr_core::{Encoding, IndexProgress, LogFile, OpenOptions, encoding};
@@ -928,7 +928,14 @@ impl Workspace {
         if self.tabs.is_empty() {
             return;
         }
-        let files = self.tabs.iter().map(|t| t.path.clone()).collect();
+        let files = self
+            .tabs
+            .iter()
+            .map(|t| switcher::Entry {
+                name: self.tab_label(t),
+                path: t.path.clone(),
+            })
+            .collect();
         let this = cx.entity().downgrade();
         let labels = switcher::Labels {
             title: tr!("Switch to file"),
@@ -1216,6 +1223,8 @@ impl Workspace {
             cx.notify();
         });
         let shown = path.display().to_string();
+        // The status line names the file; its tooltip has the path (issue #100).
+        let name = file_name(&path);
         let (tx, rx) = async_channel::unbounded();
         let cancel = Arc::new(AtomicBool::new(false));
         let thread_cancel = cancel.clone();
@@ -1245,7 +1254,7 @@ impl Workspace {
                         IndexEvent::Progress(p) => {
                             this.tabs[index].status = tr!(
                                 "{file} — indexing {percent}%",
-                                file = shown,
+                                file = name,
                                 percent = p.percent()
                             )
                             .to_string();
@@ -1279,7 +1288,7 @@ impl Workspace {
             }
         });
         self.tabs.push(Tab {
-            status: tr!("{file} — indexing…", file = path.display()).to_string(),
+            status: tr!("{file} — indexing…", file = file_name(&path)).to_string(),
             path,
             crawler,
             new_data: false,
@@ -1576,7 +1585,7 @@ impl Workspace {
         let chosen_files = files.clone();
         self._switcher = Some(switcher::open(
             labels,
-            files,
+            files.into_iter().map(switcher::Entry::file).collect(),
             selected,
             window,
             cx,
@@ -1820,6 +1829,15 @@ impl Workspace {
         )
     }
 
+    /// The full path of the file the status line is about, for its tooltip.
+    fn status_path(&self) -> Option<SharedString> {
+        if self.error.is_some() || self.extracting.is_some() || self.downloading.is_some() {
+            return None;
+        }
+        let tab = self.tabs.get(self.active)?;
+        Some(tab.path.display().to_string().into())
+    }
+
     /// How long ago the current file changed, while under a day (klogg
     /// issue #34).
     fn file_age(&self, cx: &App) -> Option<String> {
@@ -1863,10 +1881,14 @@ impl Workspace {
         };
         let current = self.tab_label(tab);
         self.prompt_text(
-            tr!("Rename tab"),
-            tr!("Tab name (empty for the file name)"),
+            Prompt {
+                title: tr!("Rename tab"),
+                label: tr!("Tab name (empty for the file name)"),
+                placeholder: None,
+                ok: tr!("OK"),
+                accept: |_| true,
+            },
             current,
-            tr!("OK"),
             move |ws, name, _, cx| ws.rename_tab(index, &name, cx),
             window,
             cx,
@@ -1883,31 +1905,43 @@ impl Workspace {
             .map(|t| t.trim().to_owned())
             .unwrap_or_default();
         self.prompt_text(
-            tr!("Open from URL"),
-            tr!("URL to download"),
+            Prompt {
+                title: tr!("Open from URL"),
+                label: tr!("URL to download"),
+                placeholder: Some("https://example.com/app.log".into()),
+                ok: tr!("Open"),
+                // Open waits for something that looks like a URL (issue #111).
+                accept: |text| download::parse_url(text).is_some(),
+            },
             initial,
-            tr!("Open"),
             |ws, url, window, cx| ws.open_url(url, window, cx),
             window,
             cx,
         );
     }
 
-    /// A dialog asking for one line of text; Enter or `ok` passes it to
-    /// `done`.
-    #[allow(clippy::too_many_arguments)]
+    /// A dialog asking for one line of text; Enter or OK passes it to
+    /// `done`, once `prompt.accept` takes it.
     fn prompt_text(
         &mut self,
-        title: SharedString,
-        label: SharedString,
+        prompt: Prompt,
         initial: String,
-        ok: SharedString,
         done: impl Fn(&mut Self, String, &mut Window, &mut Context<Self>) + Clone + 'static,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let Prompt {
+            title,
+            label,
+            placeholder,
+            ok,
+            accept,
+        } = prompt;
         let input = cx.new(|cx| {
             let mut s = InputState::new(window, cx);
+            if let Some(placeholder) = placeholder {
+                s = s.placeholder(placeholder);
+            }
             s.set_value(initial, window, cx);
             s
         });
@@ -1918,8 +1952,15 @@ impl Workspace {
             &input,
             window,
             move |ws, input, e: &InputEvent, window, cx| {
+                // OK follows the text.
+                if let InputEvent::Change = e {
+                    window.refresh();
+                }
                 if let InputEvent::PressEnter { .. } = e {
                     let text = input.read(cx).value().to_string();
+                    if !accept(&text) {
+                        return;
+                    }
                     window.close_dialog(cx);
                     on_enter(ws, text, window, cx);
                 }
@@ -1930,6 +1971,7 @@ impl Workspace {
             if first.replace(false) {
                 input.focus_handle(cx).focus(window, cx);
             }
+            let accepted = accept(&input.read(cx).value());
             let on_ok = {
                 let (this, input, done) = (this.clone(), input.clone(), done.clone());
                 move |_: &gpui::ClickEvent, window: &mut Window, cx: &mut App| {
@@ -1941,6 +1983,9 @@ impl Workspace {
             dialog
                 .title(title.clone())
                 .w(px(480.))
+                // The dialog's own Enter: the input's handles it, once the
+                // text is accepted.
+                .on_ok(|_, _, _| false)
                 .child(
                     div()
                         .flex()
@@ -1965,6 +2010,7 @@ impl Workspace {
                                 .label(ok.clone())
                                 .small()
                                 .primary()
+                                .disabled(!accepted)
                                 .on_click(on_ok),
                         ),
                 )
@@ -2019,9 +2065,22 @@ impl Workspace {
         let close_buttons = Preferences::get(cx).view.tab_close_buttons;
         let last = self.tabs.len() - 1;
         let tabs = self.tabs.iter().enumerate().map(|(index, tab)| {
+            let active = index == self.active;
             let label = div()
                 .id(("tab-label", index))
                 .debug_selector(move || format!("tab-label-{index}"))
+                // The current tab stands out (issue #99).
+                .when(active, |label| {
+                    label.font_weight(gpui::FontWeight::SEMIBOLD)
+                })
+                // Underlined in the accent colour; the others keep the space
+                // so that nothing moves.
+                .border_b_2()
+                .border_color(if active {
+                    accent
+                } else {
+                    gpui::transparent_black()
+                })
                 .flex()
                 .items_center()
                 .gap_1()
@@ -2321,10 +2380,32 @@ impl Render for Workspace {
                     .py_1()
                     .gap_4()
                     .text_sm()
-                    .child(div().flex_1().min_w_0().truncate().child(self.status()))
+                    .child(
+                        div()
+                            .id("status")
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .child(self.status())
+                            .when_some(self.status_path(), |status, path| {
+                                status.tooltip(move |window, cx| {
+                                    Tooltip::new(path.clone()).build(window, cx)
+                                })
+                            }),
+                    )
                     .child(div().flex_none().child(self.position_status(cx))),
             )
     }
+}
+
+/// What [`Workspace::prompt_text`] asks.
+struct Prompt {
+    title: SharedString,
+    label: SharedString,
+    placeholder: Option<SharedString>,
+    ok: SharedString,
+    /// Whether OK and Enter take the text.
+    accept: fn(&str) -> bool,
 }
 
 /// Flips a View menu option (klogg: View > Overview, Line numbers…).
@@ -2340,8 +2421,10 @@ fn toggle_view_option(
 }
 
 /// "path — N lines — encoding", or the indexing progress.
+/// The status line of a tab: the file's name first (the path is in the
+/// line's tooltip), then its size, date, lines and encoding.
 fn status_of(path: &Path, crawler: &Crawler) -> String {
-    let shown = path.display();
+    let shown = file_name(path);
     if let Some(p) = crawler.saving {
         return tr!("{file} — saving {percent}%", file = shown, percent = p).to_string();
     }
@@ -3210,6 +3293,18 @@ mod tests {
     fn open_from_url(cx: &mut TestAppContext) {
         let fx = Fixture::new("url");
         let (ws, cx) = workspace(cx, fx.config());
+        // Without a URL on the clipboard the field starts empty, and Enter
+        // waits for a URL (issue #111).
+        cx.write_to_clipboard(ClipboardItem::new_string("not a url".into()));
+        cx.dispatch_action(OpenUrl);
+        cx.run_until_parked();
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert!(cx.update(|window, cx| window.has_active_dialog(cx)));
+        assert!(ws.read_with(cx, |ws, _| ws.downloading.is_none() && ws.tabs.is_empty()));
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert!(!cx.update(|window, cx| window.has_active_dialog(cx)));
         // The dialog offers the URL on the clipboard; Enter downloads it.
         let url = format!(
             "{}/logs/remote.log",
@@ -3714,6 +3809,16 @@ mod tests {
         assert!(
             status.contains(&format!("— {size} B — modified 20")),
             "{status}"
+        );
+        // The file's name first, the path in the tooltip (issue #100).
+        let path = ws.read_with(cx, |ws, _| ws.tabs[0].path.clone());
+        let name = path.file_name().unwrap().to_string_lossy().into_owned();
+        assert!(status.starts_with(&format!("{name} — ")), "{status}");
+        let dir = path.parent().unwrap().display().to_string();
+        assert!(!status.contains(&dir), "{status}");
+        assert_eq!(
+            ws.read_with(cx, |ws, _| ws.status_path()),
+            Some(path.display().to_string().into())
         );
     }
 

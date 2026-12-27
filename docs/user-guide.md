@@ -29,8 +29,8 @@ bottom one, the *filtered view*, shows the result of the search typed in the
 bar between them. Lines that match are listed in file order and get a bullet
 in the margin of both views.
 
-The status line at the bottom shows the file's path, size, modification time,
-number of lines and encoding, or the progress of indexing, searching and
+The status line at the bottom shows the file's name (hover over it for the
+full path), size, modification time, number of lines and encoding, or the progress of indexing, searching and
 saving. On the right it shows where the selection is (the line, and the
 column you clicked; for part of a line, how many characters are selected;
 for several lines, how many) and how long ago the file last changed
@@ -44,7 +44,8 @@ for several lines, how many) and how long ago the file last changed
 - **File > Open from Clipboard** (Ctrl+V in a log view) opens the text on the
   clipboard as a temporary file.
 - **File > Open from URL…** downloads a file over http or https (the URL on
-  the clipboard is offered) and opens it. The status line shows the
+  the clipboard is offered; **Open** stays disabled until the text is a URL)
+  and opens it. The status line shows the
   progress; Esc cancels. Compressed downloads are extracted like local ones.
 
 Temporary files (from the clipboard, downloaded, or extracted from archives)
@@ -59,7 +60,8 @@ to the tab used before instead; keep Ctrl held and press Tab again to go
 further back. Middle-click closes a tab; **Options > View > Close buttons on
 the tabs** hides the × buttons, against closing files by mistake.
 **View > Opened Files** lists the open files; its **Switch to File…**
-(Ctrl+Shift+O) filters them as you type (`*` and `?` are wildcards). The
+(Ctrl+Shift+O) shows each tab's name in bold with its folder after it, and
+filters them on both as you type (`*` and `?` are wildcards). The
 tab's context menu renames the tab, copies the file's path, opens its folder
 and closes tabs. **File > Close Others** closes every tab but the current one;
 it, Close to the left and Close to the right can be given keys in
@@ -100,16 +102,21 @@ characters where they are drawn.
 ## Searching
 
 Type a pattern in the search bar and press Enter. The buttons next to it
-choose how the pattern is read:
+choose how the pattern is read; a button that is on has a blue frame and
+background, and its tooltip names it:
 
 | Button | Meaning | Key |
 |---|---|---|
 | Aa | Case sensitive | Alt+4 |
 | .\* | Regular expression (otherwise plain text) | Alt+5 |
-| ! | Inverse: show the lines that do *not* match | Alt+6 |
-| &\| | Boolean combinations (see below) | Alt+7 |
-| ⟳ | Auto-refresh: search new lines as the file grows | Alt+8 |
-| Keep | Keep results: the next search opens a new results tab | Alt+9 |
+| ⊘ (crossed circle) | Inverse: show the lines that do *not* match | Alt+6 |
+| && | Boolean combinations (see below) | Alt+7 |
+| ⟳ (circular arrows) | Auto-refresh: search new lines as the file grows | Alt+8 |
+| Pin | Keep results: the next search opens a new results tab | Alt+9 |
+
+The search pattern's matches are highlighted in light blue in both views
+(quick find's in yellow); **Options > General > Match highlight colour**
+changes it.
 
 Clicking a results tab shows its results again and puts its pattern and
 options back in the search bar. Selecting a result shows its line in the
@@ -190,7 +197,8 @@ over a line's margin in the filtered view flashes its place in the overview.
 
 **Tools > Predefined Filters…** edits filters you use often. Each has a name,
 a pattern, and whether the pattern is a regular expression; **Add** adds a row
-and puts the cursor in its name. **Import…** and
+and puts the cursor in its name. The arrow buttons move a filter up or down,
+the bin removes it. **Import…** and
 **Export…** read and write klogg's filter files (`.conf`). When the list
 isn't empty, an import asks whether to **add** the imported filters to it
 (those whose pattern is already there are skipped) or to **replace** it; OK
@@ -297,7 +305,8 @@ or to tell kinds of events apart. They are grouped in *sets*; activate sets
 from **Tools > Highlighters** or the log view's context menu. Several sets
 can be active.
 
-**Tools > Highlighters…** edits the sets. Each highlighter has a pattern
+**Tools > Highlighters…** edits the sets; the + , bin and arrow buttons
+under each list add, remove and move sets and highlighters. Each highlighter has a pattern
 (regular expression or plain text, case sensitive or not), foreground and
 background colours, and colours either the whole line or only the matching
 text. When only the matching text is coloured and the pattern has capture
@@ -311,13 +320,16 @@ over the ones above. Sets can be exported to and imported from klogg's
 *Color labels* are quick highlights of selected text, for this tab only:
 Ctrl+Shift+1 to Ctrl+Shift+9 apply a label, Ctrl+D the next one, and
 Ctrl+Shift+0 removes them all. Their colours are set in the highlighters
-dialog, where **Whole words** makes a label colour its text only where it
+dialog, whose *Sample* column shows how a labelled word looks, and where
+**Whole words** makes a label colour its text only where it
 isn't part of a longer word (a label on `error` then leaves `errors` alone).
 
 ## Scratchpad
 
 **Tools > Scratchpad** opens a window for pieces of text: paste or send text
-there to convert Base64 or hex, decode URLs, or format JSON or XML. Ctrl+Z sends the
+there (the empty text area says how) to convert from or to Base64 or hex,
+decode URLs, or format JSON or XML with the buttons above it. The fields on the
+right are computed from the text or the selection in it. Ctrl+Z sends the
 selection from a log view, Ctrl+Shift+Z replaces the scratchpad's text with
 it. Ctrl+N adds a tab; the text of the current tab has the keyboard focus.
 
@@ -340,6 +352,11 @@ it. Ctrl+N adds a tab; the text of the current tab has the keyboard focus.
   **Edit > Open in Editor**, and how files are watched for changes
   (notifications, checking at an interval, or both).
 - **Shortcuts**: a primary and a secondary key for every action.
+
+Each colour option shows the colour in use; **Default** goes back to the
+style's own colour. Settings that only apply when another is on (the log
+levels, extracting without asking, the watch interval) are greyed out while
+it is off.
 
 kloggr's interface is in English; translations can be added as catalogs in
 the configuration folder's `translations` folder and chosen under

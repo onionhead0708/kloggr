@@ -22,8 +22,33 @@ use gpui_component::{ActiveTheme, Disableable, Sizable, WindowExt, h_flex, v_fle
 /// The tab chosen, by index.
 pub struct Chosen(pub usize);
 
+/// A file in the list: the name it is shown under (its tab's) and its path.
+pub struct Entry {
+    pub name: String,
+    pub path: PathBuf,
+}
+
+impl Entry {
+    /// A file shown under its own name.
+    pub fn file(path: PathBuf) -> Self {
+        let name = path.file_name().map_or_else(
+            || path.display().to_string(),
+            |n| n.to_string_lossy().into_owned(),
+        );
+        Self { name, path }
+    }
+
+    /// The folder shown after the name, dimmed.
+    fn folder(&self) -> String {
+        self.path
+            .parent()
+            .map(|p| p.display().to_string())
+            .unwrap_or_default()
+    }
+}
+
 pub struct FileSwitcher {
-    files: Vec<PathBuf>,
+    files: Vec<Entry>,
     ok: gpui::SharedString,
     input: Entity<InputState>,
     /// Indexes in `files` that match the filter.
@@ -43,7 +68,7 @@ impl Focusable for FileSwitcher {
 
 impl FileSwitcher {
     pub fn new(
-        files: Vec<PathBuf>,
+        files: Vec<Entry>,
         selected: usize,
         ok: gpui::SharedString,
         window: &mut Window,
@@ -77,8 +102,11 @@ impl FileSwitcher {
         let pattern = self.input.read(cx).value().to_lowercase();
         self.shown = (0..self.files.len())
             .filter(|&i| {
-                let path = self.files[i].display().to_string().to_lowercase();
-                wildcard_match(&pattern, &path)
+                let entry = &self.files[i];
+                // The name (a tab may be renamed) or the path.
+                let path = entry.path.display().to_string().to_lowercase();
+                wildcard_match(&pattern, &entry.name.to_lowercase())
+                    || wildcard_match(&pattern, &path)
             })
             .collect();
         // klogg selects the first match after each edit.
@@ -117,7 +145,25 @@ impl Render for FileSwitcher {
                 .rounded_sm()
                 .text_sm()
                 .when(row == self.selected, |d| d.bg(selected_bg))
-                .child(self.files[index].display().to_string())
+                .flex()
+                .gap_2()
+                .overflow_hidden()
+                .whitespace_nowrap()
+                // The name first, in bold, then its folder, dimmed (issue #110).
+                .child(
+                    div()
+                        .flex_none()
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .child(self.files[index].name.clone()),
+                )
+                .child(
+                    div()
+                        .min_w_0()
+                        .text_ellipsis()
+                        .overflow_hidden()
+                        .text_color(muted)
+                        .child(self.files[index].folder()),
+                )
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.selected = row;
                     this.choose(window, cx);
@@ -212,7 +258,7 @@ pub struct Labels {
 /// `key_capture::open`).
 pub fn open(
     labels: Labels,
-    files: Vec<PathBuf>,
+    files: Vec<Entry>,
     selected: usize,
     window: &mut Window,
     cx: &mut App,
@@ -239,6 +285,35 @@ pub fn open(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gpui::{TestAppContext, VisualTestContext};
+
+    /// Filtering looks at the shown name and the path (issue #110).
+    #[gpui::test]
+    fn filters_on_name_and_path(cx: &mut TestAppContext) {
+        cx.update(gpui_component::init);
+        let files = vec![
+            Entry {
+                name: "server".into(),
+                path: "/var/log/app/a.log".into(),
+            },
+            Entry::file("/var/log/other/b.log".into()),
+        ];
+        assert_eq!(files[1].name, "b.log");
+        assert_eq!(files[1].folder(), "/var/log/other");
+        let (switcher, cx): (Entity<FileSwitcher>, &mut VisualTestContext) =
+            cx.add_window_view(|window, cx| FileSwitcher::new(files, 0, "OK".into(), window, cx));
+        let shown = |text: &str, cx: &mut VisualTestContext| {
+            switcher.update_in(cx, |s, window, cx| {
+                s.input.update(cx, |i, cx| i.set_value(text, window, cx));
+                s.filter(cx);
+                s.shown.clone()
+            })
+        };
+        assert_eq!(shown("serv", cx), [0], "the tab's name");
+        assert_eq!(shown("app/a", cx), [0], "the path");
+        assert_eq!(shown("b.log", cx), [1]);
+        assert_eq!(shown("log", cx), [0, 1]);
+    }
 
     #[test]
     fn wildcards() {
