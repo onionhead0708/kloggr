@@ -100,6 +100,13 @@ jobs:
         with:
           path: packages
           merge-multiple: true
+      - name: Checksums
+        # One SHA256SUMS file for all packages: `sha256sum -c SHA256SUMS
+        # --ignore-missing` checks the ones downloaded.
+        working-directory: packages
+        run: |
+          sha256sum -- * > SHA256SUMS
+          cat SHA256SUMS
       - name: Release
         env:
           GH_TOKEN: ${{ github.token }}

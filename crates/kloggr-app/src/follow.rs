@@ -90,6 +90,8 @@ pub(crate) fn watch_settings(cx: &gpui::App) -> (bool, bool, u32) {
 pub(crate) struct Reindex {
     /// Progress shown in the status line.
     pub(crate) percent: u8,
+    /// View > Reload: keep the marks and search again when it is done.
+    keep: bool,
     cancel: Arc<AtomicBool>,
     _task: Task<()>,
 }
@@ -213,9 +215,23 @@ impl Crawler {
     }
 
     /// Indexes the file again from the start, with progress in the status
-    /// line (View > Reload, or the file was replaced). The views keep the
-    /// old snapshot until it is done.
+    /// line (the file was replaced, or its encoding changed). The views
+    /// keep the old snapshot until it is done; then the marks and results
+    /// are dropped, as in klogg.
     pub(crate) fn reindex(&mut self, cx: &mut Context<Self>) {
+        self.reindex_keeping(false, cx);
+    }
+
+    /// View > Reload (F5): like [`reindex`](Self::reindex), but the marks
+    /// still inside the file are kept and the last search runs again (klogg
+    /// drops both; issue #179, glogg kept them).
+    pub(crate) fn reload_file(&mut self, cx: &mut Context<Self>) {
+        // A reload while the file is replaced and indexed keeps its marks.
+        let keep = self.reindex.as_ref().is_none_or(|r| r.keep);
+        self.reindex_keeping(keep, cx);
+    }
+
+    fn reindex_keeping(&mut self, keep: bool, cx: &mut Context<Self>) {
         let Some(log) = self.log.clone() else { return };
         let path = log.path().to_path_buf();
         let options = OpenOptions {
@@ -254,6 +270,7 @@ impl Crawler {
         // Replacing a running reindex cancels it.
         self.reindex = Some(Reindex {
             percent: 0,
+            keep,
             cancel,
             _task: task,
         });
@@ -269,10 +286,10 @@ impl Crawler {
                 }
             }
             ReindexEvent::Done(result) => {
-                self.reindex = None;
+                let keep = self.reindex.take().is_some_and(|r| r.keep);
                 match result {
                     Ok(log) => {
-                        self.apply_replaced(log, cx);
+                        self.apply_replaced(log, keep, cx);
                         cx.emit(CrawlerEvent::NewData);
                     }
                     Err(OpenError::Cancelled(_)) => {}
@@ -290,12 +307,21 @@ impl Crawler {
 
     /// Shows a new snapshot of a replaced file. klogg (`fileChangedHandler`,
     /// `reload`): the marks and the search results are dropped;
-    /// auto-refresh runs the search again.
-    fn apply_replaced(&mut self, log: Arc<LogFile>, cx: &mut Context<Self>) {
+    /// auto-refresh runs the search again. With `keep` (View > Reload), the
+    /// marks on lines the file still has are kept, and the last search
+    /// runs again even without auto-refresh.
+    fn apply_replaced(&mut self, log: Arc<LogFile>, keep: bool, cx: &mut Context<Self>) {
         self.stop_search();
         self.drop_kept_results();
+        let count = log.line_count();
         self.filter.update(cx, |f, cx| {
+            let marks: Vec<usize> = if keep {
+                f.marks().iter().take_while(|&l| l < count).collect()
+            } else {
+                Vec::new()
+            };
             *f = FilteredLines::new();
+            f.toggle_marks(marks, count);
             cx.notify();
         });
         self.log = Some(log.clone());
@@ -311,7 +337,7 @@ impl Crawler {
         self.set_follow(following, cx);
         self.info = SearchInfo::default();
         match self.last_pattern.clone() {
-            Some(pattern) if self.options.auto_refresh => self.run(pattern, cx),
+            Some(pattern) if keep || self.options.auto_refresh => self.run(pattern, cx),
             _ => self.last_pattern = None,
         }
     }

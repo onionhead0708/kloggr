@@ -20,6 +20,10 @@ pub struct Preferences {
 
 impl Global for Preferences {}
 
+/// Opacity of the mark colour behind marked lines: light enough not to look
+/// like the selection, and to let highlighters show through.
+pub const MARKED_LINE_OPACITY: f32 = 0.15;
+
 impl Preferences {
     /// Loads the options, binds the shortcuts and installs the global.
     pub fn init(config_dir: Option<PathBuf>, cx: &mut App) {
@@ -108,6 +112,25 @@ impl Preferences {
             .search
             .highlight_color
             .map_or(fg.opacity(0.18), hsla)
+    }
+
+    /// Mark bullets and ticks: the option's colour, else `blue` (klogg).
+    pub fn mark_color(blue: Hsla, cx: &App) -> Hsla {
+        Self::get(cx).view.mark_color.map_or(blue, hsla)
+    }
+
+    /// Background of marked lines, when Options > View colours them: the
+    /// mark colour, translucent so that highlighters still show.
+    pub fn marked_line(blue: Hsla, cx: &App) -> Option<Hsla> {
+        Self::get(cx)
+            .view
+            .mark_lines
+            .then(|| Self::mark_color(blue, cx).opacity(MARKED_LINE_OPACITY))
+    }
+
+    /// Background of the selection: the option's colour, else the theme's.
+    pub fn selection(theme: Hsla, cx: &App) -> Hsla {
+        Self::get(cx).view.selection_color.map_or(theme, hsla)
     }
 
     /// Background of quick-find occurrences (klogg: yellow).

@@ -67,6 +67,8 @@ pub struct OptionsEditor {
     history_size: Entity<InputState>,
     search_color: Entity<ColorPickerState>,
     quickfind_color: Entity<ColorPickerState>,
+    mark_color: Entity<ColorPickerState>,
+    selection_color: Entity<ColorPickerState>,
     shortcuts: Vec<ShortcutRow>,
     /// Why the last Apply was refused.
     error: Option<String>,
@@ -126,6 +128,8 @@ impl OptionsEditor {
         };
         let search_color = picker(options.search.highlight_color, window, cx);
         let quickfind_color = picker(options.search.quickfind_color, window, cx);
+        let mark_color = picker(options.view.mark_color, window, cx);
+        let selection_color = picker(options.view.selection_color, window, cx);
         // klogg's table is sorted by action name.
         let mut shortcuts: Vec<ShortcutRow> = shortcuts::all()
             .into_iter()
@@ -146,6 +150,16 @@ impl OptionsEditor {
                 this.options.search.quickfind_color = c.map(to_color);
                 cx.notify();
             }),
+            cx.subscribe(&mark_color, |this, _, e: &ColorPickerEvent, cx| {
+                let ColorPickerEvent::Change(c) = e;
+                this.options.view.mark_color = c.map(to_color);
+                cx.notify();
+            }),
+            cx.subscribe(&selection_color, |this, _, e: &ColorPickerEvent, cx| {
+                let ColorPickerEvent::Change(c) = e;
+                this.options.view.selection_color = c.map(to_color);
+                cx.notify();
+            }),
         ];
         Self {
             options,
@@ -157,6 +171,8 @@ impl OptionsEditor {
             history_size,
             search_color,
             quickfind_color,
+            mark_color,
+            selection_color,
             shortcuts,
             error: None,
             capture: None,
@@ -577,12 +593,51 @@ impl OptionsEditor {
         let rendering_index = TEXT_RENDERINGS
             .iter()
             .position(|(r, _)| *r == o.view.text_rendering);
-        v_flex()
+        let tabs_and_marks = v_flex()
+            .gap_2()
+            .child(heading(tr!("Tabs")))
+            .child(self.check(
+                "tab-close-buttons",
+                tr!("Close buttons on the tabs"),
+                o.view.tab_close_buttons,
+                |o, v| o.view.tab_close_buttons = v,
+                cx,
+            ))
+            .child(self.check(
+                "tabs-mru",
+                tr!("Ctrl+Tab: most recently used first"),
+                o.general.tabs_mru,
+                |o, v| o.general.tabs_mru = v,
+                cx,
+            ))
+            .child(heading(tr!("Marks and selection")))
+            .child(self.color_row(
+                "mark-color-default",
+                tr!("Mark colour"),
+                &self.mark_color,
+                |o| o.view.mark_color = None,
+                cx,
+            ))
+            .child(self.check(
+                "mark-lines",
+                tr!("Colour the background of marked lines"),
+                o.view.mark_lines,
+                |o, v| o.view.mark_lines = v,
+                cx,
+            ))
+            .child(self.color_row(
+                "selection-color-default",
+                tr!("Selection colour"),
+                &self.selection_color,
+                |o| o.view.selection_color = None,
+                cx,
+            ));
+        let appearance = v_flex()
             .gap_2()
             .child(row(
                 tr!("Font family"),
                 div()
-                    .w(px(280.))
+                    .w(px(220.))
                     .child(Input::new(&self.font_family).small())
                     .into_any_element(),
             ))
@@ -657,7 +712,12 @@ impl OptionsEditor {
                 o.view.hide_ansi,
                 |o, v| o.view.hide_ansi = v,
                 cx,
-            ))
+            ));
+        h_flex()
+            .items_start()
+            .gap_6()
+            .child(appearance.flex_none())
+            .child(tabs_and_marks)
     }
 
     fn render_file(&self, cx: &mut Context<Self>) -> impl IntoElement {
