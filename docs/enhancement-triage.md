@@ -376,3 +376,140 @@ Not done:
 | # | Issue | Outcome |
 |---|---|---|
 | 60 | Clear without asking | On hold: commented on the issue and closed it as not planned (Ctrl+X risk; #61 preferred) |
+
+## 6. Third batch of low-effort issues
+
+Date: 2026-12-27. The last three open low-effort issues, left out of the second batch
+(section 5, in PR #87): #58, #34 and #79. Same format as sections 2 and 5; estimates
+include tests and docs.
+
+---
+
+### #58 Open in Editor when kloggr is the default app
+
+**Now.** `Workspace`'s `OpenInEditor` handler (`workspace.rs`, "klogg:
+`openFileInDefaultApplication`") calls `cx.open_with_system(&tab.path)`. When `.log` files
+are associated with kloggr, the system starts kloggr, the single-instance client hands the
+path to the running window (`instance::send_to_running` → `receive_files` →
+`workspace::open_from_another_launch`), and as the file is already open its tab is just
+shown: nothing visible happens. No option names an editor (`options::General` has none).
+
+**Change.**
+1. `options::General::editor: Option<String>`, a command line, empty = the system's
+   default application as now. `{file}` is replaced by the path and `{line}` by the
+   selected line's number (1-based, the main view's selection, else 1); without `{file}`
+   the path is appended. Examples in the user guide: `code -g {file}:{line}`,
+   `notepad++ -n{line} {file}`, `gnome-text-editor`, `open -a TextEdit` (macOS).
+2. A small splitter in `kloggr-core` (quotes `"…"`/`'…'`, no backslash escapes so Windows
+   paths work) with unit tests: quoting, placeholders, appended path, empty command.
+3. The handler spawns it with `std::process::Command` (detached, stdin/stdout null); a
+   failure to start shows a notification with the error.
+4. Options > General: an "External editor" input with the placeholders in a hint.
+5. Without an editor set: if the running window receives, within 3 s of
+   `open_with_system`, a request for exactly that path (in `open_from_another_launch`, and
+   the macOS open-URL path), show a notification "kloggr is the default application for
+   this file. Choose an editor in Options > General." Portable, needs no association query
+   (`xdg-mime`, `AssocQueryString`, Launch Services).
+
+**Pros.** Fixes the "nothing happens" case for anyone who made kloggr the default for logs,
+which the Windows MSI and the `.desktop` file invite. The editor option is also useful on
+its own (jump to the line in a real editor). Small, contained code; the splitter is
+headless-testable.
+
+**Cons.** One more option, and a command-line syntax to document. The loop-back detection
+relies on single instance: a second launch that starts its own window (no running server)
+isn't caught, and the file then opens in a new window, which at least is visible. `{line}`
+semantics differ per editor (left to the user). Spawning the process is only checked on
+Linux here; Windows and macOS rely on CI building it.
+
+**klogg.** Only the default application (variar/klogg#116 open). Decisions entry: editor
+command and loop-back notice. **Estimate.** ~3–4 h. **Recommendation: do it.**
+
+---
+
+### #34 Highlighters: capture groups or the whole match
+
+**Now.** `CompiledHighlighter::matches` (`kloggr-core/src/highlight/mod.rs`): with
+`match_only` and `re.captures_len() > 1`, only each capture group is coloured; otherwise
+the whole match (klogg `Highlighter::matchLine`). The highlighters dialog
+(`highlighters_dialog.rs`) has Ignore case, Regular expression, Highlight only match and
+Variate colors checkboxes. The workaround today is non-capturing groups `(?:…)`, which few
+users know.
+
+**Change.**
+1. `Highlighter::capture_groups: bool`, default **true** (klogg's behaviour, so existing
+   `highlighters.toml` files and klogg `.conf` imports are unchanged); `matches` takes the
+   group branch only when it is set.
+2. Dialog: a "Capture groups only" checkbox on the Variate colors row, enabled only with
+   Highlight only match and Regular expression.
+3. `klogg_conf`: import reads an optional `capture_groups` key (absent → true), export
+   writes it; klogg ignores unknown keys, so exported files still load there.
+4. Tests: a pattern with a group colours the group or the whole match depending on the
+   flag; default and serde round-trip; `.conf` round-trip. User guide paragraph at the
+   existing capture-group sentence.
+
+**Pros.** A one-branch change; makes patterns written for search (often with groups)
+usable as highlighters without rewriting them. No performance cost (`find_iter` is cheaper
+than `captures_iter`).
+
+**Cons.** One more checkbox in an already dense editor row. With Variate colors, the colour
+is derived from the whole match instead of each group's text, so it can change when the
+flag is flipped (expected, but worth a guide sentence).
+
+**klogg.** Same default; the option is new (variar/klogg#373 open). Decisions entry.
+**Estimate.** ~1.5–2 h. **Recommendation: do it.**
+
+---
+
+### #79 Per-user Windows install
+
+**Now.** `packaging/windows/kloggr.wxs` is a per-machine package (`Scope="perMachine"`,
+`ProgramFiles64Folder\kloggr`, an advertised Start menu shortcut, `MajorUpgrade` by a fixed
+UpgradeCode), so installing needs administrator rights. `scripts/package-windows.sh`
+builds it with WiX 5 next to the portable `.zip`, which already runs without admin rights
+but has no Start menu entry or uninstaller. `release.yml`'s `windows` job builds both (on
+tags, or by hand with *Run workflow*); `ci.yml` builds and tests on Windows but doesn't
+package.
+
+**Change.** A second installer from the same source rather than changing the existing one:
+1. `kloggr.wxs` takes `-d Scope=perMachine|perUser`. For per-user: `Scope="perUser"`,
+   install to `LocalAppDataFolder\Programs\kloggr`, a separate UpgradeCode (per-user and
+   per-machine products can't upgrade each other anyway), each component with an `HKCU`
+   registry value as key path and a `RemoveFolder` (required by ICE38/ICE64 for
+   per-user profile folders), a non-advertised Start menu shortcut.
+2. `package-windows.sh` builds `kloggr-<version>-x64.msi` (per machine, unchanged) and
+   `kloggr-<version>-x64-user.msi`.
+3. `release.yml` `windows` job: a smoke test that installs the per-user MSI with
+   `msiexec /i … /qn`, checks `%LOCALAPPDATA%\Programs\kloggr\kloggr.exe` exists and
+   `--version` runs, then uninstalls. Checked by starting the Release workflow by hand on
+   the branch (its artifacts aren't published without a tag).
+4. README installation section and `docs/decisions.md` entry (amend the packaging entry).
+
+**Pros.** Users on locked-down machines get a Start menu entry and an uninstaller without
+admin rights; asked upstream (variar/klogg#142). Existing per-machine installs and their
+upgrades are untouched.
+
+**Cons.** Only checkable by Windows CI, never run here; the runner is an administrator,
+so the "no admin" part isn't really exercised (only that it installs into the profile and
+writes nothing machine-wide, which the per-user scope enforces). WiX ICE validation for
+per-user components is fiddly and may take a few CI rounds. Two MSIs on the release page
+need a clear README line; a user with both installed gets two Start menu entries.
+A single dual-purpose MSI (`perUserOrMachine`) was considered and rejected: without a UI it
+silently defaults to per-user, so the next release would stop upgrading existing
+per-machine installs and leave two copies.
+
+**klogg.** klogg ships only a per-machine installer (issue open). Decisions entry.
+**Estimate.** ~3–4 h including CI rounds. **Recommendation: do it**, as a separate
+per-user MSI, last in the batch so CI rounds don't hold up the other two.
+
+---
+
+### Summary
+
+| # | Issue | Estimate | Recommendation |
+|---|---|---|---|
+| 58 | Open in Editor when kloggr is the default app | 3–4 h | Do: editor command option (`{file}`, `{line}`), notice on loop-back |
+| 34 | Highlighters: capture groups or whole match | 1.5–2 h | Do: per-highlighter flag, default groups (klogg) |
+| 79 | Per-user Windows install | 3–4 h | Do: second, per-user MSI; smoke test in the Release workflow |
+
+The Outcome table follows once implemented.
