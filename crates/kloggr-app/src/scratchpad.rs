@@ -13,7 +13,7 @@ use gpui::{
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::input::{InputEvent, Textarea, TextareaState};
 use gpui_component::tab::{Tab, TabBar};
-use gpui_component::{ActiveTheme, Root, Sizable, TitleBar, h_flex, v_flex};
+use gpui_component::{ActiveTheme, Root, Sizable, h_flex, v_flex};
 use kloggr_core::scratch::{self, Readouts};
 
 actions!(scratchpad, [NewTab]);
@@ -272,10 +272,7 @@ impl Render for Scratchpad {
             .bg(bg)
             .on_action(cx.listener(|this, _: &NewTab, window, cx| this.add_tab(window, cx)))
             .when(crate::OWN_TITLE_BAR, |this| {
-                this.child(
-                    TitleBar::new()
-                        .child(div().flex_1().text_sm().child(tr!("kloggr - scratchpad"))),
-                )
+                this.child(crate::title_bar(tr!("kloggr - scratchpad")))
             })
             .child(body)
     }

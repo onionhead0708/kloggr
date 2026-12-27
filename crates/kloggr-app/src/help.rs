@@ -12,7 +12,7 @@ use gpui::{
     TitlebarOptions, Window, WindowBounds, WindowHandle, WindowOptions, actions, div, px, size,
 };
 use gpui_component::text::TextView;
-use gpui_component::{ActiveTheme, Root, TitleBar, WindowExt, v_flex};
+use gpui_component::{ActiveTheme, Root, WindowExt, v_flex};
 use kloggr_core::crash;
 
 actions!(help, [ShowDocumentation, ReportIssue, About]);
@@ -25,8 +25,7 @@ pub struct Documentation;
 
 impl Render for Documentation {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let titlebar = crate::OWN_TITLE_BAR
-            .then(|| TitleBar::new().child(div().text_sm().child(tr!("kloggr documentation"))));
+        let titlebar = crate::OWN_TITLE_BAR.then(|| crate::title_bar(tr!("kloggr documentation")));
         v_flex()
             .size_full()
             .bg(cx.theme().background)
