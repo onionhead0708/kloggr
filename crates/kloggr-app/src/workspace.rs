@@ -173,7 +173,8 @@ pub fn shortcuts() -> Vec<Shortcut> {
             &["secondary-o"],
             Open,
         ),
-        // klogg: `QKeySequence::Paste`. Inputs keep Ctrl+V for pasting.
+        // klogg: `QKeySequence::Paste`. Text inputs keep Ctrl+V for pasting
+        // (see `shortcuts::bind`).
         Shortcut::new(
             "mainwindow.open_from_clipboard",
             msg!("Paste text from clipboard"),
@@ -3333,6 +3334,85 @@ mod tests {
         // Not remembered: the file is gone after quitting.
         assert!(recent(&ws, cx).is_empty());
         let _ = std::fs::remove_dir_all(Workspace::temp_root());
+    }
+
+    /// Ctrl+C, X and V edit the text in the search and quick find boxes;
+    /// elsewhere Ctrl+V still opens the clipboard. Also after the user cleared or changed
+    /// those shortcuts while kloggr runs.
+    #[gpui::test]
+    fn clipboard_keys_in_text_boxes(cx: &mut TestAppContext) {
+        let fx = Fixture::new("clipboard-keys");
+        let (ws, cx) = workspace(cx, fx.config());
+        let defaults = std::collections::BTreeMap::new();
+        cx.update(|_, cx| crate::shortcuts::bind_all(&defaults, cx));
+        ws.update_in(cx, |ws, window, cx| {
+            ws.open(fx.log("a.log", 3), window, cx);
+        });
+        assert_eq!(wait_indexed(&ws, cx), 3);
+        let crawler = ws.read_with(cx, |ws, _| ws.crawler().unwrap().clone());
+
+        let clipboard = |cx: &mut VisualTestContext| {
+            let item = cx.read_from_clipboard();
+            item.and_then(|c| c.text()).unwrap_or_default()
+        };
+        let copy = |cx: &mut VisualTestContext, text: &str| {
+            cx.write_to_clipboard(ClipboardItem::new_string(text.to_owned()));
+        };
+        let check = |cx: &mut VisualTestContext| {
+            crawler.update_in(cx, |c, window, cx| {
+                c.open_quick_find(kloggr_core::search::find::Direction::Forward, window, cx)
+            });
+            for input in crawler.read_with(cx, |c, _| c.inputs_for_test()) {
+                let text =
+                    |cx: &mut VisualTestContext| input.read_with(cx, |i, _| i.value().to_string());
+                input.update_in(cx, |i, window, cx| {
+                    i.set_value("", window, cx);
+                    i.focus(window, cx);
+                });
+                cx.run_until_parked();
+
+                copy(cx, "error");
+                cx.simulate_keystrokes("secondary-v");
+                assert_eq!(text(cx), "error");
+                assert_eq!(ws.read_with(cx, |ws, _| ws.tabs.len()), 1, "no new tab");
+
+                copy(cx, "other");
+                cx.simulate_keystrokes("secondary-a secondary-c");
+                assert_eq!(clipboard(cx), "error");
+                assert_eq!(text(cx), "error");
+
+                copy(cx, "other");
+                cx.simulate_keystrokes("secondary-a secondary-x");
+                assert!(!cx.has_pending_prompt(), "Clear File must not ask");
+                assert_eq!(clipboard(cx), "error");
+                assert_eq!(text(cx), "");
+            }
+        };
+        check(cx);
+
+        // Cleared in Options > Shortcuts, then given to other actions.
+        let none = std::collections::BTreeMap::from([
+            ("mainwindow.open_from_clipboard".to_owned(), vec![]),
+            ("mainwindow.clear_file".to_owned(), vec![]),
+        ]);
+        cx.update(|_, cx| crate::shortcuts::rebind(&defaults, &none, cx));
+        check(cx);
+        let mut others = none.clone();
+        others.insert(
+            "mainwindow.new_window".to_owned(),
+            vec!["secondary-v".to_owned(), "secondary-x".to_owned()],
+        );
+        cx.update(|_, cx| crate::shortcuts::rebind(&none, &others, cx));
+        check(cx);
+        cx.update(|_, cx| crate::shortcuts::rebind(&others, &defaults, cx));
+        check(cx);
+
+        // In the log view, Ctrl+V opens the clipboard in a tab.
+        ws.update_in(cx, |ws, window, cx| window.focus(&ws.focus, cx));
+        cx.write_to_clipboard(ClipboardItem::new_string("one\ntwo\n".into()));
+        cx.simulate_keystrokes("secondary-v");
+        assert_eq!(wait_indexed(&ws, cx), 2);
+        assert_eq!(ws.read_with(cx, |ws, _| ws.tabs.len()), 2);
     }
 
     #[gpui::test]

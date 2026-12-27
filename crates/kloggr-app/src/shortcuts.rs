@@ -225,7 +225,7 @@ pub fn bind_all(overrides: &BTreeMap<String, Vec<String>>, cx: &mut App) {
         .iter()
         .flat_map(|s| s.bindings(s.keys(overrides)))
         .collect();
-    cx.bind_keys(bindings);
+    bind(bindings, cx);
 }
 
 /// Applies a change of the user's shortcuts while running. GPUI's keymap
@@ -248,7 +248,37 @@ pub fn rebind(
         }
         bindings.extend(s.bindings(after));
     }
+    bind(bindings, cx);
+}
+
+/// The key context of gpui-component's text inputs.
+const INPUT_CONTEXT: &str = "Input";
+
+/// Adds `bindings`, keeping the text inputs' own keys (Ctrl+V, Ctrl+X…)
+/// ahead of them. GPUI gives a binding without a context the same rank as
+/// one of the focused element, and the last one added wins: without this,
+/// Ctrl+V in the search box would open the clipboard in a tab, and clearing
+/// that shortcut would stop Ctrl+V from pasting. So the inputs' bindings of
+/// the same keys are added again, last.
+fn bind(bindings: Vec<KeyBinding>, cx: &mut App) {
+    let mut inputs: Vec<KeyBinding> = Vec::new();
+    for b in cx.key_bindings().borrow().bindings() {
+        let of_input = b.predicate().is_some_and(
+            |p| matches!(&*p, KeyBindingContextPredicate::Identifier(name) if name == INPUT_CONTEXT),
+        );
+        let same_key = |other: &KeyBinding| b.match_keystrokes(other.keystrokes()) == Some(false);
+        // Earlier calls added copies: keep one of each.
+        if of_input
+            && bindings.iter().any(same_key)
+            && !inputs
+                .iter()
+                .any(|i| same_key(i) && i.action().partial_eq(b.action()))
+        {
+            inputs.push(b.clone());
+        }
+    }
     cx.bind_keys(bindings);
+    cx.bind_keys(inputs);
 }
 
 #[cfg(test)]
