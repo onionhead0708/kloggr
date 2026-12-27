@@ -147,6 +147,8 @@ struct Count {
     target: Target,
     /// The matcher counted, to tell a stale count.
     matcher: Arc<Matcher>,
+    /// Counting stops at this many (Options > General > Quick find).
+    limit: u64,
     /// `None` while counting.
     counts: Option<Arc<Counts>>,
     /// Percentage counted.
@@ -214,14 +216,19 @@ impl QuickFind {
         }
     }
 
-    /// "3 of 1016", "3 of …" while counting, or "1016 found" before the
-    /// first find; empty without a pattern.
+    /// "3 of 1016", "3 of 10000+" past the limit, "3 of …" while counting,
+    /// or "1016 found" before the first find; empty without a pattern.
     pub fn count_text(&self) -> String {
         let Some(count) = &self.count else {
             return String::new();
         };
+        let limit = count.limit;
         match (&count.counts, self.position) {
             (Some(c), _) if c.total() == 0 => tr!("Not found").to_string(),
+            (Some(c), Some(p)) if c.capped() && p <= limit => {
+                tr!("{n} of {limit}+", n = p, limit = limit).to_string()
+            }
+            (Some(c), _) if c.capped() => tr!("{limit}+ of {limit}+", limit = limit).to_string(),
             (Some(c), Some(p)) => tr!("{n} of {total}", n = p, total = c.total()).to_string(),
             (Some(c), None) => tr!("{total} found", total = c.total()).to_string(),
             (None, Some(p)) => {
@@ -361,10 +368,15 @@ impl Crawler {
         };
         let rows = self.target_rows(target, cx);
         let row_count = rows.as_ref().map_or_else(|| log.line_count(), |r| r.len());
+        let limit = Preferences::get(cx).search.quickfind_count_limit;
         if let Some(count) = &self.qf.count
             && count.target == target
+            && count.limit == limit
             && Arc::ptr_eq(&count.matcher, &matcher)
-            && count.counts.as_ref().is_none_or(|c| c.rows() == row_count)
+            && count
+                .counts
+                .as_ref()
+                .is_none_or(|c| c.capped() || c.rows() == row_count)
         {
             return;
         }
@@ -376,7 +388,7 @@ impl Crawler {
                 let (matcher, cancel) = (matcher.clone(), cancel.clone());
                 move || {
                     let rows = rows.as_ref().map_or(Rows::All, Rows::Lines);
-                    let result = find::count(&log, rows, &matcher, &cancel, |p| {
+                    let result = find::count(&log, rows, &matcher, limit, &cancel, |p| {
                         tx.send_blocking(Err(p)).ok();
                     });
                     if let Ok(counts) = result {
@@ -410,6 +422,7 @@ impl Crawler {
         self.qf.count = Some(Count {
             target,
             matcher,
+            limit,
             counts: None,
             progress: 0,
             cancel,
@@ -851,6 +864,22 @@ mod tests {
         assert_eq!(count(&c, cx), ("Not found".to_owned(), true));
         keys(cx, "backspace backspace backspace");
         assert_eq!(count(&c, cx), ("1 of 1".to_owned(), false));
+        // Capped (Options > General > Quick find): "of 3+".
+        cx.update(|_, cx| {
+            let mut o = Preferences::get(cx).clone();
+            o.search.quickfind_count_limit = 3;
+            Preferences::set(o, None, cx);
+        });
+        keys(cx, "escape ctrl-home secondary-f");
+        keys(
+            cx,
+            "backspace backspace backspace backspace backspace backspace backspace",
+        );
+        keys(cx, "l i n e");
+        // From the line after the selected first one: the second "line".
+        assert_eq!(count(&c, cx), ("2 of 3+".to_owned(), false));
+        keys(cx, "enter enter");
+        assert_eq!(count(&c, cx), ("3+ of 3+".to_owned(), false));
     }
 
     #[gpui::test]

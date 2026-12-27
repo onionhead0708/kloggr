@@ -218,6 +218,9 @@ pub struct Counts {
     /// `prefix[k]`: occurrences in the rows before `k * COUNT_ROWS`.
     prefix: Vec<u64>,
     rows: usize,
+    /// There are more occurrences than the limit (counting may have
+    /// stopped before the last row).
+    capped: bool,
 }
 
 impl Counts {
@@ -229,6 +232,11 @@ impl Counts {
     /// The number of rows counted.
     pub fn rows(&self) -> usize {
         self.rows
+    }
+
+    /// Whether there are more occurrences than the limit.
+    pub fn capped(&self) -> bool {
+        self.capped
     }
 
     /// The 1-based position of `found` among all occurrences, or `None` if
@@ -302,13 +310,15 @@ fn block_counts(log: &LogFile, rows: Rows<'_>, matcher: &Matcher, block: Range<u
     counts
 }
 
-/// Counts every occurrence of `matcher` in `rows`, in parallel. Calls
+/// Counts the occurrences of `matcher` in `rows`, in parallel, stopping
+/// after the batch that reaches `limit` (then [`Counts::capped`]). Calls
 /// `on_progress` with the percentage of rows counted and checks `cancel`
 /// between batches. Blocks; call it off the UI thread.
 pub fn count(
     log: &LogFile,
     rows: Rows<'_>,
     matcher: &Matcher,
+    limit: u64,
     cancel: &AtomicBool,
     mut on_progress: impl FnMut(u8),
 ) -> Result<Counts, Cancelled> {
@@ -316,7 +326,8 @@ pub fn count(
     let batch = BLOCK_LINES * rayon::current_num_threads().max(1) * 4;
     let mut chunks = Vec::with_capacity(count.div_ceil(COUNT_ROWS));
     let mut lo = 0;
-    while lo < count {
+    let mut found = 0u64;
+    while lo < count && found < limit {
         if cancel.load(Ordering::Relaxed) {
             return Err(Cancelled);
         }
@@ -327,7 +338,10 @@ pub fn count(
             .into_par_iter()
             .map(|b| block_counts(log, rows, matcher, b..(b + BLOCK_LINES).min(hi)))
             .collect();
-        chunks.extend(blocks.into_iter().flatten());
+        for c in blocks.into_iter().flatten() {
+            found += c;
+            chunks.push(c);
+        }
         on_progress(percent(hi, count));
         lo = hi;
     }
@@ -340,7 +354,9 @@ pub fn count(
     }
     Ok(Counts {
         prefix,
-        rows: count,
+        rows: lo,
+        // More than the limit, counted or not.
+        capped: lo < count || found > limit,
     })
 }
 
@@ -393,7 +409,7 @@ mod tests {
     fn counts(log: &LogFile, rows: Rows, p: &str) -> (Counts, Matcher) {
         let m = Matcher::new(&Pattern::plain(p)).unwrap();
         (
-            count(log, rows, &m, &AtomicBool::new(false), |_| {}).unwrap(),
+            count(log, rows, &m, u64::MAX, &AtomicBool::new(false), |_| {}).unwrap(),
             m,
         )
     }
@@ -456,7 +472,29 @@ mod tests {
         assert_eq!(c.position(&log, Rows::Lines(&set), &m, &hit), Some(4));
         // Cancelled.
         let cancel = AtomicBool::new(true);
-        assert!(count(&log, Rows::All, &m, &cancel, |_| {}).is_err());
+        assert!(count(&log, Rows::All, &m, u64::MAX, &cancel, |_| {}).is_err());
+        assert!(!c.capped());
+        // Capped: stops after the batch that reaches the limit.
+        // Two batches' worth of lines (a batch depends on the threads).
+        let lines = 2 * BLOCK_LINES * rayon::current_num_threads().max(1) * 4;
+        let big: String = (0..lines).map(|_| "ab\n").collect();
+        let f = TempFile::new("capped", &big);
+        let log = LogFile::open(&f.0).unwrap();
+        let m = Matcher::new(&Pattern::plain("ab")).unwrap();
+        let c = count(&log, Rows::All, &m, 10, &AtomicBool::new(false), |_| {}).unwrap();
+        assert!(c.capped() && c.total() >= 10 && c.rows() < log.line_count());
+        let hit = Found { row: 4, cols: 0..2 };
+        assert_eq!(c.position(&log, Rows::All, &m, &hit), Some(5));
+        let all = count(
+            &log,
+            Rows::All,
+            &m,
+            u64::MAX,
+            &AtomicBool::new(false),
+            |_| {},
+        )
+        .unwrap();
+        assert!(!all.capped() && all.total() == lines as u64);
     }
 
     #[test]

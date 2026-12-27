@@ -193,7 +193,9 @@ selected text. At the end (or start) of the file it stops, unless
 from the other end and says so. The bar shows which occurrence is selected
 and how many there are ("3 of 1016"; they are counted in the background, so
 a large file shows "3 of …" for a moment), and marks the pattern in red when
-it isn't found.
+it isn't found. Counting stops at 10000 occurrences ("3 of 10000+"); change
+the limit in **Options > General > Quick find > Count up to**, or
+run a search to see them all.
 
 ### The overview bar
 

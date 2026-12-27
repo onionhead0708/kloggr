@@ -70,6 +70,8 @@ pub struct OptionsEditor {
     editor: Entity<InputState>,
     /// klogg: "Search history size" (kept with the history).
     history_size: Entity<InputState>,
+    /// Quick find counts up to this many occurrences (issue #96).
+    count_limit: Entity<InputState>,
     search_color: Entity<ColorPickerState>,
     quickfind_color: Entity<ColorPickerState>,
     mark_color: Entity<ColorPickerState>,
@@ -150,6 +152,12 @@ impl OptionsEditor {
             window,
             cx,
         );
+        let count_limit = input(
+            options.search.quickfind_count_limit.to_string(),
+            "",
+            window,
+            cx,
+        );
         let history_size = input(
             SavedSearches::get(cx).history_size.to_string(),
             "",
@@ -222,6 +230,7 @@ impl OptionsEditor {
             poll_interval,
             editor,
             history_size,
+            count_limit,
             search_color,
             quickfind_color,
             mark_color,
@@ -272,6 +281,20 @@ impl OptionsEditor {
                     "Recent files: \"{value}\" is not a number from 1 to {max}",
                     value = recent,
                     max = kloggr_core::settings::MAX_RECENT_FILES,
+                )
+                .to_string());
+            }
+        };
+        let limit = text(&self.count_limit);
+        o.search.quickfind_count_limit = match limit.parse::<u64>() {
+            Ok(n) if kloggr_core::options::QUICKFIND_COUNT_LIMITS.contains(&n) => n,
+            _ => {
+                let range = kloggr_core::options::QUICKFIND_COUNT_LIMITS;
+                return Err(tr!(
+                    "Quick find count: \"{value}\" is not a number from {min} to {max}",
+                    value = limit,
+                    min = range.start(),
+                    max = range.end(),
                 )
                 .to_string());
             }
@@ -638,6 +661,16 @@ impl OptionsEditor {
                         |o, v| o.search.quickfind_wrap = v,
                         cx,
                     )),
+            )
+            .child(
+                h_flex()
+                    .gap_2()
+                    .child(div().w(px(160.)).text_sm().child(tr!("Count up to")))
+                    .child(
+                        div()
+                            .w(px(100.))
+                            .child(Input::new(&self.count_limit).small()),
+                    ),
             )
             .child(self.color_row(
                 "qf-color-default",
@@ -1523,12 +1556,19 @@ mod tests {
                 .update(cx, |s, cx| s.set_value("900", window, cx));
             assert!(!e.apply(window, cx));
             e.font_size.update(cx, |s, cx| s.set_value("", window, cx));
+            e.count_limit
+                .update(cx, |s, cx| s.set_value("0", window, cx));
+            assert!(!e.apply(window, cx));
+            assert!(e.error.as_ref().unwrap().contains("Quick find count"));
+            e.count_limit
+                .update(cx, |s, cx| s.set_value("500", window, cx));
             e.options_mut().search.match_case = false;
             e.options_mut().view.line_numbers_main = false;
             assert!(e.apply(window, cx));
         });
         let options = cx.update(|_, cx| Preferences::get(cx).clone());
         assert!(!options.search.match_case && !options.view.line_numbers_main);
+        assert_eq!(options.search.quickfind_count_limit, 500);
         assert!(!options.new_file_context().match_case);
     }
 }

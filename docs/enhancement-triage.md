@@ -1104,8 +1104,8 @@ None held or rejected.
 
 Date: 2026-12-27. The seven `UI` / `enhancement` / `medium-effort` issues from the same
 review: #96, #98, #101, #105, #106, #107 and #113. Same format as section 2. The owner
-decided #98 (select on a right click outside the selection); the choices for #96, #101,
-#105 and #113 were sent to the owner with a recommendation, which is what was done.
+decided #98 (select on a right click outside the selection) and #96 (a count with a
+limit, 10000 by default); for #101, #105 and #113 the owner took the recommendation.
 
 ---
 
@@ -1115,16 +1115,18 @@ decided #98 (select on a right click outside the selection); the choices for #96
 occurrence only; the bar shows messages ("Reached end of file…"), never a count.
 
 **Change.**
-- `find::count` counts every occurrence in the view, in parallel blocks as `find` scans,
-  and keeps a prefix sum per 256 rows (`Counts`).
+- `find::count` counts the occurrences in the view, in parallel blocks as `find` scans,
+  and keeps a prefix sum per 256 rows (`Counts`). It stops after the batch that reaches
+  the limit, Options > General > Quick find > *Count up to*
+  (`search.quickfind_count_limit`, 10000 by default).
 - `Counts::position` then gives the occurrence's number by recounting at most 256 rows.
 - The bar counts on a worker when the pattern changes (cancelled on the next change) and
-  again when the view's rows change. It shows "3 of 1016", "3 of … (40 %)" while
-  counting, or "Not found".
+  again when the view's rows change. It shows "3 of 1016", "3 of 10000+" past the
+  limit, "3 of … (40 %)" while counting, or "Not found".
 - The input gets a red outline when nothing is found.
 
-**Pros.** Exact and quick after the count. **Cons.** On a 10 GB file the count costs as
-much CPU as a search; it runs only while the bar is used.
+**Pros.** Exact and quick after the count; the limit keeps the cost small on huge files.
+**Cons.** Past the limit the position is only "10000+"; a search shows every match.
 
 **klogg.** "Not found" only: decisions entry. **Estimate.** ~3 h. **Recommendation: do it.**
 
@@ -1260,7 +1262,7 @@ All were checked in Xvfb. The user guide and `docs/decisions.md` are updated.
 
 | # | Issue | What was done |
 |---|---|---|
-| 96 | Quick find count | "3 of 1016" counted on a worker, red outline and "Not found" |
+| 96 | Quick find count | "3 of 1016" counted on a worker up to a limit (10000, an option), red outline and "Not found" |
 | 98 | Right click | Selects the clicked line outside the selection; Search limits, Selection, Save submenus |
 | 101 | Empty window | Open File… with its key, recent files and favorites as links; empty status line |
 | 105 | Font list | Searchable installed fonts, Default and monospace first |
