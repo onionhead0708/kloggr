@@ -285,7 +285,7 @@ pub struct Crawler {
     pub(crate) qf: QuickFind,
     /// The view that last had focus: quick find works on it.
     pub(crate) target: Target,
-    input: Entity<InputState>,
+    pub(crate) input: Entity<InputState>,
     /// Earlier searches starting with what is typed, under the search box
     /// (klogg: the search box's `QCompleter`), and the one chosen with the
     /// arrow keys.
@@ -756,6 +756,12 @@ impl Crawler {
         // klogg: `savedSearches_->addRecent`.
         SavedSearches::update(cx, |s| s.add_recent(&text));
         self.run(self.options.pattern(&text), cx);
+        // Options > Search: the arrow keys then go through the results
+        // (klogg issue #171; klogg keeps the focus in the search box).
+        if Preferences::get(cx).search.focus_results {
+            let focus = self.filtered.focus_handle(cx);
+            window.focus(&focus, cx);
+        }
     }
 
     fn clear_search(&mut self, cx: &mut Context<Self>) {
@@ -772,8 +778,9 @@ impl Crawler {
     }
 
     /// Highlights the search pattern's matches in both views (klogg:
-    /// `setSearchPattern`). Excluding and boolean patterns highlight nothing,
-    /// as in klogg.
+    /// `setSearchPattern`). Excluding patterns highlight nothing, as in
+    /// klogg; boolean patterns highlight the sub-patterns that aren't under
+    /// `not` (klogg highlights nothing for them).
     /// Frozen columns of the main and filtered views (klogg:
     /// `FrozenColumns::FileState`).
     pub fn frozen_columns(&self, cx: &gpui::App) -> (FrozenView, FrozenView) {
@@ -885,7 +892,7 @@ impl Crawler {
             }
         };
         let matcher = Arc::new(matcher);
-        let highlight = (!pattern.exclude && !pattern.boolean).then(|| matcher.clone());
+        let highlight = (!pattern.exclude).then(|| matcher.clone());
         self.set_search_highlight(highlight, cx);
         self.last_pattern = Some(pattern);
         let Some(log) = self.log.clone() else {
@@ -1017,7 +1024,7 @@ impl Crawler {
         cx.notify();
     }
 
-    fn close_suggestions(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn close_suggestions(&mut self, cx: &mut Context<Self>) {
         if !self.suggestions.is_empty() {
             self.suggestions.clear();
             self.suggested = None;
@@ -1389,11 +1396,13 @@ impl Crawler {
                         .label("×")
                         .xsmall()
                         .ghost()
-                        .on_click(cx.listener(move |this, _, _, cx| this.close_results(index, cx))),
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.close_results(index, window, cx)
+                        })),
                 )
                 .on_mouse_down(
                     gpui::MouseButton::Middle,
-                    cx.listener(move |this, _, _, cx| this.close_results(index, cx)),
+                    cx.listener(move |this, _, window, cx| this.close_results(index, window, cx)),
                 )
         });
         Some(
@@ -1401,7 +1410,9 @@ impl Crawler {
                 .small()
                 .selected_index(self.current_results)
                 .children(tabs)
-                .on_click(cx.listener(|this, index: &usize, _, cx| this.show_results(*index, cx))),
+                .on_click(cx.listener(|this, index: &usize, window, cx| {
+                    this.show_results(*index, window, cx)
+                })),
         )
     }
 }
@@ -1809,6 +1820,67 @@ mod tests {
     }
 
     #[gpui::test]
+    fn focus_results_after_a_search(cx: &mut TestAppContext) {
+        let log = TempLog::new("focus-results", 30);
+        let (crawler, cx) = crawler(cx, &log);
+        let filtered_focused = |cx: &mut VisualTestContext| {
+            crawler.update_in(cx, |c, window, cx| {
+                c.filtered_view().focus_handle(cx).is_focused(window)
+            })
+        };
+        search(&crawler, cx, "ERROR", SearchOptions::default());
+        assert!(!filtered_focused(cx));
+        cx.update(|_, cx| {
+            let mut o = Preferences::get(cx).clone();
+            o.search.focus_results = true;
+            Preferences::set(o, None, cx);
+        });
+        search(&crawler, cx, "ERROR", SearchOptions::default());
+        assert!(filtered_focused(cx));
+        // The arrows go through the results, and the main view follows.
+        cx.simulate_keystrokes("down down");
+        let main = crawler.read_with(cx, |c, _| c.main_view().clone());
+        assert_eq!(selection(&main, cx), Selection::Line(6));
+    }
+
+    #[gpui::test]
+    fn selecting_a_result_scrolls_the_main_view_to_the_match(cx: &mut TestAppContext) {
+        // klogg issue #767: the match is far to the right on odd lines.
+        let log = TempLog::new("match-column", 0);
+        let pad = "x".repeat(2000);
+        let text: String = (0..20)
+            .map(|i| match i % 2 {
+                0 => format!("line {i} NEEDLE {pad}\n"),
+                _ => format!("line {i} {pad} NEEDLE\n"),
+            })
+            .collect();
+        std::fs::write(&log.0, text).unwrap();
+        let (crawler, cx) = crawler(cx, &log);
+        search(&crawler, cx, "NEEDLE", SearchOptions::default());
+        let (main, filtered) = crawler.read_with(cx, |c, _| {
+            (c.main_view().clone(), c.filtered_view().clone())
+        });
+        cx.update(|window, cx| {
+            let focus = filtered.focus_handle(cx);
+            window.focus(&focus, cx);
+        });
+        let left = |cx: &mut VisualTestContext| main.read_with(cx, |v, _| v.viewport().left());
+        cx.simulate_keystrokes("down");
+        assert_eq!(selection(&main, cx), Selection::Line(1));
+        let start = "line 1 ".len() + 2000 + 1;
+        let vp = main.read_with(cx, |v, _| v.viewport());
+        assert!(
+            vp.left() <= start && start + "NEEDLE".len() <= vp.left() + vp.cols(),
+            "{vp:?}"
+        );
+        // Back to a match near the start of its line: scrolled just enough
+        // to show it, as quick find does.
+        cx.simulate_keystrokes("down");
+        assert_eq!(selection(&main, cx), Selection::Line(2));
+        assert_eq!(left(cx), "line 2 ".len());
+    }
+
+    #[gpui::test]
     fn marks(cx: &mut TestAppContext) {
         let log = TempLog::new("marks", 30);
         let (crawler, cx) = crawler(cx, &log);
@@ -1987,7 +2059,7 @@ mod tests {
         assert_eq!(highlighted(cx), (false, false));
         search(&crawler, cx, "ERROR", SearchOptions::default());
         assert_eq!(highlighted(cx), (true, true));
-        // As in klogg: no highlight for excluding or boolean patterns.
+        // As in klogg: no highlight for excluding patterns.
         let inverse = SearchOptions {
             inverse: true,
             ..SearchOptions::default()
@@ -1998,8 +2070,10 @@ mod tests {
             boolean: true,
             ..SearchOptions::default()
         };
+        // Unlike klogg, boolean patterns highlight their sub-patterns
+        // (`docs/decisions.md`).
         search(&crawler, cx, "\"ERROR\" or \"a\"", boolean);
-        assert_eq!(highlighted(cx), (false, false));
+        assert_eq!(highlighted(cx), (true, true));
         // An invalid pattern or an empty search clears it.
         search(&crawler, cx, "ERROR", SearchOptions::default());
         search(&crawler, cx, "(", SearchOptions::default());
@@ -2194,26 +2268,35 @@ mod tests {
         assert!(crawler.read_with(cx, |c, cx| c.filter().read(cx).marks().is_empty()));
         // Keep Results applies to one search.
         assert!(crawler.read_with(cx, |c, _| !c.keep_results));
-        assert_eq!(
-            search(&crawler, cx, "line 1", SearchOptions::default()),
-            [1]
-        );
+        let ignore_case = SearchOptions {
+            match_case: false,
+            ..SearchOptions::default()
+        };
+        assert_eq!(search(&crawler, cx, "line 1", ignore_case), [1]);
         assert_eq!(tabs(cx).0.len(), 2);
 
-        // Back to the first tab: its results, marks and pattern.
-        crawler.update(cx, |c, cx| c.show_results(0, cx));
+        // Back to the first tab: its results, marks and pattern, also in
+        // the search bar (klogg issues #746, #781).
+        let bar = |cx: &mut VisualTestContext| {
+            crawler.read_with(cx, |c, cx| (c.search_text(cx), c.options.match_case))
+        };
+        crawler.update_in(cx, |c, window, cx| c.show_results(0, window, cx));
+        assert_eq!(bar(cx), ("ERROR".into(), true));
         assert_eq!(matches(&crawler, cx), [0, 3, 6]);
         let (marks, pattern) = crawler.read_with(cx, |c, cx| {
             let marks: Vec<usize> = c.filter().read(cx).marks().iter().collect();
             (marks, c.last_pattern.as_ref().map(|p| p.text.clone()))
         });
         assert_eq!((marks, pattern.as_deref()), (vec![1], Some("ERROR")));
+        crawler.update_in(cx, |c, window, cx| c.show_results(1, window, cx));
+        assert_eq!(bar(cx), ("line 1".into(), false));
+        crawler.update_in(cx, |c, window, cx| c.show_results(0, window, cx));
 
         // Closing the current tab shows the next one; the last one stays.
-        crawler.update(cx, |c, cx| c.close_results(0, cx));
+        crawler.update_in(cx, |c, window, cx| c.close_results(0, window, cx));
         assert_eq!(tabs(cx), (vec!["Find \"line 1\"".into()], 0));
         assert_eq!(matches(&crawler, cx), [1]);
-        crawler.update(cx, |c, cx| c.close_results(0, cx));
+        crawler.update_in(cx, |c, window, cx| c.close_results(0, window, cx));
         assert_eq!(tabs(cx).0.len(), 1);
 
         // Alt+8 toggles auto-refresh.

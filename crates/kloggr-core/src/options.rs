@@ -136,6 +136,10 @@ pub struct Search {
     pub boolean: bool,
     /// klogg: `defaultView.searchAutoRefresh`.
     pub auto_refresh: bool,
+    /// After Enter in the search box, the focus goes to the filtered view so
+    /// the arrow keys go through the results. Not in klogg (klogg issue
+    /// #171), off by default.
+    pub focus_results: bool,
     /// Highlight the search pattern's matches in the text (klogg:
     /// `regexpType.mainHighlight`, off there; on in kloggr).
     pub highlight_matches: bool,
@@ -150,6 +154,10 @@ pub struct Search {
     pub quickfind_regex: bool,
     /// klogg: `!quickfind.ignore_case`.
     pub quickfind_match_case: bool,
+    /// Quick find goes on from the other end of the file when it reaches
+    /// the end (or start) without an occurrence. Not in klogg (klogg issue
+    /// #48), off by default as klogg stops there.
+    pub quickfind_wrap: bool,
     /// Background of quick-find occurrences (klogg:
     /// `regexpType.quickfindBackColor`); `None`: the theme's yellow.
     #[serde(with = "crate::highlight::color::optional")]
@@ -163,11 +171,13 @@ impl Default for Search {
             regex: true,
             boolean: false,
             auto_refresh: false,
+            focus_results: false,
             highlight_matches: true,
             highlight_color: None,
             quickfind_incremental: true,
             quickfind_regex: false,
             quickfind_match_case: true,
+            quickfind_wrap: false,
             quickfind_color: None,
         }
     }

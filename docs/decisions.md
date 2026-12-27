@@ -8,6 +8,66 @@ Newest first. Each entry gives the date, what klogg does, what kloggr does, and 
 
 ---
 
+## 2026-12-27: Boolean searches highlight their matches
+
+**klogg:** with logical combining on, the matches aren't highlighted in the text (klogg issues #370, #693, #795).
+
+**kloggr:** the matches of each sub-pattern are highlighted, except sub-patterns under an odd number of negations (`not`, `nand`, `nor`), which only reject lines. The operands of `xor` and `xnor` count as positive. As for a single pattern, only the lines the search selects are highlighted.
+
+**Why:** the matcher already knows each sub-pattern, and it is the most asked-for gap in klogg's search highlighting. Highlighting a sub-pattern under `not` would mark text the search is avoiding.
+
+**Code:** `Expr::positive_patterns` in `kloggr_core::search::boolean`, `Matcher::match_ranges`, `Crawler::run_from`.
+
+## 2026-12-27: PageUp and PageDown move the selected line
+
+**klogg:** PageUp/PageDown only scroll; the next arrow key goes on from the selected line, possibly pages away (klogg issue #440).
+
+**kloggr:** they scroll a page and move the selected line by a page with it (as editors and `less` do), so the arrows go on from there. In the filtered view this also moves the main view, as the arrows do. Without a selection they only scroll.
+
+**Why:** the klogg behaviour makes the arrow keys jump back after paging, which surprises everyone who uses both.
+
+**Code:** `LogView::page`.
+
+## 2026-12-27: Results tabs restore their search, and results scroll to their match
+
+**klogg:** switching between Keep Results tabs leaves the search box as it was (klogg issues #746, #781). Selecting a result shows its line in the main view without scrolling sideways (#767).
+
+**kloggr:** a results tab that has searched puts its pattern and its options (case, regex, inverse, boolean) back in the search bar when it is selected; a tab that hasn't searched yet leaves the bar alone. Selecting a result also scrolls the main view sideways to the first match on its line, as quick find does (not with text wrap, nor on lines too long to highlight).
+
+**Why:** without the pattern there is no telling which search a tab came from, and on wide lines the match is often off screen.
+
+**Code:** `Crawler::show_results`, `LogView::show_line_match`.
+
+## 2026-12-27: Importing predefined filters can add to the list
+
+**klogg:** Import replaces all predefined filters (klogg issue #539).
+
+**kloggr:** when the list isn't empty, Import asks whether to add the imported filters to it or to replace it. Adding skips filters whose pattern and regex flag are already in the list, whatever their name. The dialog's OK still has to keep the result.
+
+**Why:** importing a colleague's filters shouldn't drop your own.
+
+**Code:** `FiltersEditor::import_file`, `ImportMode`.
+
+## 2026-12-27: Quick find can wrap around; the results can take the focus
+
+**klogg:** quick find stops at the end (or start) of the file (klogg issue #48). After a search the focus stays in the search box (#171).
+
+**kloggr:** two options, both off by default so that the behaviour stays klogg's: **Options > General > Quick find > Wrap around** goes on from the other end of the file once, then says it wrapped; **Focus the results after a search** moves the focus to the filtered view after Enter.
+
+**Why:** both are common in other tools and cheap, but change familiar behaviour, so they are opt-in.
+
+**Code:** `Crawler::run_find` (`wrapped`), `Crawler::start_search`, `options::Search::{quickfind_wrap, focus_results}`.
+
+## 2026-12-27: Clear File keeps the byte-order mark; shortcuts for closing other tabs
+
+**klogg:** Clear File truncates to 0 bytes, dropping a UTF-8/UTF-16 BOM (klogg issue #132). Close others, left and right are only in the tab's context menu (#752).
+
+**kloggr:** Clear File truncates to the length of the BOM of the file's encoding, so a program appending without a BOM is still read in that encoding. **File > Close Others** closes the other tabs, and it and closing the tabs to the left or right of the current one have shortcut entries (`mainwindow.close_other_files`, `close_files_left`, `close_files_right`) with no default keys.
+
+**Why:** small fixes for things klogg users asked for. Clearing without asking (klogg issue #454, kloggr #60) was not done: Clear File's default key is Ctrl+X, and without the prompt a reflexive "cut" would empty a log with no undo.
+
+**Code:** `follow::clear_keeping_bom`, `CloseOthers`, `CloseLeft`, `CloseRight` in `workspace.rs`.
+
 ## 2026-12-27: Right-to-left text in visual order, in a left-to-right line
 
 **klogg:** draws each line with Qt, chunk by chunk; highlighted right-to-left text comes out mangled (variar/klogg#839).
@@ -415,7 +475,7 @@ Newest first. Each entry gives the date, what klogg does, what kloggr does, and 
 
 **klogg:** the main search pattern's matches can be highlighted in both views. This option ("main search highlight", `enableMainSearchHighlight_`) is **off** by default, and its colour is light gray. Excluding and boolean patterns are never highlighted.
 
-**kloggr:** highlighting is **on**, with a translucent gray (the theme's text colour at 18 %) so it works in both light and dark themes. Like klogg, kloggr highlights nothing for excluding or boolean patterns. Quick-find occurrences (yellow) and the selection are drawn on top of it.
+**kloggr:** highlighting is **on**, with a translucent gray (the theme's text colour at 18 %) so it works in both light and dark themes. Like klogg, kloggr highlights nothing for excluding patterns. (Boolean patterns were not highlighted either until 2026-12-27; see that entry.) Quick-find occurrences (yellow) and the selection are drawn on top of it.
 
 **Why:** the user asked for it as the Phase 2 follow-up. There is no options dialog yet; when Phase 3 adds settings, this becomes a setting that defaults to on, with a colour chooser for the highlight that applies while it is on (klogg: `mainSearchBackColor`).
 

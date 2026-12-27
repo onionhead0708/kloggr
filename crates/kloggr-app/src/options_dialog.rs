@@ -488,6 +488,13 @@ impl OptionsEditor {
                     )),
             )
             .child(self.check(
+                "focus-results",
+                tr!("Focus the results after a search"),
+                o.search.focus_results,
+                |o, v| o.search.focus_results = v,
+                cx,
+            ))
+            .child(self.check(
                 "highlight",
                 tr!("Highlight matches"),
                 o.search.highlight_matches,
@@ -539,6 +546,13 @@ impl OptionsEditor {
                         tr!("Regular expressions"),
                         o.search.quickfind_regex,
                         |o, v| o.search.quickfind_regex = v,
+                        cx,
+                    ))
+                    .child(self.check(
+                        "qf-wrap",
+                        tr!("Wrap around"),
+                        o.search.quickfind_wrap,
+                        |o, v| o.search.quickfind_wrap = v,
                         cx,
                     )),
             )

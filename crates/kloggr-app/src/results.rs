@@ -47,7 +47,7 @@ impl Results {
                         // following.
                         this.current_line = line;
                         this.set_follow(false, cx);
-                        this.main.update(cx, |v, cx| v.show_line(line, cx));
+                        this.main.update(cx, |v, cx| v.show_line_match(line, cx));
                     }
                     &LogViewEvent::FollowChanged(on) => this.set_follow(on, cx),
                     LogViewEvent::ColorLabel(op, text) => this.color_label(*op, text, cx),
@@ -102,11 +102,18 @@ impl Crawler {
         });
         let results = Results::new(filter, view, window, cx);
         self.results.push(results);
-        self.show_results(self.results.len() - 1, cx);
+        self.show_results(self.results.len() - 1, window, cx);
     }
 
-    /// Makes tab `index` current (klogg: `changeFilteredView`).
-    pub(crate) fn show_results(&mut self, index: usize, cx: &mut Context<Self>) {
+    /// Makes tab `index` current (klogg: `changeFilteredView`). Unlike klogg,
+    /// the search bar gets the tab's pattern and options back (klogg issues
+    /// #746, #781); a tab that hasn't searched yet leaves the bar alone.
+    pub(crate) fn show_results(
+        &mut self,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if index >= self.results.len() {
             return;
         }
@@ -123,6 +130,16 @@ impl Crawler {
         self.info = std::mem::take(&mut next.info);
         self.filter = next.filter.clone();
         self.filtered = next.view.clone();
+        if let Some(p) = &self.last_pattern {
+            self.options.match_case = p.case_sensitive;
+            self.options.regex = !p.plain_text;
+            self.options.inverse = p.exclude;
+            self.options.boolean = p.boolean;
+            let text = p.text.clone();
+            self.close_suggestions(cx);
+            self.input
+                .update(cx, |input, cx| input.set_value(text, window, cx));
+        }
 
         let filter = self.filter.clone();
         self.main.update(cx, |v, cx| v.set_filter(filter, cx));
@@ -137,7 +154,7 @@ impl Crawler {
         let highlight = self
             .last_pattern
             .as_ref()
-            .filter(|p| !p.exclude && !p.boolean)
+            .filter(|p| !p.exclude)
             .and_then(|p| Matcher::new(p).ok())
             .map(Arc::new);
         self.set_search_highlight(highlight, cx);
@@ -145,7 +162,12 @@ impl Crawler {
     }
 
     /// Closes tab `index`; the last tab stays.
-    pub(crate) fn close_results(&mut self, index: usize, cx: &mut Context<Self>) {
+    pub(crate) fn close_results(
+        &mut self,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.results.len() < 2 || index >= self.results.len() {
             return;
         }
@@ -155,7 +177,7 @@ impl Crawler {
             } else {
                 index - 1
             };
-            self.show_results(next, cx);
+            self.show_results(next, window, cx);
         }
         self.results.remove(index);
         if self.current_results > index {

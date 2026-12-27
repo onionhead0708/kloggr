@@ -91,6 +91,8 @@ enum Kind {
     Boolean {
         regexes: Vec<Regex>,
         expr: Expr,
+        /// The sub-patterns to highlight ([`Expr::positive_patterns`]).
+        positive: Vec<usize>,
     },
 }
 
@@ -127,7 +129,12 @@ impl Matcher {
                 .iter()
                 .map(|s| build(s, pattern.case_sensitive))
                 .collect::<Result<_, _>>()?;
-            Kind::Boolean { regexes, expr }
+            let positive = expr.positive_patterns();
+            Kind::Boolean {
+                regexes,
+                expr,
+                positive,
+            }
         } else {
             let source = source(&pattern.text);
             // `\A` and `\z` mean the line's start and end only when lines
@@ -229,14 +236,15 @@ impl Matcher {
     pub fn is_match(&self, line: &[u8]) -> bool {
         let matched = match &self.kind {
             Kind::Single(re) => re.is_match(line),
-            Kind::Boolean { regexes, expr } => expr.eval(&|i| regexes[i].is_match(line)),
+            Kind::Boolean { regexes, expr, .. } => expr.eval(&|i| regexes[i].is_match(line)),
         };
         matched != self.exclude
     }
 
     /// Byte ranges of the pattern's matches in `line`, sorted and merged, to
     /// highlight them. Empty for an excluding pattern. For a boolean pattern,
-    /// the matches of every sub-pattern, whether or not the line is selected.
+    /// the matches of the sub-patterns that select lines (not those under
+    /// `not`), whether or not the line is selected.
     pub fn match_ranges(&self, line: &str) -> Vec<Range<usize>> {
         if self.exclude {
             return Vec::new();
@@ -244,9 +252,11 @@ impl Matcher {
         let line = line.as_bytes();
         let mut ranges: Vec<Range<usize>> = match &self.kind {
             Kind::Single(re) => non_empty_matches(re, line).collect(),
-            Kind::Boolean { regexes, .. } => regexes
+            Kind::Boolean {
+                regexes, positive, ..
+            } => positive
                 .iter()
-                .flat_map(|re| non_empty_matches(re, line))
+                .flat_map(|&i| non_empty_matches(&regexes[i], line))
                 .collect(),
         };
         ranges.sort_by_key(|r| r.start);
@@ -482,8 +492,14 @@ mod tests {
     fn match_ranges_boolean_merges_overlaps() {
         let m = Matcher::new(&Pattern::regex(r#""abc" or "bcd" or "z""#).boolean()).unwrap();
         assert_eq!(m.match_ranges("xabcde z"), [1..5, 7..8]);
-        // Sub-patterns are highlighted even under `not`.
+        // Sub-patterns under `not` aren't highlighted; two negations cancel.
         let m = Matcher::new(&Pattern::plain(r#""a" and not("c")"#).boolean()).unwrap();
+        assert_eq!(m.match_ranges("abc"), vec![0..1]);
+        let m = Matcher::new(&Pattern::plain(r#"not(not("c")) or "a""#).boolean()).unwrap();
+        assert_eq!(m.match_ranges("abc"), [0..1, 2..3]);
+        let m = Matcher::new(&Pattern::plain(r#""a" nand "b""#).boolean()).unwrap();
+        assert!(m.match_ranges("abc").is_empty());
+        let m = Matcher::new(&Pattern::plain(r#""a" xor "c""#).boolean()).unwrap();
         assert_eq!(m.match_ranges("abc"), [0..1, 2..3]);
     }
 }

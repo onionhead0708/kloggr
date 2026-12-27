@@ -316,7 +316,7 @@ impl Crawler {
                 incremental
             }
         };
-        self.run_find(incremental.target, incremental.origin, direction, cx);
+        self.run_find(incremental.target, incremental.origin, direction, false, cx);
     }
 
     /// Next or previous occurrence from the selection of the active view.
@@ -347,7 +347,7 @@ impl Crawler {
         self.qf.direction = direction;
         let target = self.target;
         let origin = self.target_view(target).read(cx).find_origin(direction);
-        self.run_find(target, origin, direction, cx);
+        self.run_find(target, origin, direction, false, cx);
     }
 
     /// Uses the selected text as the pattern (klogg: `*`, `.`, `/`, `,`).
@@ -373,11 +373,15 @@ impl Crawler {
         self.find_next(direction, window, cx);
     }
 
+    /// Finds from `origin`. `wrapped`: this is the second pass from the
+    /// other end of the file, after the first found nothing (Options >
+    /// Search > Wrap around; klogg issue #48, klogg stops at the end).
     fn run_find(
         &mut self,
         target: Target,
         origin: Position,
         direction: Direction,
+        wrapped: bool,
         cx: &mut Context<Self>,
     ) {
         self.qf.stop();
@@ -412,7 +416,13 @@ impl Crawler {
                         }
                         FindEvent::Done(Ok(Some(found))) => {
                             this.qf.running = false;
-                            this.qf.info.clear();
+                            this.qf.info = if !wrapped {
+                                String::new()
+                            } else if direction == Direction::Forward {
+                                tr!("Reached end of file, continued from the beginning.").into()
+                            } else {
+                                tr!("Reached beginning of file, continued from the end.").into()
+                            };
                             this.target_view(target)
                                 .clone()
                                 .update(cx, |v, cx| v.show_found(&found, cx));
@@ -420,6 +430,20 @@ impl Crawler {
                                 let next = this.qf.queued.remove(0);
                                 this.find_from_selection(next, cx);
                             }
+                        }
+                        FindEvent::Done(Ok(None))
+                            if !wrapped && Preferences::get(cx).search.quickfind_wrap =>
+                        {
+                            // Again from the other end; this replaces (and
+                            // ends) the task running this loop.
+                            let origin = match direction {
+                                Direction::Forward => Position { line: 0, col: 0 },
+                                Direction::Backward => Position {
+                                    line: usize::MAX,
+                                    col: 0,
+                                },
+                            };
+                            this.run_find(target, origin, direction, true, cx);
                         }
                         FindEvent::Done(Ok(None)) => {
                             this.qf.running = false;
@@ -635,6 +659,43 @@ mod tests {
         cx.run_until_parked();
         // It runs again, backward as the last find, from line 15.
         assert_eq!(main_selection(&c, cx), Selection::portion(10, 8, 12));
+    }
+
+    #[gpui::test]
+    fn wrap_around(cx: &mut TestAppContext) {
+        let (c, _f, cx) = setup(cx, "wrap");
+        cx.update(|_, cx| {
+            let mut o = Preferences::get(cx).clone();
+            o.search.quickfind_wrap = true;
+            Preferences::set(o, None, cx);
+        });
+        // Nothing after the last line: on from the first one (klogg #48).
+        keys(cx, "ctrl-end secondary-f E R R O R");
+        assert_eq!(main_selection(&c, cx), Selection::portion(0, 7, 11));
+        assert_eq!(
+            info(&c, cx),
+            "Reached end of file, continued from the beginning."
+        );
+        keys(cx, "enter");
+        assert_eq!(main_selection(&c, cx), Selection::portion(10, 8, 12));
+        assert_eq!(info(&c, cx), "");
+        // Backward from the first occurrence: on from the end.
+        keys(cx, "shift-enter shift-enter");
+        assert_eq!(main_selection(&c, cx), Selection::portion(90, 8, 12));
+        assert_eq!(
+            info(&c, cx),
+            "Reached beginning of file, continued from the end."
+        );
+        // A pattern found nowhere still says so, after one wrapped pass
+        // (typing searches in the last direction, backward here).
+        keys(
+            cx,
+            "backspace backspace backspace backspace backspace Z Z Z",
+        );
+        assert_eq!(
+            info(&c, cx),
+            "Reached beginning of file, no occurrence found."
+        );
     }
 
     #[gpui::test]

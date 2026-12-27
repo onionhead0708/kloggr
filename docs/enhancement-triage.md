@@ -354,3 +354,25 @@ default, one line), #82 (SHA256SUMS in the release workflow), #6 (keep marks on 
 
 Decisions needed from you, per issue: do / don't, and where marked, the default of the
 new option (#12, #13) and the variant (#7, #60).
+
+## 4. Outcome (2026-12-27)
+
+Done as recommended, each with tests, a user-guide update and a `docs/decisions.md` entry:
+
+| # | Issue | What was done |
+|---|---|---|
+| 4 | Boolean search highlighting | Sub-patterns highlighted except under an odd number of `not`/`nand`/`nor` (`Expr::positive_patterns`) |
+| 27 | Scroll to match column | `LogView::show_line_match`, used when a result is selected; not with text wrap or on lines over 256 KiB |
+| 25 | Results tabs restore their search | Pattern text and case/regex/inverse/boolean toggles restored by `show_results` |
+| 7 | PageUp/PageDown move the selection | Editor-like variant: the selected line moves by a page with the scroll; scroll only without a selection |
+| 12 | Quick find wrap | Options > General > Quick find > **Wrap around**, off by default; one second pass from the other end |
+| 23 | Merge on filter import | Import asks **Add to the list** / **Replace the list** when the list isn't empty; dedupe by pattern + regex flag |
+| 5 | Keep BOM on clear | Truncates to the BOM length of the file's encoding |
+| 68 | Close others shortcut | `CloseOthers`, `CloseLeft`, `CloseRight` with shortcut entries (no default keys); File > Close Others |
+| 13 | Focus results after search | Options > General > **Focus the results after a search**, off by default |
+
+Not done:
+
+| # | Issue | Outcome |
+|---|---|---|
+| 60 | Clear without asking | On hold: commented on the issue and closed it as not planned (Ctrl+X risk; #61 preferred) |
