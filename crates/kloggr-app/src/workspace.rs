@@ -824,7 +824,12 @@ impl Workspace {
     /// Where files taken out of archives go; removed when kloggr quits
     /// (klogg: `tempDir_`).
     fn temp_root() -> PathBuf {
-        std::env::temp_dir().join(format!("kloggr-{}", std::process::id()))
+        let root = std::env::temp_dir().join(format!("kloggr-{}", std::process::id()));
+        // Tests run in parallel threads of one process and remove the
+        // folder when done: each test thread gets its own.
+        #[cfg(test)]
+        let root = tests::TEMP_ROOT.with(|n| root.join(format!("test-{n}")));
+        root
     }
 
     /// File > Open from Clipboard (klogg: `openClipboard`): the clipboard's
@@ -2186,6 +2191,32 @@ fn path_label(path: &Path) -> String {
 mod tests {
     use super::*;
     use gpui::{FileDropEvent, TestAppContext, VisualTestContext, point};
+    use std::sync::atomic::AtomicUsize;
+
+    static TEMP_ROOTS: AtomicUsize = AtomicUsize::new(0);
+
+    thread_local! {
+        /// The number of this test thread's `Workspace::temp_root`.
+        pub(super) static TEMP_ROOT: usize = TEMP_ROOTS.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// Runs the UI tasks until `done` holds, letting the worker threads
+    /// (indexing, downloads, extraction) progress in between. The deadline
+    /// is generous: parallel tests load the machine.
+    fn wait_until(
+        cx: &mut VisualTestContext,
+        mut done: impl FnMut(&mut VisualTestContext) -> bool,
+    ) {
+        let deadline = Instant::now() + std::time::Duration::from_secs(60);
+        loop {
+            cx.run_until_parked();
+            if done(cx) {
+                return;
+            }
+            assert!(Instant::now() < deadline, "timed out waiting");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    }
 
     struct Fixture {
         dir: PathBuf,
@@ -2247,18 +2278,15 @@ mod tests {
 
     /// Indexing runs on a real thread: let it finish, then run the UI tasks.
     fn wait_indexed(ws: &Entity<Workspace>, cx: &mut VisualTestContext) -> usize {
-        for _ in 0..500 {
-            cx.run_until_parked();
-            let lines = ws.read_with(cx, |ws, cx| {
+        let mut lines = None;
+        wait_until(cx, |cx| {
+            lines = ws.read_with(cx, |ws, cx| {
                 ws.crawler()
                     .and_then(|c| c.read(cx).log().map(LogFile::line_count))
             });
-            if let Some(lines) = lines {
-                return lines;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        }
-        panic!("indexing did not finish");
+            lines.is_some()
+        });
+        lines.expect("indexed")
     }
 
     /// As if kloggr started again: the workspaces made so far are no
@@ -2500,13 +2528,7 @@ mod tests {
         wait_indexed(&ws, cx);
         let missing = fx.dir.join("missing.log");
         ws.update_in(cx, |ws, window, cx| ws.open(missing, window, cx));
-        for _ in 0..500 {
-            cx.run_until_parked();
-            if ws.read_with(cx, |ws, _| ws.tabs.len()) == 1 {
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        }
+        wait_until(cx, |cx| ws.read_with(cx, |ws, _| ws.tabs.len()) == 1);
         assert_eq!(tab_names(&ws, cx).0, ["a.log"]);
         assert!(ws.read_with(cx, |ws, _| ws.status().contains("missing.log")));
     }
@@ -2722,13 +2744,7 @@ mod tests {
         // Errors show in the status line.
         let url = format!("{}/missing.log", serve_once("404 Not Found", b""));
         ws.update_in(cx, |ws, window, cx| ws.open_url(url, window, cx));
-        for _ in 0..500 {
-            cx.run_until_parked();
-            if ws.read_with(cx, |ws, _| ws.downloading.is_none()) {
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        }
+        wait_until(cx, |cx| ws.read_with(cx, |ws, _| ws.downloading.is_none()));
         let status = ws.read_with(cx, |ws, _| ws.status());
         assert!(
             status.contains("Cannot download") && status.contains("404"),
@@ -3347,19 +3363,7 @@ mod tests {
         });
         ws.update_in(cx, |ws, window, cx| ws.open(gz.clone(), window, cx));
         // Decompressing runs on a thread, then indexing.
-        let mut lines = None;
-        for _ in 0..500 {
-            cx.run_until_parked();
-            lines = ws.read_with(cx, |ws, cx| {
-                ws.crawler()
-                    .and_then(|c| c.read(cx).log().map(LogFile::line_count))
-            });
-            if lines.is_some() {
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        }
-        assert_eq!(lines, Some(3));
+        assert_eq!(wait_indexed(&ws, cx), 3);
         let tab_path = ws.read_with(cx, |ws, _| ws.tabs[0].path.clone());
         assert!(Workspace::is_temporary(&tab_path), "{tab_path:?}");
         assert_eq!(tab_path.file_name().unwrap(), "app.log");

@@ -1042,7 +1042,11 @@ mod tests {
             Preferences::init(None, cx);
             crate::highlighters::Highlighters::init(None, cx);
         });
-        let path = std::env::temp_dir().join(format!("kloggr-options-{}.log", std::process::id()));
+        // A name per call: tests run in parallel in one process.
+        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let path =
+            std::env::temp_dir().join(format!("kloggr-options-{}-{n}.log", std::process::id()));
         std::fs::write(&path, "a\nb\nc\n").unwrap();
         let log = Arc::new(LogFile::open(&path).unwrap());
         std::fs::remove_file(&path).unwrap();
