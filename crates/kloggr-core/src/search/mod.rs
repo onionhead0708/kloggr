@@ -35,6 +35,12 @@ pub fn escape(text: &str) -> String {
     regex::escape(text)
 }
 
+/// Whether `text` is a well-formed boolean search (`"a" and not("b")`), as
+/// opposed to a pattern that must be quoted to become one.
+pub fn is_boolean_expression(text: &str) -> bool {
+    boolean::parse(text).is_ok()
+}
+
 /// Lines matched by one rayon task.
 pub(crate) const BLOCK_LINES: usize = 8192;
 

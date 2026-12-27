@@ -35,6 +35,7 @@ pub enum SettingsError {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct RecentFiles {
+    #[serde(with = "crate::raw_path::serde::vec")]
     files: Vec<PathBuf>,
     /// How many to show in the menu, 1..=[`MAX_RECENT_FILES`].
     shown: usize,
@@ -144,6 +145,7 @@ pub struct FrozenView {
 /// `FrozenColumns::FileState`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FrozenFile {
+    #[serde(with = "crate::raw_path::serde")]
     pub path: PathBuf,
     #[serde(default)]
     pub main: FrozenView,
@@ -157,6 +159,7 @@ pub const MAX_FROZEN_FILES: usize = 500;
 /// A name given to a file's tab (klogg: `TabNameMapping::TabName`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TabName {
+    #[serde(with = "crate::raw_path::serde")]
     pub path: PathBuf,
     pub name: String,
 }
@@ -164,6 +167,7 @@ pub struct TabName {
 /// A file open when the session was saved (klogg: `SessionInfo::OpenFile`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OpenFile {
+    #[serde(with = "crate::raw_path::serde")]
     pub path: PathBuf,
     #[serde(default)]
     pub context: FileContext,
@@ -201,6 +205,7 @@ pub struct Session {
     /// tables in TOML.)
     pub current_file: usize,
     /// Favorite files, by path (klogg: `FavoriteFiles`, sorted by name).
+    #[serde(with = "crate::raw_path::serde::vec")]
     pub favorites: Vec<PathBuf>,
     pub recent_files: RecentFiles,
     /// Files open in the window, in tab order, reopened at startup (klogg:
@@ -542,6 +547,38 @@ mod tests {
         // A session from before tabs: no open files.
         std::fs::write(dir.0.join(SESSION_FILE), "version = 1\n").unwrap();
         assert!(Session::load(&dir.0).open_files.is_empty());
+    }
+
+    #[test]
+    fn paths_that_are_not_unicode() {
+        // variar/klogg#223: TOML strings are Unicode, so such a path used to
+        // make saving the session fail.
+        let dir = TempDir::new("odd-paths");
+        let odd = crate::raw_path::tests::odd_path();
+        let mut session = Session {
+            open_files: vec![OpenFile {
+                path: odd.clone(),
+                context: FileContext::default(),
+            }],
+            tab_names: vec![TabName {
+                path: odd.clone(),
+                name: "odd".into(),
+            }],
+            frozen_columns: vec![FrozenFile {
+                path: odd.clone(),
+                main: FrozenView {
+                    enabled: true,
+                    column: 3,
+                },
+                filtered: FrozenView::default(),
+            }],
+            ..Session::default()
+        };
+        session.add_favorite(&odd);
+        session.recent_files.add(odd.clone());
+        session.recent_files.add(dir.file("plain.log"));
+        session.save(&dir.0).unwrap();
+        assert_eq!(Session::load(&dir.0), session);
     }
 
     #[test]

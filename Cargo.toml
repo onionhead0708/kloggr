@@ -39,6 +39,8 @@ notify = "8.2"
 libc = "0.2"
 sys-locale = "0.3"
 unicode-width = "0.2"
+unicode-bidi = "0.3"
+unicode-bidi-mirroring = "0.4"
 base64 = "0.23"
 serde_json = { version = "1", features = ["preserve_order"] }
 # rustls with ring, checking certificates against the system store

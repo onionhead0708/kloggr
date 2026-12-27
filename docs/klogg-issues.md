@@ -69,7 +69,7 @@ klogg issues closed later need nothing.
 | [#211](https://github.com/variar/klogg/issues/211) | Consider separate "follow file" for main and matches view | filed [#49](https://github.com/onionhead0708/kloggr/issues/49) |  |
 | [#214](https://github.com/variar/klogg/issues/214) | MRU tab switch | filed [#64](https://github.com/onionhead0708/kloggr/issues/64) |  |
 | [#216](https://github.com/variar/klogg/issues/216) | Update documentation for next release | n/a | klogg documentation update |
-| [#223](https://github.com/variar/klogg/issues/223) | Support paths as opaque byte arrays | filed [#2](https://github.com/onionhead0708/kloggr/issues/2) |  |
+| [#223](https://github.com/variar/klogg/issues/223) | Support paths as opaque byte arrays | filed [#2](https://github.com/onionhead0708/kloggr/issues/2) | fixed |
 | [#224](https://github.com/variar/klogg/issues/224) | Synchronizing Highlighter Files from Centralized Repository | filed [#32](https://github.com/onionhead0708/kloggr/issues/32) |  |
 | [#232](https://github.com/variar/klogg/issues/232) | [Feature request] log from stdio | filed [#71](https://github.com/onionhead0708/kloggr/issues/71) |  |
 | [#237](https://github.com/variar/klogg/issues/237) | Allow creating and associating Highlighter sets | filed [#33](https://github.com/onionhead0708/kloggr/issues/33) |  |
@@ -84,7 +84,7 @@ klogg issues closed later need nothing.
 | [#278](https://github.com/variar/klogg/issues/278) | Add ssh support | filed [#73](https://github.com/onionhead0708/kloggr/issues/73) |  |
 | [#287](https://github.com/variar/klogg/issues/287) | [FR][UI][Windows]: make window caption dark in Dark style | unchecked | Windows title bar colour; GPUI should follow the system theme, check on Windows |
 | [#296](https://github.com/variar/klogg/issues/296) | Hyperscan search crashes on 32-bit windows builds | crash | klogg crash report without steps kloggr can follow |
-| [#299](https://github.com/variar/klogg/issues/299) | No output if launched from console on Windows | filed [#8](https://github.com/onionhead0708/kloggr/issues/8) |  |
+| [#299](https://github.com/variar/klogg/issues/299) | No output if launched from console on Windows | filed [#8](https://github.com/onionhead0708/kloggr/issues/8) | fixed |
 | [#301](https://github.com/variar/klogg/issues/301) | Default of Polling Interval | filed [#75](https://github.com/onionhead0708/kloggr/issues/75) |  |
 | [#326](https://github.com/variar/klogg/issues/326) | Feature request: enhance the quick find | ok | `*` `.` `/` `,` and context menu Find next/previous use the selection, escaped |
 | [#328](https://github.com/variar/klogg/issues/328) | Implement fuzzy matching | filed [#15](https://github.com/onionhead0708/kloggr/issues/15) |  |
@@ -297,11 +297,11 @@ klogg issues closed later need nothing.
 | [#834](https://github.com/variar/klogg/issues/834) | Crashed | crash | klogg crash report without steps kloggr can follow |
 | [#835](https://github.com/variar/klogg/issues/835) | Tag a stable release including the macOS arm64 dmg (homebrew-cask is still stuck on Rosetta) | n/a | klogg release request |
 | [#838](https://github.com/variar/klogg/issues/838) | wrong | crash | klogg crash report without steps kloggr can follow |
-| [#839](https://github.com/variar/klogg/issues/839) | Highlighted RTL text is mangled | filed [#9](https://github.com/onionhead0708/kloggr/issues/9) |  |
+| [#839](https://github.com/variar/klogg/issues/839) | Highlighted RTL text is mangled | filed [#9](https://github.com/onionhead0708/kloggr/issues/9) | fixed |
 | [#840](https://github.com/variar/klogg/issues/840) | klogg crashed | crash | klogg crash report without steps kloggr can follow |
 | [#843](https://github.com/variar/klogg/issues/843) | Useful extra information | crash | klogg crash report without steps kloggr can follow |
 | [#846](https://github.com/variar/klogg/issues/846) | uplift with claude | other | fork announcement |
-| [#847](https://github.com/variar/klogg/issues/847) | Auto-added quotes enclosing predefined filters break pattern | filed [#3](https://github.com/onionhead0708/kloggr/issues/3) |  |
+| [#847](https://github.com/variar/klogg/issues/847) | Auto-added quotes enclosing predefined filters break pattern | filed [#3](https://github.com/onionhead0708/kloggr/issues/3) | fixed |
 | [#848](https://github.com/variar/klogg/issues/848) | Regex causes crash | crash | klogg crash report without steps kloggr can follow |
 | [#851](https://github.com/variar/klogg/issues/851) | Klogg crashes, when more 15 files are opened | crash | klogg crash report without steps kloggr can follow |
 | [#852](https://github.com/variar/klogg/issues/852) | [macos 24.11.01685 arm64] Unable to apply / save Preferences - buttons are disabled | n/a | klogg preferences dialog on macOS |

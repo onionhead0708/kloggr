@@ -86,6 +86,10 @@ menu; **Auto** goes back to the detected one. The choice is remembered for
 the file. **Options > File > Encoding of new files** sets the encoding
 of files opened for the first time instead of detecting it.
 
+Right-to-left text (Hebrew, Arabic) reads right to left within each line,
+which itself reads left to right. Selecting and highlighting follow the
+characters where they are drawn.
+
 ## Searching
 
 Type a pattern in the search bar and press Enter. The buttons next to it
@@ -182,7 +186,9 @@ isn't empty, an import asks whether to **add** the imported filters to it
 (those whose pattern is already there are skipped) or to **replace** it; OK
 keeps the result. Checking filters
 in the **Filters** drop-down builds the search from them; several checked
-filters are combined with "or".
+filters are combined with "or". With **Boolean** on, a filter whose pattern is
+itself a boolean combination, such as `"error" and not("timeout")`, is used as
+it is, in parentheses; other filters are put in quotes.
 
 ## Moving around
 
