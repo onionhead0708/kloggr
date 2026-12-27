@@ -15,6 +15,7 @@ stays GPLv3. Keep klogg's copyright notices where code is translated closely.
 | klogg user docs | `~/dev/klogg/DOCUMENTATION.md` | Feature list, search syntax, shortcuts |
 | kloggr translations | `docs/translating.md` | Catalog format, adding a language, `tr!` for developers |
 | kloggr user guide | `docs/user-guide.md` | Shown by Help > Documentation; update it with each user-visible change |
+| klogg issue review | `docs/klogg-issues.md` | Which klogg open issues were checked (up to which number) and the kloggr issue filed for each; continue from there |
 | kloggr decisions | `docs/decisions.md` | Deliberate differences from klogg and why. Read before changing a behavior to match klogg, and add an entry for each new difference |
 | klogg test data | `~/dev/klogg/test_data`, `~/dev/klogg/tests` | Port the test cases, reuse the sample files |
 | dbdelve | https://github.com/ShayanAbbas1/dbdelve (GPL-3.0, GPUI) | Working GPUI app: bootstrap, keymaps, theming, virtualized grids, Linux packaging, its `AGENTS.md` GPUI rules |
