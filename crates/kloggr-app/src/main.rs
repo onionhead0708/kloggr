@@ -384,7 +384,7 @@ pub(crate) fn open_main_window(
             .as_ref()
             .and_then(|f| f.geometry)
             .and_then(|g| window_bounds(g, cx)),
-        ..window_base_options()
+        ..window_base_options("kloggr")
     };
     cx.open_window(options, |window, cx| {
         let workspace = cx.new(|cx| {
@@ -435,16 +435,22 @@ fn window_bounds(g: kloggr_core::settings::WindowGeometry, cx: &App) -> Option<g
 /// Wayland has no server decorations. Windows and macOS keep the native one.
 pub(crate) const OWN_TITLE_BAR: bool = cfg!(target_os = "linux");
 
-/// Window options shared by every window (see [`OWN_TITLE_BAR`]).
-pub(crate) fn window_base_options() -> WindowOptions {
-    if OWN_TITLE_BAR {
+/// Window options shared by every window (see [`OWN_TITLE_BAR`]), with the
+/// platform title `title` (taskbar, Alt+Tab), also when the title bar is ours.
+pub(crate) fn window_base_options(title: impl Into<SharedString>) -> WindowOptions {
+    let mut options = if OWN_TITLE_BAR {
         WindowOptions {
             icon: window_icon().map(|(_, rgba)| rgba),
             ..gpui_component::TitleBar::window_options()
         }
     } else {
         WindowOptions::default()
-    }
+    };
+    options.titlebar = Some(gpui::TitlebarOptions {
+        title: Some(title.into()),
+        ..options.titlebar.unwrap_or_default()
+    });
+    options
 }
 
 /// kloggr's icon (`packaging/icon`), for X11 windows and our own title bar.

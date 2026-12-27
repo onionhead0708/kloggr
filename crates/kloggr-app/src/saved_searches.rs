@@ -234,6 +234,10 @@ impl FiltersEditor {
             window,
             cx,
         );
+        // Ready to type the new filter's name.
+        if let Some(row) = self.rows.last() {
+            row.name.focus_handle(cx).focus(window, cx);
+        }
         cx.notify();
     }
 
@@ -599,5 +603,22 @@ mod tests {
         let message = editor.read_with(cx, |e, _| e.message.clone().unwrap());
         assert!(message.contains("mine.txt"), "{message}");
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Add focuses the new row's name (issue #92).
+    #[gpui::test]
+    fn add_focuses_the_new_name(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            SavedSearches::init(None, cx);
+        });
+        let (editor, cx): (Entity<FiltersEditor>, &mut VisualTestContext) =
+            cx.add_window_view(FiltersEditor::new);
+        editor.update_in(cx, |e, window, cx| e.add(window, cx));
+        cx.run_until_parked();
+        editor.update_in(cx, |e, window, cx| {
+            assert_eq!(e.rows.len(), 1);
+            assert!(e.rows[0].name.focus_handle(cx).is_focused(window));
+        });
     }
 }

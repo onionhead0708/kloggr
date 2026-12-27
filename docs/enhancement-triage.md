@@ -609,3 +609,123 @@ the new strings in the translation template:
 | 6 | Keep marks on reload | F5 keeps marks inside the file and searches again; replaced files still drop them |
 
 None held or rejected. Low-effort issues still open: #58, #34, #79.
+
+## 6. UI bugs from the review of 2026-12-27
+
+Date: 2026-12-27. The five `UI` / `bug` / `low-effort` issues filed after the UI review
+run in Xvfb (kloggr 0.4.0): #89, #90, #91, #92 and #93. Same format as section 2.
+
+---
+
+### #89 Tab tooltip covers the tab's context menu
+
+**Now.** `Workspace::render_tabs` gives each tab label a path `tooltip` and a
+`context_menu`. gpui-component's context menu is drawn on a full-window overlay that
+doesn't occlude what is under it, so the label stays hovered: the next mouse move
+shows its tooltip again, on top of the menu's first item.
+
+**Change.** `Workspace::tab_menu` keeps the last tab menu (set by the menu's builder);
+while it has the focus (`tab_menu_open`), the labels are drawn without a tooltip, which
+also removes one already shown. It comes back once the menu is closed.
+
+**Pros.** Small, local; no change in gpui-component. **Cons.** Relies on the menu having
+the focus while it is open (it takes it when it opens and gives it back when it closes).
+
+**klogg.** Qt hides a tooltip on a mouse press; no difference. **Estimate.** ~0.5 h.
+**Recommendation: do it.**
+
+---
+
+### #90 Escape doesn't close the About dialog
+
+**Now.** `help::about` opens an alert dialog from the Help menu's action. The menu bar
+gives the focus back to where it was when its menu closes (`AppMenuBar`), which happens
+after the action has run: the focus leaves the dialog for the log view, where Escape is
+`mainwindow.stop`. A `gpui::test` opening About directly didn't show it.
+
+**Change.** Open the dialog with `window.defer`, after the menu has closed, so the dialog
+keeps the focus. The test gives the focus back as the menu does.
+
+**Pros.** One line. **Cons.** Other dialogs opened from a menu could meet the same race;
+they keep the focus today because they open differently or focus an input.
+
+**klogg.** `QMessageBox` closes on Escape; no difference. **Estimate.** ~0.5 h.
+**Recommendation: do it.**
+
+---
+
+### #91 Scratchpad and documentation windows have no title on Linux
+
+**Now.** `scratchpad::show` and `help::show_documentation` set `TitlebarOptions.title`
+only when `!OWN_TITLE_BAR`: on Linux the platform window has no name (taskbar, Alt+Tab),
+only the drawn title bar shows one. The scratchpad says "kloggr - scratchpad" where the
+main window uses an em dash.
+
+**Change.** `window_base_options(title)` sets the platform title for every window,
+keeping gpui-component's title bar options on Linux (X11 and Wayland take it from
+there). "kloggr — scratchpad", "kloggr documentation"; the main window starts as
+"kloggr" and then shows the file as before.
+
+**Pros.** Every window is named everywhere. **Cons.** None.
+
+**klogg.** Its windows are named; no difference. **Estimate.** ~0.25 h.
+**Recommendation: do it.**
+
+---
+
+### #92 New fields don't get the keyboard focus
+
+**Now.** `FiltersEditor::add` (Tools > Predefined Filters…) adds an empty row without
+focusing it. `Scratchpad::add_tab` focuses the new tab's text, and the text area already
+had the focus when the window opened (in a test and in the real app with the X focus on
+the scratchpad window; without a window manager Xvfb leaves the X focus on the main
+window, which is probably what the review saw). Closing a tab, switching tabs or showing
+the window again from a log view didn't refocus the text.
+
+**Change.** Add focuses the new row's Name field. The scratchpad focuses the current
+tab's text when shown (also again), after a tab is closed and when a tab is clicked.
+
+**Pros.** Type right away. **Cons.** None.
+
+**klogg.** Not checked (no klogg checkout in this session); focusing what was just
+added is what the other dialogs here do. **Estimate.** ~0.5 h.
+**Recommendation: do it.**
+
+---
+
+### #93 Horizontal scrollbar covers the last row and shows when not needed
+
+**Now.** `LogViewElement::prepaint` always reserves `SCROLLBAR` at the bottom for the
+horizontal bar, even when no line is wider than the view (the thumb then fills the
+track) and with text wrap. The rows already end above the bar (clipped to the text
+area), and scrolling to the end shows the last line whole (`Viewport::max_top` counts
+whole rows): the row cut at the bar's top edge is the fractional last row when the view
+isn't a whole number of rows high, which klogg draws too.
+
+**Change.** `needs_hscrollbar`: the bar, and the space for it, only when the widest line
+(`Viewport::max_cols`, from the line index) is wider than the columns on screen, or the
+view is scrolled sideways; never with text wrap. Without it the rows, the margin and the
+vertical bar go down to the bottom and the bar's area is empty (nothing to click).
+
+**Pros.** One more row of text in most logs. **Cons.** The index measures lines in code
+units, so multi-byte UTF-8 text can show the bar a little before a line is really wider.
+
+**klogg.** Its view uses Qt's scroll bars, shown as needed by default; no difference. **Estimate.** ~1 h.
+**Recommendation: do it** (the partial last row is kept; asked the owner).
+
+---
+
+### Outcome (2026-12-27)
+
+All five done, each with a test; the user guide mentions the scrollbar, Add and the
+scratchpad's focus. No difference from klogg, so no `docs/decisions.md` entry.
+
+| # | Issue | What was done |
+|---|---|---|
+| 89 | Tab tooltip over its menu | No path tooltips on the tabs while a tab's context menu is open |
+| 90 | Escape and About | About opens after the menu has closed, so it keeps the focus and Escape closes it |
+| 91 | Window titles on Linux | Every window gets a platform title: "kloggr — scratchpad", "kloggr documentation" |
+| 92 | Focus of new fields | Add focuses the new filter's name; the scratchpad refocuses its text when shown, on tab switch and close |
+| 93 | Horizontal scrollbar | Shown only when a line is wider than the view, never with text wrap |
+
+None held or rejected.

@@ -8,8 +8,8 @@
 
 use crate::tr;
 use gpui::{
-    App, AppContext, Bounds, Context, Global, IntoElement, ParentElement, Render, Styled,
-    TitlebarOptions, Window, WindowBounds, WindowHandle, WindowOptions, actions, div, px, size,
+    App, AppContext, Bounds, Context, Global, IntoElement, ParentElement, Render, SharedString,
+    Styled, Window, WindowBounds, WindowHandle, WindowOptions, actions, div, px, size,
 };
 use gpui_component::text::TextView;
 use gpui_component::{ActiveTheme, Root, WindowExt, v_flex};
@@ -20,12 +20,17 @@ actions!(help, [ShowDocumentation, ReportIssue, About]);
 /// The user guide shown by Help > Documentation.
 pub const GUIDE: &str = include_str!("../../../docs/user-guide.md");
 
+/// The documentation window's title.
+fn documentation_title() -> SharedString {
+    tr!("kloggr documentation")
+}
+
 /// The documentation window's content.
 pub struct Documentation;
 
 impl Render for Documentation {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let titlebar = crate::OWN_TITLE_BAR.then(|| crate::title_bar(tr!("kloggr documentation")));
+        let titlebar = crate::OWN_TITLE_BAR.then(|| crate::title_bar(documentation_title()));
         v_flex()
             .size_full()
             .bg(cx.theme().background)
@@ -64,21 +69,15 @@ pub fn show_documentation(cx: &mut App) {
         if open.is_some() {
             return;
         }
-        let mut options = WindowOptions {
+        let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
                 None,
                 size(px(820.), px(860.)),
                 cx,
             ))),
             app_id: Some(crate::APP_ID.into()),
-            ..crate::window_base_options()
+            ..crate::window_base_options(documentation_title())
         };
-        if !crate::OWN_TITLE_BAR {
-            options.titlebar = Some(TitlebarOptions {
-                title: Some(tr!("kloggr documentation")),
-                ..Default::default()
-            });
-        }
         let handle = cx
             .open_window(options, |window, cx| {
                 let docs = cx.new(|_| Documentation);
@@ -117,10 +116,14 @@ pub fn about(window: &mut Window, cx: &mut App) {
         ),
         None => text,
     };
-    window.open_alert_dialog(cx, move |alert, _, _| {
-        alert
-            .title(tr!("About kloggr"))
-            .description(TextView::markdown("about", text.clone()).selectable(true))
-            .ok_text(tr!("Close"))
+    // After the menu that chose About has closed: it gives the focus back to
+    // where it was, which would take it from the dialog and Escape with it.
+    window.defer(cx, move |window, cx| {
+        window.open_alert_dialog(cx, move |alert, _, _| {
+            alert
+                .title(tr!("About kloggr"))
+                .description(TextView::markdown("about", text.clone()).selectable(true))
+                .ok_text(tr!("Close"))
+        });
     });
 }

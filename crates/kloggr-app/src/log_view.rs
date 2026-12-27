@@ -2192,28 +2192,33 @@ impl Element for LogElement {
             let highlight_matches = options.search.highlight_matches;
             let text_wrap = options.view.text_wrap;
             let show_overview = options.view.overview;
-            let gutter = Bounds::new(
-                bounds.origin,
-                size(gutter_width, bounds.size.height - SCROLLBAR),
-            );
-            let bullets = Bounds::new(
-                bounds.origin,
-                size(BULLET_WIDTH, bounds.size.height - SCROLLBAR),
-            );
             let with_overview = show_overview && !view.filtered && view.filter.is_some();
+            let text_left = bounds.left() + gutter_width + GUTTER_PAD / 2.;
+            let text_right = bounds.right()
+                - SCROLLBAR
+                - if with_overview {
+                    OVERVIEW_WIDTH
+                } else {
+                    px(0.)
+                };
+            let cols = ((text_right - text_left) / metrics.char_width).max(0.) as usize;
+            // The horizontal scrollbar only when a line is wider than the
+            // view: the rows then end above it.
+            let hbar = needs_hscrollbar(&view.viewport, cols, text_wrap);
+            let bottom = bounds.bottom() - if hbar { SCROLLBAR } else { px(0.) };
+            let gutter =
+                Bounds::from_corners(bounds.origin, point(bounds.left() + gutter_width, bottom));
+            let bullets =
+                Bounds::from_corners(bounds.origin, point(bounds.left() + BULLET_WIDTH, bottom));
             let overview_bounds = with_overview.then(|| {
                 Bounds::from_corners(
-                    point(bounds.right() - SCROLLBAR - OVERVIEW_WIDTH, bounds.top()),
-                    point(bounds.right() - SCROLLBAR, bounds.bottom() - SCROLLBAR),
+                    point(text_right, bounds.top()),
+                    point(bounds.right() - SCROLLBAR, bottom),
                 )
             });
-            let text_right = overview_bounds.map_or(bounds.right() - SCROLLBAR, |o| o.left());
-            let text_bounds = Bounds::from_corners(
-                point(gutter.right() + GUTTER_PAD / 2., bounds.top()),
-                point(text_right, bounds.bottom() - SCROLLBAR),
-            );
+            let text_bounds =
+                Bounds::from_corners(point(text_left, bounds.top()), point(text_right, bottom));
             let rows = f64::from(text_bounds.size.height / metrics.line_height);
-            let cols = (text_bounds.size.width / metrics.char_width).max(0.) as usize;
             view.wrapping = text_wrap;
             // With text wrap, the scroll range ends where the last lines fit
             // at the bottom (klogg: `getNbBottomWrappedVisibleLines`).
@@ -2449,7 +2454,7 @@ impl Element for LogElement {
             let vp = view.viewport;
             let vtrack = Bounds::from_corners(
                 point(bounds.right() - SCROLLBAR, bounds.top()),
-                point(bounds.right(), bounds.bottom() - SCROLLBAR),
+                point(bounds.right(), bottom),
             );
             let total = vp.line_count() as f64;
             let vthumb_h = if total > 0. {
@@ -2469,8 +2474,9 @@ impl Element for LogElement {
                 ),
                 size(SCROLLBAR, vthumb_h),
             );
+            // Empty without the bar: nothing to draw or click.
             let htrack = Bounds::from_corners(
-                point(text_bounds.left(), bounds.bottom() - SCROLLBAR),
+                point(text_bounds.left(), bottom),
                 point(bounds.right() - SCROLLBAR, bounds.bottom()),
             );
             let total_cols = if text_wrap {
@@ -2490,7 +2496,7 @@ impl Element for LogElement {
                     htrack.left() + (htrack.size.width - hthumb_w) * hratio,
                     htrack.top(),
                 ),
-                size(hthumb_w, SCROLLBAR),
+                size(hthumb_w, htrack.size.height),
             );
 
             let layout = Layout {
@@ -2761,6 +2767,12 @@ fn colored_columns(
 /// The text drawn for a line, one char per screen column: the frozen
 /// columns (padded to their width), then the scrolled ones. Also returns
 /// the line's width in columns as far as known, to bound scrolling.
+/// Whether the horizontal scrollbar is shown: some line is wider than the
+/// `cols` on screen, or the view is scrolled sideways. Never with text wrap.
+fn needs_hscrollbar(vp: &Viewport, cols: usize, text_wrap: bool) -> bool {
+    !text_wrap && (vp.max_cols() > cols || vp.left() > 0)
+}
+
 fn screen_text(log: &LogFile, bytes: &[u8], vp: &Viewport) -> (String, usize) {
     let frozen = vp.frozen();
     let start = frozen + vp.left();
@@ -3369,6 +3381,22 @@ mod tests {
         assert_eq!(selection(&view, cx), Selection::None);
     }
 
+    /// No horizontal scrollbar when every line fits: the rows go down to
+    /// the bottom (issue #93).
+    #[gpui::test]
+    fn no_hscrollbar_for_short_lines(cx: &mut TestAppContext) {
+        let (view, cx) = open(cx, "short.log", &numbered(1000));
+        let l = layout(&view, cx);
+        assert_eq!(l.htrack.size.height, px(0.));
+        assert_eq!(l.hthumb.size.height, px(0.));
+        assert_eq!(l.text.bottom(), l.vtrack.bottom());
+        // Nothing to grab where the bar would be.
+        let below = point(l.text.left() + px(5.), l.text.bottom() - px(2.));
+        cx.simulate_mouse_down(below, MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_up(below, MouseButton::Left, Modifiers::none());
+        assert_eq!(viewport(&view, cx).left(), 0);
+    }
+
     #[gpui::test]
     fn long_lines_scroll_horizontally(cx: &mut TestAppContext) {
         let long: String = (0..200_000)
@@ -3378,6 +3406,9 @@ mod tests {
         let l = layout(&view, cx);
         let vp = viewport(&view, cx);
         assert!(vp.max_left() >= 200_000 - vp.cols(), "{vp:?}");
+        // The horizontal scrollbar, below the rows (issue #93).
+        assert_eq!(l.htrack.size.height, SCROLLBAR);
+        assert_eq!(l.text.bottom(), l.htrack.top());
 
         cx.simulate_keystrokes("end");
         cx.run_until_parked();

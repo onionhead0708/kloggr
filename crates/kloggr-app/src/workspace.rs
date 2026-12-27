@@ -5,7 +5,9 @@
 //! Recent, or by dropping them on the window, each in its tab. Recent files
 //! are kept in the session file (see [`kloggr_core::settings`]).
 
+use std::cell::RefCell;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
@@ -20,7 +22,7 @@ use gpui::{
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::h_flex;
 use gpui_component::input::{Input, InputEvent, InputState};
-use gpui_component::menu::{AppMenuBar, ContextMenuExt};
+use gpui_component::menu::{AppMenuBar, ContextMenuExt, PopupMenu};
 use gpui_component::tab::{Tab as GuiTab, TabBar};
 use gpui_component::tooltip::Tooltip;
 use gpui_component::{ActiveTheme, GlobalState, Sizable, WindowExt};
@@ -481,6 +483,9 @@ pub struct Workspace {
     config_dir: Option<PathBuf>,
     session: Session,
     tab_scroll: ScrollHandle,
+    /// The last tab context menu, to hide the tabs' path tooltips while it
+    /// is open: the menu doesn't hide the tab under it from the mouse.
+    tab_menu: Rc<RefCell<Option<WeakEntity<PopupMenu>>>>,
     /// Focused when no tab is open, so that the window's keys still work.
     focus: FocusHandle,
     /// Why the last file could not be opened, when no tab is left to show it.
@@ -563,6 +568,7 @@ impl Workspace {
             config_dir,
             session,
             tab_scroll: ScrollHandle::new(),
+            tab_menu: Rc::default(),
             focus,
             error: None,
             _prompt: None,
@@ -1922,10 +1928,21 @@ impl Workspace {
     }
 
     /// The tab bar, shown with two tabs or more (klogg hides it for one).
-    fn render_tabs(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+    /// Whether a tab's context menu is open (it has the focus).
+    fn tab_menu_open(&self, window: &Window, cx: &App) -> bool {
+        self.tab_menu
+            .borrow()
+            .as_ref()
+            .and_then(WeakEntity::upgrade)
+            .is_some_and(|menu| menu.focus_handle(cx).contains_focused(window, cx))
+    }
+
+    fn render_tabs(&self, window: &Window, cx: &mut Context<Self>) -> Option<impl IntoElement> {
         if self.tabs.len() < 2 {
             return None;
         }
+        // The path tooltip would cover the menu's first item.
+        let tooltips = !self.tab_menu_open(window, cx);
         let (accent, drop_bg) = (cx.theme().blue, cx.theme().drop_target);
         // klogg issue #383: no close buttons, against closing by mistake.
         let close_buttons = Preferences::get(cx).view.tab_close_buttons;
@@ -1933,6 +1950,7 @@ impl Workspace {
         let tabs = self.tabs.iter().enumerate().map(|(index, tab)| {
             let label = div()
                 .id(("tab-label", index))
+                .debug_selector(move || format!("tab-label-{index}"))
                 .flex()
                 .items_center()
                 .gap_1()
@@ -1941,33 +1959,37 @@ impl Workspace {
                         .then(|| div().size(px(6.)).rounded_full().bg(accent)),
                 )
                 .child(self.tab_label(tab))
-                .tooltip({
+                .when(tooltips, |label| {
                     let path: SharedString = tab.path.display().to_string().into();
-                    move |window, cx| Tooltip::new(path.clone()).build(window, cx)
+                    label.tooltip(move |window, cx| Tooltip::new(path.clone()).build(window, cx))
                 })
-                .context_menu(move |menu, _, _| {
-                    menu.menu(tr!("Close this"), Box::new(CloseTab { index }))
-                        .menu(tr!("Close others"), Box::new(CloseOtherTabs { index }))
-                        .menu_with_disabled(
-                            tr!("Close to the left"),
-                            Box::new(CloseTabsLeft { index }),
-                            index == 0,
-                        )
-                        .menu_with_disabled(
-                            tr!("Close to the right"),
-                            Box::new(CloseTabsRight { index }),
-                            index == last,
-                        )
-                        .menu(tr!("Close all"), Box::new(CloseAllTabs))
-                        .separator()
-                        .menu(tr!("Copy full path"), Box::new(CopyTabPath { index }))
-                        .menu(
-                            tr!("Open containing folder"),
-                            Box::new(OpenTabFolder { index }),
-                        )
-                        .separator()
-                        .menu(tr!("Rename tab"), Box::new(RenameTab { index }))
-                        .menu(tr!("Reset tab name"), Box::new(ResetTabName { index }))
+                .context_menu({
+                    let tab_menu = self.tab_menu.clone();
+                    move |menu, _, cx| {
+                        *tab_menu.borrow_mut() = Some(cx.entity().downgrade());
+                        menu.menu(tr!("Close this"), Box::new(CloseTab { index }))
+                            .menu(tr!("Close others"), Box::new(CloseOtherTabs { index }))
+                            .menu_with_disabled(
+                                tr!("Close to the left"),
+                                Box::new(CloseTabsLeft { index }),
+                                index == 0,
+                            )
+                            .menu_with_disabled(
+                                tr!("Close to the right"),
+                                Box::new(CloseTabsRight { index }),
+                                index == last,
+                            )
+                            .menu(tr!("Close all"), Box::new(CloseAllTabs))
+                            .separator()
+                            .menu(tr!("Copy full path"), Box::new(CopyTabPath { index }))
+                            .menu(
+                                tr!("Open containing folder"),
+                                Box::new(OpenTabFolder { index }),
+                            )
+                            .separator()
+                            .menu(tr!("Rename tab"), Box::new(RenameTab { index }))
+                            .menu(tr!("Reset tab name"), Box::new(ResetTabName { index }))
+                    }
                 });
             let dragged = DraggedTab {
                 index,
@@ -2018,7 +2040,7 @@ impl Workspace {
 }
 
 impl Render for Workspace {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let (border, drop_bg, muted) = (theme.border, theme.drop_target, theme.muted_foreground);
         let content = match self.crawler() {
@@ -2223,7 +2245,7 @@ impl Render for Workspace {
                         .child(menus),
                 )
             })
-            .children(self.render_tabs(cx))
+            .children(self.render_tabs(window, cx))
             .child(div().flex_1().min_h_0().child(content))
             .child(
                 h_flex()
@@ -2749,6 +2771,40 @@ mod tests {
         assert_eq!(active(cx), 1);
     }
 
+    /// The tab's path tooltip is hidden while its context menu is open,
+    /// which it would cover (issue #89).
+    #[gpui::test]
+    fn tab_menu_hides_the_tooltip(cx: &mut TestAppContext) {
+        let fx = Fixture::new("tab-menu");
+        let (ws, cx) = workspace(cx, fx.config());
+        for name in ["a.log", "b.log"] {
+            let path = fx.log(name, 1);
+            ws.update_in(cx, |ws, window, cx| ws.open(path, window, cx));
+            wait_indexed(&ws, cx);
+        }
+        let open = |cx: &mut VisualTestContext| {
+            cx.run_until_parked();
+            ws.update_in(cx, |ws, window, cx| ws.tab_menu_open(window, cx))
+        };
+        assert!(!open(cx));
+        let label = cx.debug_bounds("tab-label-0").expect("drawn").center();
+        cx.simulate_event(gpui::MouseDownEvent {
+            button: MouseButton::Right,
+            position: label,
+            modifiers: gpui::Modifiers::none(),
+            click_count: 1,
+            first_mouse: false,
+        });
+        assert!(open(cx));
+        cx.simulate_keystrokes("escape");
+        assert!(!open(cx));
+        assert_eq!(
+            ws.read_with(cx, |ws, _| ws.tabs.len()),
+            2,
+            "Esc only closed the menu"
+        );
+    }
+
     #[gpui::test]
     fn tab_close_buttons_can_be_hidden(cx: &mut TestAppContext) {
         let fx = Fixture::new("tab-close");
@@ -2913,6 +2969,29 @@ mod tests {
         assert!(ws.read_with(cx, |ws, _| ws.status().contains("indexing 0%")));
         cx.simulate_keystrokes("escape");
         assert_eq!(ws.read_with(cx, |ws, _| ws.tabs.len()), 0);
+    }
+
+    /// Escape closes Help > About, as it closes the other dialogs (issue #90).
+    #[gpui::test]
+    fn escape_closes_about(cx: &mut TestAppContext) {
+        let fx = Fixture::new("about");
+        let (ws, cx) = workspace(cx, fx.config());
+        ws.update_in(cx, |ws, window, cx| {
+            ws.open(fx.log("a.log", 3), window, cx);
+        });
+        wait_indexed(&ws, cx);
+        // As from the Help menu: closing, it gives the focus back to where
+        // it was, after the action.
+        ws.update_in(cx, |ws, window, cx| {
+            help::about(window, cx);
+            window.focus(&ws.focus, cx);
+        });
+        cx.run_until_parked();
+        assert!(cx.update(|window, cx| window.has_active_dialog(cx)));
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert!(!cx.update(|window, cx| window.has_active_dialog(cx)));
+        assert_eq!(ws.read_with(cx, |ws, _| ws.tabs.len()), 1, "the tab stays");
     }
 
     #[gpui::test]
