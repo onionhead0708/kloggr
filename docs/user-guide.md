@@ -84,6 +84,10 @@ menu; **Auto** goes back to the detected one. The choice is remembered for
 the file. **Options > File > Encoding of new files** sets the encoding
 of files opened for the first time instead of detecting it.
 
+Right-to-left text (Hebrew, Arabic) reads right to left within each line,
+which itself reads left to right. Selecting and highlighting follow the
+characters where they are drawn.
+
 ## Searching
 
 Type a pattern in the search bar and press Enter. The buttons next to it
@@ -168,7 +172,9 @@ a pattern, and whether the pattern is a regular expression. **Import…** and
 **Export…** read and write klogg's filter files (`.conf`); an import replaces
 the list in the dialog, and OK keeps it. Checking filters
 in the **Filters** drop-down builds the search from them; several checked
-filters are combined with "or".
+filters are combined with "or". With **Boolean** on, a filter whose pattern is
+itself a boolean combination, such as `"error" and not("timeout")`, is used as
+it is, in parentheses; other filters are put in quotes.
 
 ## Moving around
 
