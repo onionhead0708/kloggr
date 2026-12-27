@@ -24,6 +24,17 @@ impl Global for Preferences {}
 /// like the selection, and to let highlighters show through.
 pub const MARKED_LINE_OPACITY: f32 = 0.15;
 
+/// Opacity of the default quick-find occurrence colour (on the theme's yellow).
+pub const QUICKFIND_OPACITY: f32 = 0.45;
+
+/// Opacity of the default search-match highlight (on the theme's cyan).
+pub const SEARCH_HIGHLIGHT_OPACITY: f32 = 0.35;
+
+/// The shade over the window behind a modal dialog.
+pub fn dialog_overlay(dark: bool) -> Hsla {
+    gpui::hsla(0., 0., 0., if dark { 0.5 } else { 0.3 })
+}
+
 impl Preferences {
     /// Loads the options, binds the shortcuts and installs the global.
     pub fn init(config_dir: Option<PathBuf>, cx: &mut App) {
@@ -99,6 +110,9 @@ impl Preferences {
         });
         let default = cx.try_global::<Self>().and_then(|p| p.default_font.clone());
         let theme = Theme::global_mut(cx);
+        // Every modal dialog dims the window behind it the same, clearly
+        // (the theme's own overlay is barely visible; issue #102).
+        theme.overlay = dialog_overlay(theme.is_dark());
         if let Some((family, size)) = default {
             theme.mono_font_family = view.font_family.map_or(family, Into::into);
             theme.mono_font_size = view.font_size.map_or(size, px);
@@ -106,12 +120,13 @@ impl Preferences {
     }
 
     /// Background of the search pattern's matches: the option's colour,
-    /// else a translucent `fg` (klogg's light gray, in any style).
-    pub fn search_highlight(fg: Hsla, cx: &App) -> Hsla {
+    /// else a translucent `cyan`, which stands out in light and dark styles
+    /// and differs from quick find's yellow (klogg: light gray).
+    pub fn search_highlight(cyan: Hsla, cx: &App) -> Hsla {
         Self::get(cx)
             .search
             .highlight_color
-            .map_or(fg.opacity(0.18), hsla)
+            .map_or(cyan.opacity(SEARCH_HIGHLIGHT_OPACITY), hsla)
     }
 
     /// Mark bullets and ticks: the option's colour, else `blue` (klogg).
@@ -138,6 +153,35 @@ impl Preferences {
         Self::get(cx)
             .search
             .quickfind_color
-            .map_or(yellow.opacity(0.45), hsla)
+            .map_or(yellow.opacity(QUICKFIND_OPACITY), hsla)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui_component::ActiveTheme as _;
+
+    /// Dialogs dim the window clearly, and matches have a visible default
+    /// colour, in both styles (issues #102, #97).
+    #[gpui::test]
+    fn style_defaults(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            Preferences::init(None, cx);
+            for style in [Style::Light, Style::Dark] {
+                let mut o = Preferences::get(cx).clone();
+                o.view.style = style;
+                Preferences::set(o, None, cx);
+                let (overlay, dark, cyan) =
+                    (cx.theme().overlay, cx.theme().is_dark(), cx.theme().cyan);
+                assert_eq!(dark, style == Style::Dark);
+                assert_eq!(overlay, dialog_overlay(dark));
+                assert_eq!(
+                    Preferences::search_highlight(cyan, cx),
+                    cyan.opacity(SEARCH_HIGHLIGHT_OPACITY)
+                );
+            }
+        });
     }
 }

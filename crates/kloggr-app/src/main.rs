@@ -14,6 +14,7 @@ mod help;
 mod highlighters;
 mod highlighters_dialog;
 mod i18n;
+mod icons;
 mod key_capture;
 mod log_view;
 mod options_dialog;
@@ -112,8 +113,8 @@ fn main() {
     // file:// URLs, at launch or while running.
     let (opened_tx, opened_rx) = async_channel::unbounded::<Vec<String>>();
     let app = gpui_platform::application()
-        // SVG icons used by gpui-component (menu check marks, chevrons).
-        .with_assets(gpui_kit_assets::Assets);
+        // SVG icons: gpui-component's (menu check marks, chevrons) and ours.
+        .with_assets(icons::AppAssets);
     app.on_open_urls(move |urls| {
         opened_tx.try_send(urls).ok();
     });

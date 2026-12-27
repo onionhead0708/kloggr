@@ -5,9 +5,9 @@
 //! [`Preferences::set`].
 
 use gpui::{
-    App, AppContext, Context, Entity, EventEmitter, InteractiveElement, IntoElement, ParentElement,
-    Render, SharedString, StatefulInteractiveElement, Styled, Subscription, Window, div,
-    prelude::FluentBuilder, px,
+    App, AppContext, Context, Entity, EventEmitter, Hsla, InteractiveElement, IntoElement,
+    ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Subscription, Window,
+    div, prelude::FluentBuilder, px,
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::checkbox::Checkbox;
@@ -124,19 +124,26 @@ impl OptionsEditor {
             window,
             cx,
         );
-        let picker = |color: Option<Color>, window: &mut Window, cx: &mut Context<Self>| {
-            cx.new(|cx| {
-                let mut s = ColorPickerState::new(window, cx);
-                if let Some(c) = color {
-                    s.set_value(hsla(c), window, cx);
-                }
-                s
-            })
-        };
-        let search_color = picker(options.search.highlight_color, window, cx);
-        let quickfind_color = picker(options.search.quickfind_color, window, cx);
-        let mark_color = picker(options.view.mark_color, window, cx);
-        let selection_color = picker(options.view.selection_color, window, cx);
+        // The swatch shows the colour in use: the option's, else the
+        // default one (issue #104). Setting it sends no change.
+        let picker =
+            |color: Option<Color>, default: Hsla, window: &mut Window, cx: &mut Context<Self>| {
+                cx.new(|cx| {
+                    let mut s = ColorPickerState::new(window, cx);
+                    s.set_value(color.map_or(default, hsla), window, cx);
+                    s
+                })
+            };
+        let defaults = DefaultColors::of(cx);
+        let search_color = picker(options.search.highlight_color, defaults.search, window, cx);
+        let quickfind_color = picker(
+            options.search.quickfind_color,
+            defaults.quickfind,
+            window,
+            cx,
+        );
+        let mark_color = picker(options.view.mark_color, defaults.mark, window, cx);
+        let selection_color = picker(options.view.selection_color, defaults.selection, window, cx);
         // klogg's table is sorted by action name.
         let mut shortcuts: Vec<ShortcutRow> = shortcuts::all()
             .into_iter()
@@ -389,15 +396,19 @@ impl OptionsEditor {
             }))
     }
 
+    /// A colour option: its swatch, and Default, which goes back to the
+    /// default colour (disabled while it is in use).
     fn color_row(
         &self,
         id: &'static str,
         label: SharedString,
         state: &Entity<ColorPickerState>,
-        clear: fn(&mut Options),
+        field: fn(&mut Options) -> &mut Option<Color>,
+        default: fn(&DefaultColors) -> Hsla,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let state_for_reset = state.clone();
+        let is_default = field(&mut self.options.clone()).is_none();
         h_flex()
             .gap_2()
             .child(div().w(px(160.)).text_sm().child(label))
@@ -407,9 +418,11 @@ impl OptionsEditor {
                     .label(tr!("Default"))
                     .xsmall()
                     .ghost()
+                    .disabled(is_default)
                     .on_click(cx.listener(move |this, _, window, cx| {
-                        clear(&mut this.options);
-                        state_for_reset.update(cx, |s, cx| s.clear_value(window, cx));
+                        *field(&mut this.options) = None;
+                        let color = default(&DefaultColors::of(cx));
+                        state_for_reset.update(cx, |s, cx| s.set_value(color, window, cx));
                         cx.notify();
                     })),
             )
@@ -473,7 +486,7 @@ impl OptionsEditor {
                             .selected_index(
                                 LogLevel::ALL.iter().position(|l| *l == o.general.log_level),
                             )
-                            .disabled(!o.general.log_file)
+                            .disabled(off(o).log_levels)
                             .on_click(cx.listener(|this, index: &usize, _, cx| {
                                 this.options.general.log_level = LogLevel::ALL[*index];
                                 cx.notify();
@@ -531,7 +544,8 @@ impl OptionsEditor {
                 "search-color-default",
                 tr!("Match highlight colour"),
                 &self.search_color,
-                |o| o.search.highlight_color = None,
+                |o| &mut o.search.highlight_color,
+                |d| d.search,
                 cx,
             ))
             .child(
@@ -586,7 +600,8 @@ impl OptionsEditor {
                 "qf-color-default",
                 tr!("Occurrence colour"),
                 &self.quickfind_color,
-                |o| o.search.quickfind_color = None,
+                |o| &mut o.search.quickfind_color,
+                |d| d.quickfind,
                 cx,
             ))
     }
@@ -625,7 +640,8 @@ impl OptionsEditor {
                 "mark-color-default",
                 tr!("Mark colour"),
                 &self.mark_color,
-                |o| o.view.mark_color = None,
+                |o| &mut o.view.mark_color,
+                |d| d.mark,
                 cx,
             ))
             .child(self.check(
@@ -639,7 +655,8 @@ impl OptionsEditor {
                 "selection-color-default",
                 tr!("Selection colour"),
                 &self.selection_color,
-                |o| o.view.selection_color = None,
+                |o| &mut o.view.selection_color,
+                |d| d.selection,
                 cx,
             ));
         let appearance = v_flex()
@@ -748,13 +765,16 @@ impl OptionsEditor {
                 |o, v| o.file.extract_archives = v,
                 cx,
             ))
-            .child(self.check(
-                "extract-always",
-                tr!("Extract archives without confirmation"),
-                o.file.extract_without_confirmation,
-                |o, v| o.file.extract_without_confirmation = v,
-                cx,
-            ))
+            .child(
+                self.check(
+                    "extract-always",
+                    tr!("Extract archives without confirmation"),
+                    o.file.extract_without_confirmation,
+                    |o, v| o.file.extract_without_confirmation = v,
+                    cx,
+                )
+                .disabled(off(o).extract_without_confirmation),
+            )
             .child(
                 h_flex()
                     .gap_2()
@@ -809,11 +829,20 @@ impl OptionsEditor {
             .child(
                 h_flex()
                     .gap_2()
-                    .child(div().text_sm().child(tr!("Interval (ms)")))
                     .child(
                         div()
-                            .w(px(96.))
-                            .child(Input::new(&self.poll_interval).small()),
+                            .text_sm()
+                            .when(off(o).poll_interval, |d| {
+                                d.text_color(cx.theme().muted_foreground)
+                            })
+                            .child(tr!("Interval (ms)")),
+                    )
+                    .child(
+                        div().w(px(96.)).child(
+                            Input::new(&self.poll_interval)
+                                .small()
+                                .disabled(off(o).poll_interval),
+                        ),
                     ),
             )
     }
@@ -1109,6 +1138,49 @@ pub fn open(window: &mut Window, cx: &mut App) {
     });
 }
 
+/// The colours used while a colour option is unset, as the log views
+/// draw them (`Preferences::search_highlight` and the others).
+struct DefaultColors {
+    search: Hsla,
+    quickfind: Hsla,
+    mark: Hsla,
+    selection: Hsla,
+}
+
+impl DefaultColors {
+    fn of(cx: &App) -> Self {
+        let theme = cx.theme();
+        Self {
+            search: theme
+                .cyan
+                .opacity(crate::preferences::SEARCH_HIGHLIGHT_OPACITY),
+            quickfind: theme.yellow.opacity(crate::preferences::QUICKFIND_OPACITY),
+            mark: theme.blue,
+            selection: theme.selection,
+        }
+    }
+}
+
+/// The settings that don't apply because the one they depend on is off;
+/// they are drawn disabled (issue #103).
+#[derive(Debug, PartialEq, Eq)]
+struct Off {
+    /// The log levels, without a log file.
+    log_levels: bool,
+    /// Without confirmation, when archives aren't extracted.
+    extract_without_confirmation: bool,
+    /// The polling interval, without polling.
+    poll_interval: bool,
+}
+
+fn off(o: &Options) -> Off {
+    Off {
+        log_levels: !o.general.log_file,
+        extract_without_confirmation: !o.file.extract_archives,
+        poll_interval: !o.file.poll,
+    }
+}
+
 /// A section title in a tab.
 fn heading(text: SharedString) -> gpui::Div {
     div()
@@ -1162,6 +1234,51 @@ mod tests {
 
     fn marks(crawler: &Entity<Crawler>, cx: &mut VisualTestContext) -> Vec<usize> {
         crawler.read_with(cx, |c, cx| c.filter().read(cx).marks().iter().collect())
+    }
+
+    /// Settings that depend on another are disabled while it is off (#103).
+    #[test]
+    fn dependent_settings_are_off() {
+        let mut o = Options::default();
+        o.general.log_file = false;
+        o.file.extract_archives = true;
+        o.file.poll = false;
+        assert_eq!(
+            off(&o),
+            Off {
+                log_levels: true,
+                extract_without_confirmation: false,
+                poll_interval: true
+            }
+        );
+        o.general.log_file = true;
+        o.file.extract_archives = false;
+        o.file.poll = true;
+        assert_eq!(
+            off(&o),
+            Off {
+                log_levels: false,
+                extract_without_confirmation: true,
+                poll_interval: false
+            }
+        );
+    }
+
+    /// An unset colour shows its default in the swatch, without setting
+    /// it; Default goes back to it (#104).
+    #[gpui::test]
+    fn default_colours_are_shown(cx: &mut TestAppContext) {
+        let (_, cx) = setup(cx);
+        let (editor, cx): (Entity<OptionsEditor>, &mut VisualTestContext) =
+            cx.add_window_view(OptionsEditor::new);
+        editor.update(cx, |e, cx| {
+            let defaults = DefaultColors::of(cx);
+            assert_eq!(e.options.search.highlight_color, None);
+            assert_eq!(e.search_color.read(cx).value(), Some(defaults.search));
+            assert_eq!(e.mark_color.read(cx).value(), Some(defaults.mark));
+            assert_eq!(e.selection_color.read(cx).value(), Some(defaults.selection));
+            assert_eq!(e.quickfind_color.read(cx).value(), Some(defaults.quickfind));
+        });
     }
 
     #[gpui::test]

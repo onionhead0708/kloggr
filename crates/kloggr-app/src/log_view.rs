@@ -2572,9 +2572,7 @@ impl Element for LogElement {
         let marked_bg = Preferences::marked_line(theme.blue, cx);
         let found_bg = Preferences::quickfind_highlight(theme.yellow, cx);
         let fg = theme.foreground;
-        // klogg's default `mainSearchBackColor` is light gray; by default a
-        // translucent foreground gives a gray in light and dark themes alike.
-        let search_bg = Preferences::search_highlight(fg, cx);
+        let search_bg = Preferences::search_highlight(theme.cyan, cx);
         let bullet_colors = BulletColors {
             matched: theme.red,
             marked: Preferences::mark_color(theme.blue, cx),

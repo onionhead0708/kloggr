@@ -23,6 +23,7 @@ use kloggr_core::highlight::{
 };
 
 use crate::highlighters::{Highlighters, hsla};
+use crate::icons::Lucide;
 use crate::{msg, tr};
 
 /// klogg: `DEFAULT_NAME`, `DEFAULT_PATTERN`.
@@ -425,6 +426,28 @@ fn to_color(c: Hsla) -> Color {
     }
 }
 
+/// A label's name in its colours, as a labelled line shows it; bordered so
+/// that a background close to the dialog's still shows its extent.
+fn label_sample(name: String, fg: Option<Hsla>, bg: Option<Hsla>, cx: &App) -> gpui::Div {
+    let theme = cx.theme();
+    div()
+        .px_1()
+        .text_sm()
+        .rounded_sm()
+        .border_1()
+        .border_color(theme.border)
+        .overflow_hidden()
+        .whitespace_nowrap()
+        .text_ellipsis()
+        .text_color(fg.unwrap_or(theme.foreground))
+        .when_some(bg, |d, bg| d.bg(bg))
+        .child(if name.is_empty() {
+            tr!("Sample").to_string()
+        } else {
+            name
+        })
+}
+
 /// A selectable row of a list.
 fn list_row(
     id: impl Into<gpui::ElementId>,
@@ -467,22 +490,37 @@ fn list_buttons(
     can_down: bool,
     on: impl Fn(&'static str, &ClickEvent, &mut Window, &mut App) + Clone + 'static,
 ) -> impl IntoElement {
-    let button = |name: &'static str, label: &'static str, enabled: bool, tooltip: SharedString| {
+    let button = |name: &'static str, icon: Lucide, enabled: bool, tooltip: SharedString| {
         let on = on.clone();
         Button::new(SharedString::from(format!("{prefix}-{name}")))
-            .label(label)
-            .xsmall()
-            .ghost()
+            .icon(icon)
+            .small()
+            .outline()
             .tooltip(tooltip)
             .disabled(!enabled)
             .on_click(move |e, window, cx| on(name, e, window, cx))
     };
     h_flex()
         .gap_1()
-        .child(button("add", "+", true, tr!("Add")))
-        .child(button("remove", "−", can_edit, tr!("Remove")))
-        .child(button("up", "↑", can_up, tr!("Move up")))
-        .child(button("down", "↓", can_down, tr!("Move down")))
+        .child(button("add", Lucide::Plus, true, tr!("Add")))
+        .child(button("remove", Lucide::Trash, can_edit, tr!("Remove")))
+        .child(button("up", Lucide::ArrowUp, can_up, tr!("Move up")))
+        .child(button(
+            "down",
+            Lucide::ArrowDown,
+            can_down,
+            tr!("Move down"),
+        ))
+}
+
+/// What an empty list shows instead of a blank box.
+pub fn empty_hint(text: SharedString, cx: &App) -> gpui::Div {
+    div()
+        .debug_selector(|| "empty-hint".into())
+        .p_2()
+        .text_sm()
+        .text_color(cx.theme().muted_foreground)
+        .child(text)
 }
 
 impl HighlightersEditor {
@@ -507,6 +545,9 @@ impl HighlightersEditor {
                     .border_color(border)
                     .rounded_md()
                     .p_1()
+                    .when(n == 0, |list| {
+                        list.child(empty_hint(tr!("No highlighter sets yet: click +"), cx))
+                    })
                     .children(rows),
             )
             .child(list_buttons(
@@ -684,6 +725,9 @@ impl HighlightersEditor {
                     .border_color(border)
                     .rounded_md()
                     .p_1()
+                    .when(n == 0, |list| {
+                        list.child(empty_hint(tr!("No highlighters yet: click +"), cx))
+                    })
                     .children(rows),
             )
             .child(list_buttons(
@@ -710,34 +754,45 @@ impl HighlightersEditor {
             .text_sm()
             .text_color(muted)
             .child(div().w(px(260.)).child(tr!("Name")))
+            .child(div().w(px(120.)).child(tr!("Sample")))
             .child(div().w(px(90.)).child(tr!("Foreground")))
             .child(div().w(px(90.)).child(tr!("Background")))
             .child(div().w(px(90.)).child(tr!("Ctrl+D cycle")))
             .child(div().child(tr!("Whole words")));
-        let rows =
-            (0..COLOR_LABELS).map(|i| {
-                let (fore, back) = &self.label_colors[i];
-                let cycle = self.sets.color_labels[i].cycle;
-                let whole_words = self.sets.color_labels[i].whole_words;
-                h_flex()
-                    .gap_3()
-                    .child(
-                        div()
-                            .w(px(260.))
-                            .child(Input::new(&self.label_names[i]).small()),
-                    )
-                    .child(
-                        div()
-                            .w(px(90.))
-                            .child(ColorPicker::new(&fore.state).small()),
-                    )
-                    .child(
-                        div()
-                            .w(px(90.))
-                            .child(ColorPicker::new(&back.state).small()),
-                    )
-                    .child(
-                        div().w(px(90.)).child(
+        let rows = (0..COLOR_LABELS).map(|i| {
+            let (fore, back) = &self.label_colors[i];
+            let cycle = self.sets.color_labels[i].cycle;
+            let whole_words = self.sets.color_labels[i].whole_words;
+            let name = self.label_names[i].read(cx).value().to_string();
+            let (sample_fg, sample_bg) = (fore.state.read(cx).value(), back.state.read(cx).value());
+            h_flex()
+                .gap_3()
+                .child(
+                    div()
+                        .w(px(260.))
+                        .child(Input::new(&self.label_names[i]).small()),
+                )
+                // How a labelled line looks (issue #109).
+                .child(
+                    div()
+                        .w(px(120.))
+                        .debug_selector(move || format!("label-sample-{i}"))
+                        .child(label_sample(name, sample_fg, sample_bg, cx)),
+                )
+                .child(
+                    div()
+                        .w(px(90.))
+                        .child(ColorPicker::new(&fore.state).small()),
+                )
+                .child(
+                    div()
+                        .w(px(90.))
+                        .child(ColorPicker::new(&back.state).small()),
+                )
+                .child(
+                    div()
+                        .w(px(90.))
+                        .child(
                             Checkbox::new(("cycle", i))
                                 .checked(cycle)
                                 .on_click(cx.listener(move |this, checked: &bool, _, cx| {
@@ -745,17 +800,17 @@ impl HighlightersEditor {
                                     cx.notify();
                                 })),
                         ),
-                    )
-                    .child(
-                        Checkbox::new(("whole-words", i))
-                            .checked(whole_words)
-                            .tooltip(tr!("Don't colour the text inside longer words"))
-                            .on_click(cx.listener(move |this, checked: &bool, _, cx| {
-                                this.sets.color_labels[i].whole_words = *checked;
-                                cx.notify();
-                            })),
-                    )
-            });
+                )
+                .child(
+                    Checkbox::new(("whole-words", i))
+                        .checked(whole_words)
+                        .tooltip(tr!("Don't colour the text inside longer words"))
+                        .on_click(cx.listener(move |this, checked: &bool, _, cx| {
+                            this.sets.color_labels[i].whole_words = *checked;
+                            cx.notify();
+                        })),
+                )
+        });
         v_flex().gap_2().child(header).children(rows)
     }
 }
@@ -863,6 +918,34 @@ mod tests {
             Highlighters::init(None, cx);
         });
         cx.add_window_view(HighlightersEditor::new)
+    }
+
+    /// Empty lists say how to fill them; the labels tab shows a sample of
+    /// each label (issues #108, #109).
+    #[gpui::test]
+    fn empty_lists_and_label_samples(cx: &mut TestAppContext) {
+        let (editor, cx) = editor(cx);
+        editor.update_in(cx, |e, window, cx| {
+            while !e.sets.sets.is_empty() {
+                e.set = Some(0);
+                e.remove_set(window, cx);
+            }
+        });
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("empty-hint").is_some());
+        editor.update_in(cx, |e, window, cx| e.add_set(window, cx));
+        cx.run_until_parked();
+        assert!(
+            cx.debug_bounds("empty-hint").is_some(),
+            "the new set has no highlighters"
+        );
+        editor.update(cx, |e, cx| {
+            e.tab = 1;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("label-sample-0").is_some());
+        assert!(cx.debug_bounds("label-sample-8").is_some());
     }
 
     fn global(cx: &mut VisualTestContext) -> HighlighterSets {

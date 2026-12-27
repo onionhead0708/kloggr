@@ -16,7 +16,7 @@ use gpui::{
 };
 use gpui_component::ActiveTheme;
 use gpui_component::Sizable;
-use gpui_component::button::{Button, ButtonVariants, Toggle};
+use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::input::{Input, InputState};
 use kloggr_core::search::find::{self, Direction, Found, Rows};
 use kloggr_core::search::{self, Matcher, Pattern};
@@ -24,6 +24,7 @@ use kloggr_core::{Cancelled, Position};
 
 use crate::background;
 use crate::crawler::{self, Crawler};
+use crate::icons::{self, Lucide};
 use crate::log_view::{self, LogView};
 use crate::preferences::Preferences;
 use crate::shortcuts::Shortcut;
@@ -498,26 +499,30 @@ impl Crawler {
             )
             .child(div().w_80().child(Input::new(&qf.input).small()))
             .child(
-                Toggle::new("qf-match-case")
-                    .label(tr!("Aa"))
-                    .tooltip(tr!("Match case"))
-                    .checked(qf.match_case)
-                    .small()
-                    .on_click(cx.listener(|this, on: &bool, _, cx| {
-                        this.qf.match_case = *on;
-                        this.quick_find_options_changed(cx);
-                    })),
+                icons::option_toggle(
+                    "qf-match-case",
+                    Lucide::CaseSensitive,
+                    tr!("Match case"),
+                    qf.match_case,
+                    icons::Pressed::of(cx),
+                )
+                .on_click(cx.listener(|this, on: &bool, _, cx| {
+                    this.qf.match_case = *on;
+                    this.quick_find_options_changed(cx);
+                })),
             )
             .child(
-                Toggle::new("qf-regex")
-                    .label(".*")
-                    .tooltip(tr!("Use regex"))
-                    .checked(qf.regex)
-                    .small()
-                    .on_click(cx.listener(|this, on: &bool, _, cx| {
-                        this.qf.regex = *on;
-                        this.quick_find_options_changed(cx);
-                    })),
+                icons::option_toggle(
+                    "qf-regex",
+                    Lucide::Regex,
+                    tr!("Use regex"),
+                    qf.regex,
+                    icons::Pressed::of(cx),
+                )
+                .on_click(cx.listener(|this, on: &bool, _, cx| {
+                    this.qf.regex = *on;
+                    this.quick_find_options_changed(cx);
+                })),
             )
             .child(
                 Button::new("qf-prev")

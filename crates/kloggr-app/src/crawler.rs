@@ -14,7 +14,7 @@ use gpui::{
     Action, AppContext, Context, Entity, Focusable, InteractiveElement, IntoElement, ParentElement,
     Render, Styled, Subscription, Task, Window, actions, div, px,
 };
-use gpui_component::button::{Button, ButtonVariants, Toggle};
+use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::menu::{DropdownMenu, PopupMenu};
 use gpui_component::resizable::{ResizableState, resizable_panel, v_resizable};
@@ -28,6 +28,7 @@ use crate::background;
 use crate::follow::{self, Watch};
 use crate::go_to_line::{self, GoToLine};
 use crate::highlighters::Highlighters;
+use crate::icons::{self, Lucide};
 use crate::log_view::{self, LabelOp, LimitOp, LogView, LogViewEvent, SearchOp};
 use crate::preferences::Preferences;
 use crate::quick_find::{self, QuickFind, Target};
@@ -1173,7 +1174,8 @@ impl Crawler {
             .icon(IconName::ChevronDown)
             .tooltip(tr!("Recent searches"))
             .small()
-            .ghost()
+            // Like the Filters button next to it.
+            .outline()
             .dropdown_menu(|menu, _, cx| {
                 let history = SavedSearches::get(cx).history;
                 let mut menu = menu.max_h(px(420.));
@@ -1234,14 +1236,10 @@ impl Crawler {
         let o = self.options;
         let visibility = self.visibility(cx);
         let filtered_focus = self.filtered.focus_handle(cx);
-        let option =
-            |id: &'static str, label: gpui::SharedString, tip: gpui::SharedString, on: bool| {
-                Toggle::new(id)
-                    .label(label)
-                    .tooltip(tip)
-                    .checked(on)
-                    .small()
-            };
+        let pressed = icons::Pressed::of(cx);
+        let option = move |id: &'static str, icon: Lucide, tip: gpui::SharedString, on: bool| {
+            icons::option_toggle(id, icon, tip, on, pressed)
+        };
         let action_button = if self.searching {
             Button::new("stop")
                 .label(tr!("Stop"))
@@ -1263,7 +1261,9 @@ impl Crawler {
             .flex_row()
             .items_center()
             .gap_1()
-            .px_1()
+            .pl_1()
+            // Room after Follow, off the window's edge.
+            .pr_2()
             .py_1()
             .child(
                 Button::new("visibility")
@@ -1309,7 +1309,7 @@ impl Crawler {
             .child(
                 option(
                     "match-case",
-                    "Aa".into(),
+                    Lucide::CaseSensitive,
                     tr!("Match case (Alt+4)"),
                     o.match_case,
                 )
@@ -1318,14 +1318,14 @@ impl Crawler {
                 ),
             )
             .child(
-                option("regex", ".*".into(), tr!("Use regex (Alt+5)"), o.regex).on_click(
+                option("regex", Lucide::Regex, tr!("Use regex (Alt+5)"), o.regex).on_click(
                     cx.listener(|this, on: &bool, _, cx| this.toggle(|o| o.regex = *on, cx)),
                 ),
             )
             .child(
                 option(
                     "inverse",
-                    "!".into(),
+                    Lucide::Ban,
                     tr!("Inverse match (Alt+6)"),
                     o.inverse,
                 )
@@ -1336,7 +1336,7 @@ impl Crawler {
             .child(
                 option(
                     "boolean",
-                    "&|".into(),
+                    Lucide::Ampersands,
                     tr!("Combine quoted patterns with and, or, not (Alt+7)"),
                     o.boolean,
                 )
@@ -1347,7 +1347,7 @@ impl Crawler {
             .child(
                 option(
                     "auto-refresh",
-                    "⟳".into(),
+                    Lucide::RefreshCw,
                     tr!("Auto-refresh: search new lines (Alt+8)"),
                     o.auto_refresh,
                 )
@@ -1359,7 +1359,7 @@ impl Crawler {
             .child(
                 option(
                     "keep-results",
-                    tr!("Keep"),
+                    Lucide::Pin,
                     tr!("Keep these results and show the next search in a new tab (Alt+9)"),
                     self.keep_results,
                 )
@@ -1370,12 +1370,16 @@ impl Crawler {
             )
             .child(action_button)
             .child(
-                Toggle::new("follow")
-                    .label(tr!("Follow"))
-                    .tooltip(tr!("Follow the end of the file (f, F10)"))
-                    .checked(self.following)
-                    .small()
-                    .on_click(cx.listener(|this, on: &bool, _, cx| this.set_follow(*on, cx))),
+                icons::option_toggle(
+                    "follow",
+                    Lucide::ArrowDownToLine,
+                    tr!("Follow the end of the file (f, F10)"),
+                    self.following,
+                    pressed,
+                )
+                .child(tr!("Follow"))
+                .gap_1()
+                .on_click(cx.listener(|this, on: &bool, _, cx| this.set_follow(*on, cx))),
             )
     }
 }

@@ -55,7 +55,11 @@ impl Scratchpad {
 
     pub fn add_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.counter += 1;
-        let text = cx.new(|cx| TextareaState::new(window, cx));
+        let text = cx.new(|cx| {
+            TextareaState::new(window, cx).placeholder(tr!(
+                "Paste text here, or send a log view's selection with Ctrl+Z"
+            ))
+        });
         // The read-outs follow the text.
         self._subscriptions
             .push(cx.subscribe(&text, |this, _, _: &InputEvent, cx| {
@@ -166,19 +170,24 @@ type Transform = fn(&str) -> Option<String>;
 
 /// The toolbar's transformations (klogg's order).
 const TRANSFORMS: [(&str, Transform); 7] = [
-    (msg!("From base64"), scratch::from_base64),
-    (msg!("To base64"), scratch::to_base64),
-    (msg!("From hex"), scratch::from_hex),
-    (msg!("To hex"), scratch::to_hex),
-    (msg!("Decode url"), scratch::decode_url),
-    (msg!("Format json"), scratch::format_json),
-    (msg!("Format xml"), scratch::format_xml),
+    (msg!("From Base64"), scratch::from_base64),
+    (msg!("To Base64"), scratch::to_base64),
+    (msg!("From Hex"), scratch::from_hex),
+    (msg!("To Hex"), scratch::to_hex),
+    (msg!("Decode URL"), scratch::decode_url),
+    (msg!("Format JSON"), scratch::format_json),
+    (msg!("Format XML"), scratch::format_xml),
 ];
 
 impl Render for Scratchpad {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
-        let (bg, border, muted) = (theme.background, theme.border, theme.muted_foreground);
+        let (bg, border, muted, field_bg) = (
+            theme.background,
+            theme.border,
+            theme.muted_foreground,
+            theme.muted,
+        );
         let readouts = Readouts::of(&self.subject(cx));
         let toolbar = h_flex()
             .gap_1()
@@ -188,7 +197,7 @@ impl Render for Scratchpad {
                 Button::new(("transform", i))
                     .label(crate::i18n::tr(label))
                     .small()
-                    .ghost()
+                    .outline()
                     .on_click(cx.listener(move |this, _, window, cx| this.transform(f, window, cx)))
             }));
         let readout = |label: SharedString, value: String| {
@@ -203,6 +212,8 @@ impl Render for Scratchpad {
                         .rounded_md()
                         .border_1()
                         .border_color(border)
+                        // Computed, not editable: shaded like a read-only field.
+                        .bg(field_bg)
                         .text_sm()
                         .child(value),
                 )
@@ -260,8 +271,8 @@ impl Render for Scratchpad {
                             .child(readout(tr!("CRC32 hex"), readouts.crc32_hex))
                             .child(readout(tr!("CRC32 dec"), readouts.crc32_dec))
                             .child(readout(tr!("File time (UTC)"), readouts.file_time))
-                            .child(readout(tr!("Dec->Hex"), readouts.dec_to_hex))
-                            .child(readout(tr!("Hex->Dec"), readouts.hex_to_dec))
+                            .child(readout(tr!("Dec → Hex"), readouts.dec_to_hex))
+                            .child(readout(tr!("Hex → Dec"), readouts.hex_to_dec))
                             .child(readout(tr!("Time (UTC)"), readouts.time)),
                     ),
             )
@@ -388,6 +399,24 @@ mod tests {
         assert_eq!(
             cx.read_from_clipboard().and_then(|c| c.text()),
             Some("hello".into())
+        );
+    }
+
+    /// Consistent labels (issue #112).
+    #[test]
+    fn transform_labels() {
+        let labels: Vec<_> = TRANSFORMS.iter().map(|(l, _)| *l).collect();
+        assert_eq!(
+            labels,
+            [
+                "From Base64",
+                "To Base64",
+                "From Hex",
+                "To Hex",
+                "Decode URL",
+                "Format JSON",
+                "Format XML"
+            ]
         );
     }
 

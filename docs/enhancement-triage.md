@@ -885,3 +885,215 @@ scratchpad's focus. One difference from klogg, whole rows in the log views (#93)
 | 93 | Horizontal scrollbar | Shown only when a line is wider than the view, never with text wrap; only whole rows drawn |
 
 None held or rejected.
+
+---
+
+## 8. Low-effort UI enhancements from the review of 2026-12-27
+
+Date: 2026-12-27. The thirteen `UI` / `enhancement` / `low-effort` issues from the same
+review: #94, #95, #97, #99, #100, #102, #103, #104, #108, #109, #110, #111 and #112.
+Same format as section 2. The owner chose icons for #94 and the file name first for #100.
+
+---
+
+### #94 Clearer search option toggles
+
+**Now.** The search bar's toggles are text (`Aa`, `.*`, `!`, `&|`, `⟳`, `Keep`) and
+gpui-component's checked style is a faint accent background.
+
+**Change.** `icons::option_toggle`: a small icon toggle with its tooltip, and when on a
+blue border and a blue background at 18 % with blue text. Icons: CaseSensitive, Regex,
+Ban (inverse), Ampersands (boolean), RefreshCw (auto-refresh), Pin (keep results);
+Follow gets ArrowDownToLine before its label. Quick find's two toggles use it too.
+gpui-component embeds only its own icons, so `icons::AppAssets` adds the missing
+Lucide ones from `gpui-kit-assets`.
+
+**Pros.** The state reads at a glance, in light and dark. **Cons.** Icons still need the
+tooltip the first time.
+
+**klogg.** Icon tool buttons too; no difference. **Estimate.** ~1 h. **Recommendation: do it.**
+
+---
+
+### #95 Consistent search bar buttons and spacing
+
+**Now.** The history drop-down is a ghost button beside the outlined Filters button;
+Follow touches the right edge.
+
+**Change.** The history button is outlined; the bar has more padding on the right.
+
+**Pros/Cons.** Trivial. **klogg.** No equivalent. **Estimate.** ~0.1 h. **Recommendation: do it.**
+
+---
+
+### #97 Stronger highlight of the search pattern's matches
+
+**Now.** The text colour at 18 %: light gray on white, dark gray on black.
+
+**Change.** The style's cyan at 35 % (`Preferences::search_highlight`), next to quick
+find's yellow at 45 %. Checked in light and dark.
+
+**Pros.** Clearly visible, distinct from quick find. **Cons.** A colour, where gray
+didn't compete with highlighters; the translucent fill still lets them show.
+
+**klogg.** Light gray: decisions entry. **Estimate.** ~0.25 h. **Recommendation: do it.**
+
+---
+
+### #99 Make the active tab stand out
+
+**Now.** Only a slightly lighter background.
+
+**Change.** The active tab's label is semibold with a 2 px blue underline (the Tab
+component overrides borders on the tab itself, so the label carries it).
+
+**Pros/Cons.** Clear, no layout shift (inactive labels have a transparent underline).
+**klogg.** Qt's native tabs; no difference. **Estimate.** ~0.25 h. **Recommendation: do it.**
+
+---
+
+### #100 Status line: file name first, full path in a tooltip
+
+**Now.** The status line starts with the full path.
+
+**Change.** It starts with the file name (also while indexing); hovering over it shows the
+full path (`Workspace::status_path`, none for errors, downloads and extraction).
+
+**Pros.** Size, lines and encoding stay visible. **Cons.** Two files with the same name
+differ only in the tooltip (and the tab tooltip, window title).
+
+**klogg.** Full path: decisions entry. **Estimate.** ~0.5 h. **Recommendation: do it.**
+
+---
+
+### #102 Consistent dimming behind dialogs
+
+**Now.** Every dialog draws gpui-component's overlay, but the theme's overlay colour is
+nearly transparent; only About (an alert) looked dimmed.
+
+**Change.** `Preferences::apply_style` sets the theme's overlay to black at 30 % (light)
+or 50 % (dark), so every modal dialog dims the same.
+
+**Pros.** One place. **Cons.** None. **klogg.** Qt dialogs don't dim; small difference
+(decisions entry). **Estimate.** ~0.25 h. **Recommendation: do it.**
+
+---
+
+### #103 Options: disable settings that depend on another
+
+**Now.** The log levels, "Extract archives without confirmation" and the polling
+interval stay editable when the setting they depend on is off.
+
+**Change.** `options_dialog::off` says which are off; they are drawn disabled (the
+interval's label muted too). Their values are kept.
+
+**Pros/Cons.** Clear, nothing lost. **klogg.** Not checked (no klogg checkout in this
+session); a usability fix either way. **Estimate.** ~0.5 h. **Recommendation: do it.**
+
+---
+
+### #104 Options: "Default" colour swatches look like checkboxes
+
+**Now.** An unset colour shows an empty swatch.
+
+**Change.** The swatch shows the colour in use (`DefaultColors`: the match, quick-find,
+mark and selection defaults, as the log views compute them); the Default button resets
+to it and is disabled while the colour is already the default.
+
+**Pros/Cons.** The square always shows the real colour. **klogg.** Its colour buttons
+always hold a colour; no difference. **Estimate.** ~0.5 h. **Recommendation: do it.**
+
+---
+
+### #108 Highlighters and filters: list buttons and empty states
+
+**Now.** Faint text buttons in the highlighters dialog; coloured arrows, a `–` for
+removal and headers outside the list in Predefined filters; blank boxes when empty.
+
+**Change.** Small outlined icon buttons (Plus, Trash, ArrowUp, ArrowDown) with tooltips
+in both dialogs; the filter arrows are disabled on the first and last row; the
+Name/Pattern headers are inside the bordered list; an empty list says what to click.
+
+**Pros/Cons.** Consistent with the rest of the app. **klogg.** Qt icon buttons; no
+difference. **Estimate.** ~0.75 h. **Recommendation: do it.**
+
+---
+
+### #109 Color labels: sample column
+
+**Now.** Separate foreground and background swatches only.
+
+**Change.** A Sample column with the label's name in its colours (the normal text colour
+when it has no foreground, as label 9 by klogg's default), bordered.
+
+**Pros/Cons.** Label 9's "white" swatch turns out to be an unset foreground, which the
+sample makes clear. **klogg.** No sample; small addition. **Estimate.** ~0.5 h.
+**Recommendation: do it.**
+
+---
+
+### #110 Switch to file: show the file name first
+
+**Now.** Full paths.
+
+**Change.** Each row shows the tab's name in semibold, then its folder muted and cut
+with an ellipsis; the filter matches the name or the path (`switcher::Entry`). The
+favorites list uses the same rows.
+
+**Pros/Cons.** Easy to scan; renamed tabs show their name. **klogg.** A list of paths;
+small difference, not recorded (layout only). **Estimate.** ~0.5 h.
+**Recommendation: do it.**
+
+---
+
+### #111 Open from URL: example and disabled Open
+
+**Now.** An empty input with no placeholder, and Open enabled while it is empty (the
+clipboard's URL was already prefilled).
+
+**Change.** The placeholder `https://example.com/app.log`; Open (and Enter) only accept
+text that `download::parse_url` accepts (`Prompt::accept`).
+
+**Pros/Cons.** No error after a typo'd Open. **klogg.** Same dialog; no difference.
+**Estimate.** ~0.5 h. **Recommendation: do it.**
+
+---
+
+### #112 Scratchpad: button style and labels
+
+**Now.** Ghost buttons with mixed capitalisation, `->` arrows, editable-looking computed
+fields, no placeholder.
+
+**Change.** Outlined buttons "From Base64", "To Base64", "From Hex", "To Hex",
+"Decode URL", "Format JSON", "Format XML"; "Dec → Hex", "Hex → Dec"; the computed fields
+on a muted background; a placeholder saying how to fill the text.
+
+**Pros/Cons.** Trivial. **klogg.** Same tools; no difference. **Estimate.** ~0.25 h.
+**Recommendation: do it.**
+
+---
+
+### Outcome (2026-12-27)
+
+All thirteen done, with tests where they can see the change (labels, empty hints,
+samples, default colours, disabled settings, the URL prompt, the switcher filter, the
+style defaults, the bundled icons) and checked in Xvfb. The user guide is updated; the
+match colour, the file name first and the dimming are in `docs/decisions.md`.
+
+| # | Issue | What was done |
+|---|---|---|
+| 94 | Search option toggles | Icon toggles with a blue frame and background when on; Follow has an icon |
+| 95 | Search bar buttons | History button outlined like Filters; padding after Follow |
+| 97 | Match highlight | Light blue (cyan at 35 %) by default |
+| 99 | Active tab | Semibold label with a blue underline |
+| 100 | Status line | File name first, full path in a tooltip |
+| 102 | Dialog dimming | Every dialog dims the window (30 % light, 50 % dark) |
+| 103 | Dependent options | Log levels, extract without asking and the interval greyed out while off |
+| 104 | Default colours | Swatches show the colour in use; Default resets, disabled when already default |
+| 108 | List buttons | Icon buttons with tooltips, arrows disabled at the ends, headers in the list, empty hints |
+| 109 | Label sample | Sample column in the label's colours |
+| 110 | Switch to file | Name in bold, folder muted; filter on both |
+| 111 | Open from URL | Placeholder; Open disabled until the text is a URL |
+| 112 | Scratchpad | Outlined buttons, consistent labels, read-only look, placeholder |
+
+None held or rejected.
