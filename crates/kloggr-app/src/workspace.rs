@@ -22,7 +22,7 @@ use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::menu::{AppMenuBar, ContextMenuExt};
 use gpui_component::tab::{Tab as GuiTab, TabBar};
 use gpui_component::tooltip::Tooltip;
-use gpui_component::{ActiveTheme, GlobalState, Sizable, TitleBar, WindowExt};
+use gpui_component::{ActiveTheme, GlobalState, Sizable, WindowExt};
 use kloggr_core::file::OpenError;
 use kloggr_core::settings::{FileContext, OpenFile, Session, WindowFiles, WindowGeometry};
 use kloggr_core::{Encoding, IndexProgress, LogFile, OpenOptions, encoding};
@@ -1337,11 +1337,16 @@ impl Workspace {
         cx.notify();
     }
 
-    fn update_title(&self, window: &mut Window) {
+    /// The window's title: the current file, then the app's name.
+    fn title(&self) -> String {
         match self.tabs.get(self.active) {
-            Some(tab) => window.set_window_title(&format!("{} — kloggr", file_name(&tab.path))),
-            None => window.set_window_title("kloggr"),
+            Some(tab) => format!("{} — kloggr", file_name(&tab.path)),
+            None => "kloggr".into(),
         }
+    }
+
+    fn update_title(&self, window: &mut Window) {
+        window.set_window_title(&self.title());
     }
 
     /// Closes tab `index`; the next one, or else the previous one, becomes
@@ -2044,22 +2049,23 @@ impl Render for Workspace {
             )
             .on_drop(cx.listener(Self::drop_paths))
             .drag_over::<ExternalPaths>(move |style, _, _, _| style.bg(drop_bg))
-            // Linux: our title bar, with the menus and the window controls.
-            // Windows: the native title bar, then the menus. macOS: the menus
-            // are in the screen's menu bar, so nothing above the tabs.
-            .map(|this| match self.menu_bar.clone() {
-                Some(menus) if crate::OWN_TITLE_BAR => this.child(
-                    TitleBar::new().child(div().flex_1().flex().items_center().child(menus)),
-                ),
-                Some(menus) => this.child(
+            // Linux: our title bar with the icon, the title and the window
+            // controls; Windows and macOS: the native one. Then the menus on
+            // their own row, except on macOS where they are in the screen's
+            // menu bar.
+            .when(crate::OWN_TITLE_BAR, |this| {
+                this.child(crate::title_bar(self.title()))
+            })
+            .when_some(self.menu_bar.clone(), |this, menus| {
+                this.child(
                     div()
                         .h(px(32.))
                         .px_1()
+                        .flex_none()
                         .border_b_1()
                         .border_color(border)
                         .child(menus),
-                ),
-                None => this,
+                )
             })
             .children(self.render_tabs(cx))
             .child(div().flex_1().min_h_0().child(content))
