@@ -34,7 +34,7 @@ before then, but don't add to it.
    **Change:** what to do.
    **Pros:** …
    **Cons:** …
-   **klogg:** what klogg does; a difference needs a `docs/decisions.md` entry.
+   **klogg:** what klogg does; a difference needs a decision entry (`docs/decisions/`).
    **Estimate:** effort, and what makes it so.
    **Recommendation:** do / hold / reject, and why.
 
@@ -90,8 +90,10 @@ owner before that part is built; record the answer on the issue.
   Lessons section of `CLAUDE.md` for modifiers and `debug_selector`).
 - `tr!` for each new string, then
   `KLOGGR_UPDATE_TEMPLATE=1 cargo test -p kloggr-app template`.
-- `docs/user-guide.md` for each user-visible change; a `docs/decisions.md` entry (newest
-  first, under the `---`) for each difference from klogg; grouped small ones are fine.
+- `docs/user-guide.md` for each user-visible change; a decision file for each difference
+  from klogg, `docs/decisions/yyyyMMdd-hhmmss-topic.md` (UTC time; grouped small ones are
+  fine), then `KLOGGR_UPDATE_DECISIONS=1 cargo test -p kloggr-core --test decisions_index`
+  to regenerate the `docs/decisions.md` index (how-to at the top of that file).
 - Check visible behaviour and shortcuts in the real app under Xvfb (`CLAUDE.md`, Visual
   check), including `xdotool windowfocus` before testing modifier keys.
 
@@ -111,7 +113,8 @@ PR description as held or rejected.
 
 - Commit (attribution lines from the session's instructions), push the branch.
 - If master moved (e.g. the previous batch's PR merged), merge or rebase on it and keep both
-  sides' entries in `docs/decisions.md` and the template (regenerate it).
+  sides in the template and the `docs/decisions.md` index (regenerate both; decision
+  files themselves don't conflict).
 - Put the implemented issues and the PR in the milestone (`-F milestone=1` for v0.5.0).
 - PR to `master` with a `Closes #N` line per implemented issue, an outcome table (each
   issue: done, held or rejected, and what changed) and what was checked. Don't merge it.

@@ -17,7 +17,7 @@ stays GPLv3. Keep klogg's copyright notices where code is translated closely.
 | kloggr user guide | `docs/user-guide.md` | Shown by Help > Documentation; update it with each user-visible change |
 | klogg issue review | `docs/klogg-issues.md` | Which klogg open issues were checked (up to which number) and the kloggr issue filed for each; continue from there |
 | Issue triage | labels and a triage comment on each issue (`docs/enhancement-triage.md` is frozen, for issues triaged before 2026-12-27) | Why an issue has its category and effort, its analysis and recommendation; how to triage: `.claude/skills/issue-batch/SKILL.md` |
-| kloggr decisions | `docs/decisions.md` | Deliberate differences from klogg and why. Read before changing a behavior to match klogg, and add an entry for each new difference |
+| kloggr decisions | `docs/decisions.md` (index), one file per decision in `docs/decisions/` | Deliberate differences from klogg and why. Read before changing a behavior to match klogg, and add an entry for each new difference (how-to at the top of the index) |
 | klogg test data | `~/dev/klogg/test_data`, `~/dev/klogg/tests` | Port the test cases, reuse the sample files |
 | dbdelve | https://github.com/ShayanAbbas1/dbdelve (GPL-3.0, GPUI) | Working GPUI app: bootstrap, keymaps, theming, virtualized grids, Linux packaging, its `AGENTS.md` GPUI rules |
 | gpui-component | https://github.com/longbridge/gpui-component | Widgets: dock, tabs, table, inputs, menus. Read its examples |
@@ -106,7 +106,7 @@ pkill -x kloggr                                            # not `pkill -f`: it 
 ```
 
 Simulated keystrokes in `gpui::test` don't go through the platform's key translation:
-check new shortcuts in the real app too (see the color-label entry in `docs/decisions.md`).
+check new shortcuts in the real app too (see `docs/decisions/20261110-070215-color-label-keys-on-linux-are-also-bound-to-the.md`).
 
 - Xvfb has no window manager, so the window never gets X focus: keys still arrive, but
   modifier changes (`on_modifiers_changed`, e.g. releasing Ctrl) don't. First run
@@ -251,7 +251,10 @@ Optional:
 - Errors: `thiserror` in `kloggr-core`, `anyhow` at the app boundary.
 - Every core feature ports the relevant klogg tests or behaviors and adds unit tests.
 - When behavior is unclear, check what klogg does in `~/dev/klogg` before inventing.
-- Record every deliberate difference from klogg in `docs/decisions.md` (date, klogg, kloggr, why).
+- Record every deliberate difference from klogg as a file in `docs/decisions/`
+  (`yyyyMMdd-hhmmss-topic.md`, UTC; klogg, kloggr, why, code), then regenerate the
+  `docs/decisions.md` index with
+  `KLOGGR_UPDATE_DECISIONS=1 cargo test -p kloggr-core --test decisions_index`.
 - Every user-visible string goes through `tr!("…")` (or `msg!` in constants, translated with
   `i18n::tr` where shown); regenerate the template with
   `KLOGGR_UPDATE_TEMPLATE=1 cargo test -p kloggr-app template` (`docs/translating.md`).
