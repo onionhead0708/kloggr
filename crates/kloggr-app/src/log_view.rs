@@ -2200,8 +2200,8 @@ impl Element for LogElement {
     ) -> Frame {
         let metrics = Metrics::new(window, cx);
         let (fg, muted) = {
-            let theme = cx.theme();
-            (theme.foreground, theme.muted_foreground)
+            let colors = Preferences::view_colors(cx);
+            (colors.text, colors.muted)
         };
         let hitbox = window.insert_hitbox(bounds, HitboxBehavior::Normal);
         let focused = self.view.read(cx).focus.is_focused(window);
@@ -2597,11 +2597,12 @@ impl Element for LogElement {
         window: &mut Window,
         cx: &mut App,
     ) {
+        let colors = Preferences::view_colors(cx);
         let theme = cx.theme();
         let (bg, gutter_bg, border, selection, selection_unfocused, track, thumb) = (
-            theme.background,
-            theme.muted,
-            theme.border,
+            colors.background,
+            colors.gutter,
+            colors.border,
             Preferences::selection(theme.selection, cx),
             Preferences::selection(theme.selection, cx).opacity(0.5),
             theme.scrollbar,
@@ -2609,7 +2610,7 @@ impl Element for LogElement {
         );
         let marked_bg = Preferences::marked_line(theme.blue, cx);
         let found_bg = Preferences::quickfind_highlight(theme.yellow, cx);
-        let fg = theme.foreground;
+        let fg = colors.text;
         let search_bg = Preferences::search_highlight(theme.cyan, cx);
         let bullet_colors = BulletColors {
             matched: theme.red,
@@ -3563,6 +3564,36 @@ mod tests {
             let chosen = Preferences::selection(selection, cx);
             assert!((chosen.a - 128. / 255.).abs() < 1e-3, "{chosen:?}");
         });
+    }
+
+    /// The views' background and text colours (#37): the theme's, else the
+    /// options', with a gutter a little off the background.
+    #[gpui::test]
+    fn view_colours(cx: &mut TestAppContext) {
+        let (_view, cx) = open(cx, "view-colours.log", &numbered(3));
+        cx.update(|_, cx| {
+            let theme = cx.theme();
+            let colors = Preferences::view_colors(cx);
+            assert_eq!(colors.background, theme.background);
+            assert_eq!(colors.gutter, theme.muted);
+            assert_eq!(colors.border, theme.border);
+            assert_eq!(colors.text, theme.foreground);
+            assert_eq!(colors.muted, theme.muted_foreground);
+        });
+        let set = |cx: &mut VisualTestContext, bg: &str, fg: &str| {
+            cx.update(|window, cx| {
+                let mut options = Preferences::get(cx).clone();
+                options.view.view_background = kloggr_core::highlight::Color::parse(bg);
+                options.view.view_foreground = kloggr_core::highlight::Color::parse(fg);
+                Preferences::set(options, Some(window), cx);
+            });
+            cx.update(|_, cx| Preferences::view_colors(cx))
+        };
+        let dark = set(cx, "#1e1e1e", "#d4d4d4");
+        assert!(dark.background.l < 0.15 && dark.gutter.l > dark.background.l);
+        assert!(dark.text.l > 0.8 && dark.muted.a < 1.);
+        let light = set(cx, "#fffff0", "#000000");
+        assert!(light.gutter.l < light.background.l);
     }
 
     #[gpui::test]

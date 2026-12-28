@@ -106,17 +106,21 @@ characters where they are drawn.
 
 ## Searching
 
-Type a pattern in the search bar and press Enter. The buttons next to it
-choose how the pattern is read; a button that is on has a blue frame and
-background, and its tooltip names it:
+Type a pattern in the search bar and press Enter. From left to right, as in
+klogg, the bar has: the menu of the lines shown below (see Marks), the
+option buttons, **Filters**, the search box with its recent searches, **✕**
+(clear the search box; the results stay), **Search** (Stop while a search
+runs) and **Pin**; then kloggr's **Exclude** button and **Follow**. The
+option buttons choose how the pattern is read; a button that is on has a
+blue frame and background, and its tooltip names it:
 
 | Button | Meaning | Key |
 |---|---|---|
 | Aa | Case sensitive | Alt+4 |
 | .\* | Regular expression (otherwise plain text) | Alt+5 |
-| ⊘ (crossed circle) | Inverse: show the lines that do *not* match | Alt+6 |
+| ≠ | Inverse: show the lines that do *not* match | Alt+6 |
 | && | Boolean combinations (see below) | Alt+7 |
-| ⟳ (circular arrows) | Auto-refresh: search new lines as the file grows | Alt+8 |
+| Circular arrow with clock hands | Auto-refresh: search new lines as the file grows | Alt+8 |
 | Pin | Keep results: the next search opens a new results tab | Alt+9 |
 | Funnel with a cross | Exclude: shows a second field under the search box | |
 
@@ -409,7 +413,11 @@ it. Ctrl+N adds a tab; the text of the current tab has the keyboard focus.
   numbers, and hiding ANSI colour
   sequences (`ESC[…m`) that some programs write for terminals; the tabs'
   close buttons and Ctrl+Tab order; the colours of marks and of the
-  selection.
+  selection. **Background** and **Text colour** set the colours of both
+  log views (the gutter and its border follow the background); they are one
+  pair whatever the style, so a set background doesn't change when you
+  switch between light and dark. Highlighters still colour the lines on top
+  of it.
 - **File**: follow on scrolling past the end, archive extraction, the
   number of recent files, the encoding of new files, the external editor of
   **Edit > Open in Editor**, and how files are watched for changes

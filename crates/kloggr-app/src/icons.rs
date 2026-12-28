@@ -1,5 +1,6 @@
-//! The app's icons: gpui-component's default set, plus the Lucide icons
-//! listed here (only those are embedded in the binary).
+//! The app's icons: gpui-component's default set, the Lucide icons listed
+//! here (only those are embedded in the binary), and kloggr's own icons
+//! ([`KloggrIcon`], `assets/icons/kloggr/`).
 
 use std::borrow::Cow;
 
@@ -24,6 +25,54 @@ gpui_kit_assets::icon_assets!(
         ClipboardPaste
     ]
 );
+
+/// Icons drawn for kloggr (the search bar's, like klogg's but not its
+/// images), in `assets/icons/kloggr/`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KloggrIcon {
+    Search,
+    Follow,
+    MatchCase,
+    Regex,
+    Inverse,
+    AutoRefresh,
+}
+
+impl KloggrIcon {
+    pub const ALL: [Self; 6] = [
+        Self::Search,
+        Self::Follow,
+        Self::MatchCase,
+        Self::Regex,
+        Self::Inverse,
+        Self::AutoRefresh,
+    ];
+
+    fn file(self) -> (&'static str, &'static [u8]) {
+        macro_rules! svg {
+            ($name:literal) => {
+                (
+                    concat!("icons/kloggr/", $name, ".svg"),
+                    include_bytes!(concat!("../assets/icons/kloggr/", $name, ".svg")),
+                )
+            };
+        }
+        match self {
+            Self::Search => svg!("search"),
+            Self::Follow => svg!("follow"),
+            Self::MatchCase => svg!("match-case"),
+            Self::Regex => svg!("regex"),
+            Self::Inverse => svg!("inverse"),
+            Self::AutoRefresh => svg!("auto-refresh"),
+        }
+    }
+}
+
+impl gpui_component::IconNamed for KloggrIcon {
+    fn path(self) -> SharedString {
+        self.file().0.into()
+    }
+}
 
 pub use gpui_kit_assets::IconName as Lucide;
 
@@ -66,6 +115,9 @@ pub struct AppAssets;
 
 impl AssetSource for AppAssets {
     fn load(&self, path: &str) -> gpui::Result<Option<Cow<'static, [u8]>>> {
+        if let Some(icon) = KloggrIcon::ALL.iter().find(|i| i.file().0 == path) {
+            return Ok(Some(Cow::Borrowed(icon.file().1)));
+        }
         if let Some(bytes) = ExtraIcons.load(path)? {
             return Ok(Some(bytes));
         }
@@ -75,6 +127,13 @@ impl AssetSource for AppAssets {
     fn list(&self, path: &str) -> gpui::Result<Vec<SharedString>> {
         let mut paths = gpui_kit_assets::Assets.list(path)?;
         paths.extend(ExtraIcons.list(path)?);
+        paths.extend(
+            KloggrIcon::ALL
+                .iter()
+                .map(|i| i.file().0)
+                .filter(|p| p.starts_with(path))
+                .map(SharedString::from),
+        );
         paths.sort();
         paths.dedup();
         Ok(paths)
@@ -109,6 +168,15 @@ mod tests {
         ] {
             let path = icon.path();
             assert!(AppAssets.load(&path).unwrap().is_some(), "{path}");
+        }
+        for icon in KloggrIcon::ALL {
+            use gpui_component::IconNamed as _;
+            let path = icon.path();
+            let svg = AppAssets.load(&path).unwrap().expect(&path);
+            assert!(
+                std::str::from_utf8(&svg).unwrap().contains("<svg"),
+                "{path}"
+            );
         }
     }
 }
