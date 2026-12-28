@@ -15,11 +15,17 @@
 //! indexing (klogg: `stopLoading`). Indexing shows its progress in the status
 //! line.
 //!
-//! In follow mode both views stay at the bottom. Scrolling up or jumping
-//! elsewhere leaves it; Shift+G or scrolling down at the bottom comes back.
+//! In follow mode both views stay at the bottom. Scrolling one of them up or
+//! jumping elsewhere in it stops that view tailing, while the file is still
+//! followed and the other view goes on; that view tails again at the bottom
+//! or with Shift+G (#49). `f`, F10 and the Follow button turn following the
+//! file on and off. Without it, Shift+G or scrolling down at the bottom
+//! starts following.
 
 use crate::msg;
 use std::sync::Arc;
+
+use gpui::{Focusable as _, Window};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use gpui::{Context, Task, actions};
@@ -32,7 +38,18 @@ use crate::crawler::{self, Crawler, CrawlerEvent, SearchInfo};
 use crate::preferences::Preferences;
 use crate::shortcuts::Shortcut;
 
-actions!(follow, [ToggleFollow, Reload, Stop]);
+actions!(
+    follow,
+    [
+        ToggleFollow,
+        Reload,
+        Stop,
+        InsertSeparator,
+        PreviousSeparator,
+        NextSeparator,
+        ClearSeparators
+    ]
+);
 
 /// klogg: `MainWindowFollowFile` (F and F10), `MainWindowReload`
 /// (`QKeySequence::Refresh`) and `MainWindowStop` (`QKeySequence::Cancel`).
@@ -58,6 +75,29 @@ pub fn shortcuts() -> Vec<Shortcut> {
             None,
             &["escape"],
             Stop,
+        ),
+        // kloggr (#48): a line under the last line, to see what comes next.
+        Shortcut::new(
+            "crawler.insert_separator",
+            msg!("Insert separator"),
+            Some(crawler::CONTEXT),
+            &["secondary-enter"],
+            InsertSeparator,
+        ),
+        // Next to the marks' `[` `]`.
+        Shortcut::new(
+            "logview.next_separator",
+            msg!("Jump to next separator"),
+            Some(crate::log_view::CONTEXT),
+            &["}"],
+            NextSeparator,
+        ),
+        Shortcut::new(
+            "logview.prev_separator",
+            msg!("Jump to previous separator"),
+            Some(crate::log_view::CONTEXT),
+            &["{"],
+            PreviousSeparator,
         ),
     ]
 }
@@ -350,6 +390,7 @@ impl Crawler {
         }
         let following = self.following;
         self.set_follow(following, cx);
+        self.set_separators(Arc::default(), cx);
         self.info = SearchInfo::default();
         match self.last_pattern.clone() {
             Some(pattern) if keep || self.options.auto_refresh => self.run(pattern, cx),
@@ -443,6 +484,67 @@ impl Crawler {
         if self.options.auto_refresh && !self.is_searching() && log.byte_len() > bytes {
             self.run_from(pattern, Some(lines.saturating_sub(1)), cx);
         }
+    }
+
+    /// A view stopped or started tailing (it left the bottom, or came back
+    /// to it). Only a view coming back while the file isn't followed starts
+    /// following the file (klogg: Shift+G at the bottom, scrolling down
+    /// there); otherwise the file stays followed and the other view goes on
+    /// tailing (#49; klogg stops following the file).
+    pub(crate) fn view_follow_changed(&mut self, on: bool, cx: &mut Context<Self>) {
+        if on && !self.following {
+            self.set_follow(true, cx);
+        }
+    }
+
+    /// Inserts a separator under the last line (#48): a line drawn in both
+    /// views, to tell what comes after. Only on screen: the file isn't
+    /// changed, and separators go when the tab closes or the file is
+    /// replaced.
+    pub(crate) fn insert_separator(&mut self, cx: &mut Context<Self>) {
+        let Some(last) = self
+            .log
+            .as_ref()
+            .and_then(|l| l.line_count().checked_sub(1))
+        else {
+            return;
+        };
+        if self.separators.contains(&last) {
+            return;
+        }
+        let mut separators = self.separators.to_vec();
+        separators.push(last);
+        separators.sort_unstable();
+        self.set_separators(separators.into(), cx);
+    }
+
+    /// View > Clear Separators, and a replaced file.
+    pub(crate) fn set_separators(&mut self, separators: Arc<[usize]>, cx: &mut Context<Self>) {
+        self.separators = separators;
+        let views =
+            std::iter::once(self.main.clone()).chain(self.results.iter().map(|r| r.view.clone()));
+        for view in views {
+            let separators = self.separators.clone();
+            view.update(cx, |v, cx| v.set_separators(separators, cx));
+        }
+        cx.notify();
+    }
+
+    /// Jumps to the next or previous separator in the focused view (the
+    /// main one when the focus is elsewhere, e.g. on the search bar).
+    pub(crate) fn jump_to_separator(
+        &mut self,
+        next: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let filtered_focus = self.filtered.focus_handle(cx);
+        let view = if filtered_focus.contains_focused(window, cx) {
+            self.filtered.clone()
+        } else {
+            self.main.clone()
+        };
+        view.update(cx, |v, cx| v.jump_to_separator(next, cx));
     }
 
     /// Turns follow mode on or off in both views (klogg: `followSet`).

@@ -27,6 +27,8 @@ changes, and say in the new one which entry it replaces.
 <!-- The list below is generated from docs/decisions/: don't edit it by hand. -->
 
 - [20261228-140000](decisions/20261228-140000-highlighter-sets-per-file-and-color-lines.md) Highlighter sets chosen per file, and color lines
+- [20261228-121456](decisions/20261228-121456-separators-while-following.md) Separators while following, and icon buttons in the search bar
+- [20261228-121455](decisions/20261228-121455-each-view-tails-while-the-file-is-followed.md) Each view tails on its own while the file is followed
 - [20261228-004144](decisions/20261228-004144-context-lines-around-matches.md) Context lines around matches
 - [20261228-003230](decisions/20261228-003230-log-view-background-and-text-colours.md) Log view background and text colours
 - [20261228-003229](decisions/20261228-003229-search-bar-in-klogg-s-order-with-kloggr-s-own-icons.md) Search bar in klogg's order, with kloggr's own icons

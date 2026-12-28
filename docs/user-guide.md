@@ -110,9 +110,11 @@ Type a pattern in the search bar and press Enter. From left to right, as in
 klogg, the bar has: the menu of the lines shown below (see Marks), the
 context lines (see below), the option buttons, **Filters**, the search box with its recent searches, **✕**
 (clear the search box; the results stay), **Search** (Stop while a search
-runs) and **Pin**; then kloggr's **Exclude** button and **Follow**. The
+runs) and **Pin**; then kloggr's **Exclude** button, **Follow** and the
+three separator buttons (see Live files). The buttons are icons; each one's
+tooltip names it. The
 option buttons choose how the pattern is read; a button that is on has a
-blue frame and background, and its tooltip names it:
+blue frame and background:
 
 | Button | Meaning | Key |
 |---|---|---|
@@ -271,6 +273,7 @@ find box, Ctrl+C, Ctrl+X and Ctrl+V copy, cut and paste its text.
 | Ctrl+L | go to line… |
 | `f`, F10 | follow the end of the file (like `tail -f`) |
 | `m`, `[`, `]` | mark, previous mark, next mark |
+| Ctrl+Enter, `{`, `}` | insert a separator, previous separator, next separator |
 | `+` / `-` | make the main view bigger or smaller |
 | `w` | text wrap |
 | Space | switch between the main and filtered views |
@@ -295,9 +298,24 @@ with auto-refresh on, they are searched too. When a file is truncated,
 rewritten or rotated, kloggr indexes it again and drops the marks and
 search results. Checking at an interval looks at the file every second by default.
 
-`f` follows the end of the file as it grows. Scrolling up stops following;
-scrolling down at the end, or Shift+G, starts again (**Options > File** can
-turn off the scrolling part).
+`f` (or the **Follow** button) follows the end of the file as it grows; the
+button shows whether the file is followed. While it is, each view stays at
+the end and shows the new lines. Scrolling one view up, or moving it to
+another line (a click on a match moves the main view), leaves that view
+where it is while the other one goes on showing the new lines; scrolling it
+back to the end, or Shift+G, makes it follow again. `f` again stops
+following the file. When the file isn't followed, scrolling down at the end,
+or Shift+G at the end, starts following (**Options > File** can turn off the
+scrolling part).
+
+A **separator** marks a moment while following: **Ctrl+Enter** (Cmd+Enter
+on macOS), the separator button in the search bar or **View > Insert
+Separator** draws a green line under the current last line, in both views
+and on the overview bar, so the lines written after it stand out. `}` and `{`
+(or the arrow buttons next to it) go to the line after the next or previous
+separator. Separators are only on screen: the file isn't changed, and they
+go when the tab is closed, with **View > Clear Separators**, or when the file
+is replaced.
 
 **View > Reload** (F5) indexes the file again, keeping the marks on lines
 the file still has and running the last search again. **View > Stop** (Esc)

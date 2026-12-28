@@ -45,12 +45,12 @@ impl Results {
                 |this, _, event: &LogViewEvent, window, cx| match event {
                     &LogViewEvent::LineSelected(line) => {
                         // klogg: `jumpToMatchingLine`, which also stops
-                        // following.
+                        // following; here only the main view stops
+                        // tailing, and the file is still followed (#49).
                         this.current_line = line;
-                        this.set_follow(false, cx);
                         this.main.update(cx, |v, cx| v.show_line_match(line, cx));
                     }
-                    &LogViewEvent::FollowChanged(on) => this.set_follow(on, cx),
+                    &LogViewEvent::FollowChanged(on) => this.view_follow_changed(on, cx),
                     LogViewEvent::ColorLabel(op, text) => this.color_label(*op, text, cx),
                     LogViewEvent::ColorLines(op, lines) => this.color_lines_op(*op, lines, cx),
                     LogViewEvent::FreezeChanged(_) => cx.emit(CrawlerEvent::FrozenChanged),
@@ -102,6 +102,7 @@ impl Crawler {
         let log = self.log.clone();
         let chosen: Option<Arc<[String]>> = self.highlighter_sets().map(Arc::from);
         let lines = Arc::new(self.color_lines.clone());
+        let separators = self.separators.clone();
         let view = cx.new(|cx| {
             let mut v = LogView::filtered(cx);
             v.set_filter(filter.clone(), cx);
@@ -109,6 +110,7 @@ impl Crawler {
             v.set_freeze(freeze, cx);
             v.set_highlighter_sets(chosen, cx);
             v.set_color_lines(lines, cx);
+            v.set_separators(separators, cx);
             v
         });
         let results = Results::new(filter, view, window, cx);
