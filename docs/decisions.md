@@ -29,6 +29,7 @@ changes, and say in the new one which entry it replaces.
 - [20261228-004144](decisions/20261228-004144-context-lines-around-matches.md) Context lines around matches
 - [20261228-003230](decisions/20261228-003230-log-view-background-and-text-colours.md) Log view background and text colours
 - [20261228-003229](decisions/20261228-003229-search-bar-in-klogg-s-order-with-kloggr-s-own-icons.md) Search bar in klogg's order, with kloggr's own icons
+- [20261228-001825](decisions/20261228-001825-highlighters-copy-paste-built-in-sets-and-sets-by-file-name.md) Highlighters: copy and paste, built-in sets, sets chosen by file name
 - [20261227-234941](decisions/20261227-234941-an-exclude-field-in-the-search-bar.md) An Exclude field in the search bar
 - [20261227-234940](decisions/20261227-234940-boolean-searches-accept-words-without-quotes.md) Boolean searches accept words without quotes
 - [20261227-173527](decisions/20261227-173527-right-click-selects-quick-find-count-highlighter.md) Right click selects, quick-find count, highlighter defaults, empty window

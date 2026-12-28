@@ -126,6 +126,7 @@ fn main() {
         // Options first: they bind the shortcuts.
         preferences::Preferences::init(config_dir.clone(), cx);
         cx.bind_keys(scratchpad::key_bindings());
+        cx.bind_keys(highlighters_dialog::key_bindings());
         preferences::Preferences::apply_style(None, cx);
         highlighters::Highlighters::init(config_dir.clone(), cx);
         saved_searches::SavedSearches::init(config_dir.clone(), cx);
