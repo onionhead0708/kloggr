@@ -1,0 +1,40 @@
+# Built-in highlighter set: HTTP access logs (common and combined format,
+# nginx and Apache): client address, method, and status by class.
+name = "HTTP access log"
+file_patterns = ["**/*access*.log*", "**/access_log*"]
+
+[[highlighters]]
+pattern = '^([0-9a-fA-F.:]+) '
+match_only = true
+fore_color = "#000000"
+back_color = "#ffe8a1"
+
+[[highlighters]]
+pattern = '"(GET|POST|PUT|DELETE|PATCH|HEAD|OPTIONS|CONNECT|TRACE) '
+match_only = true
+fore_color = "#000000"
+back_color = "#e6d5ff"
+
+[[highlighters]]
+pattern = '" (5\d\d) '
+match_only = true
+fore_color = "#ffffff"
+back_color = "#b00020"
+
+[[highlighters]]
+pattern = '" (4\d\d) '
+match_only = true
+fore_color = "#000000"
+back_color = "#ffd88a"
+
+[[highlighters]]
+pattern = '" (3\d\d) '
+match_only = true
+fore_color = "#000000"
+back_color = "#a8e0ff"
+
+[[highlighters]]
+pattern = '" (2\d\d) '
+match_only = true
+fore_color = "#000000"
+back_color = "#cfe8cf"

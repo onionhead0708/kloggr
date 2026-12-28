@@ -103,6 +103,7 @@ fn read_set(ini: &Ini, prefix: &str) -> Option<HighlighterSet> {
             .unwrap_or_else(|| "Highlighters set".into()),
         id: ini.string(&key("id")).unwrap_or_else(new_id),
         highlighters,
+        file_patterns: Vec::new(),
     })
 }
 
@@ -188,8 +189,14 @@ impl HighlighterSets {
     /// or name is already present (`importHighlighters`). Returns how many
     /// were added.
     pub fn merge_imported(&mut self, imported: HighlighterSets) -> usize {
+        self.merge_sets(imported.sets)
+    }
+
+    /// As [`merge_imported`](Self::merge_imported), for sets read from any
+    /// format ([`import_text`](super::import_text)).
+    pub fn merge_sets(&mut self, sets: Vec<HighlighterSet>) -> usize {
         let mut added = 0;
-        for set in imported.sets {
+        for set in sets {
             let known = self
                 .sets
                 .iter()
