@@ -76,6 +76,8 @@ pub struct OptionsEditor {
     quickfind_color: Entity<ColorPickerState>,
     mark_color: Entity<ColorPickerState>,
     selection_color: Entity<ColorPickerState>,
+    view_background: Entity<ColorPickerState>,
+    view_foreground: Entity<ColorPickerState>,
     shortcuts: Vec<ShortcutRow>,
     /// Filters the Shortcuts tab on the action or the key (issue #106).
     shortcut_filter: Entity<InputState>,
@@ -184,6 +186,18 @@ impl OptionsEditor {
         );
         let mark_color = picker(options.view.mark_color, defaults.mark, window, cx);
         let selection_color = picker(options.view.selection_color, defaults.selection, window, cx);
+        let view_background = picker(
+            options.view.view_background,
+            defaults.background,
+            window,
+            cx,
+        );
+        let view_foreground = picker(
+            options.view.view_foreground,
+            defaults.foreground,
+            window,
+            cx,
+        );
         // klogg's table is sorted by action name.
         let mut shortcuts: Vec<ShortcutRow> = shortcuts::all()
             .into_iter()
@@ -220,6 +234,16 @@ impl OptionsEditor {
                 this.options.view.selection_color = c.map(to_color);
                 cx.notify();
             }),
+            cx.subscribe(&view_background, |this, _, e: &ColorPickerEvent, cx| {
+                let ColorPickerEvent::Change(c) = e;
+                this.options.view.view_background = c.map(to_color);
+                cx.notify();
+            }),
+            cx.subscribe(&view_foreground, |this, _, e: &ColorPickerEvent, cx| {
+                let ColorPickerEvent::Change(c) = e;
+                this.options.view.view_foreground = c.map(to_color);
+                cx.notify();
+            }),
         ];
         Self {
             options,
@@ -235,6 +259,8 @@ impl OptionsEditor {
             quickfind_color,
             mark_color,
             selection_color,
+            view_background,
+            view_foreground,
             shortcuts,
             shortcut_filter,
             error: None,
@@ -793,6 +819,24 @@ impl OptionsEditor {
                     }))
                     .into_any_element(),
             ))
+            // One pair whatever the style (#37): a set colour doesn't follow
+            // the light/dark switch.
+            .child(self.color_row(
+                "view-background-default",
+                tr!("Background"),
+                &self.view_background,
+                |o| &mut o.view.view_background,
+                |d| d.background,
+                cx,
+            ))
+            .child(self.color_row(
+                "view-foreground-default",
+                tr!("Text colour"),
+                &self.view_foreground,
+                |o| &mut o.view.view_foreground,
+                |d| d.foreground,
+                cx,
+            ))
             .child(self.check(
                 "overview",
                 tr!("Show the overview bar"),
@@ -1276,6 +1320,8 @@ struct DefaultColors {
     quickfind: Hsla,
     mark: Hsla,
     selection: Hsla,
+    background: Hsla,
+    foreground: Hsla,
 }
 
 impl DefaultColors {
@@ -1288,6 +1334,8 @@ impl DefaultColors {
             quickfind: theme.yellow.opacity(crate::preferences::QUICKFIND_OPACITY),
             mark: theme.blue,
             selection: theme.selection,
+            background: theme.background,
+            foreground: theme.foreground,
         }
     }
 }
@@ -1409,6 +1457,15 @@ mod tests {
             assert_eq!(e.mark_color.read(cx).value(), Some(defaults.mark));
             assert_eq!(e.selection_color.read(cx).value(), Some(defaults.selection));
             assert_eq!(e.quickfind_color.read(cx).value(), Some(defaults.quickfind));
+            assert_eq!(
+                e.view_background.read(cx).value(),
+                Some(defaults.background)
+            );
+            assert_eq!(
+                e.view_foreground.read(cx).value(),
+                Some(defaults.foreground)
+            );
+            assert_eq!(e.options.view.view_background, None);
         });
     }
 

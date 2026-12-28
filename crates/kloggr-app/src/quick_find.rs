@@ -24,7 +24,7 @@ use kloggr_core::{Cancelled, Position};
 
 use crate::background;
 use crate::crawler::{self, Crawler};
-use crate::icons::{self, Lucide};
+use crate::icons;
 use crate::log_view::{self, LogView};
 use crate::preferences::Preferences;
 use crate::shortcuts::Shortcut;
@@ -684,7 +684,7 @@ impl Crawler {
             .child(
                 icons::option_toggle(
                     "qf-match-case",
-                    Lucide::CaseSensitive,
+                    icons::KloggrIcon::MatchCase,
                     tr!("Match case"),
                     qf.match_case,
                     icons::Pressed::of(cx),
@@ -697,7 +697,7 @@ impl Crawler {
             .child(
                 icons::option_toggle(
                     "qf-regex",
-                    Lucide::Regex,
+                    icons::KloggrIcon::Regex,
                     tr!("Use regex"),
                     qf.regex,
                     icons::Pressed::of(cx),
