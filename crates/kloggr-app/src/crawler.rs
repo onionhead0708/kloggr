@@ -3151,6 +3151,11 @@ mod tests {
             assert!(colors(cx, &main).is_empty());
         }
 
+        // Alt+Shift+0 removes the colour of the selection (where the
+        // aliases aren't bound, the lines are still coloured here).
+        cx.simulate_keystrokes("alt-shift-0");
+        assert!(colors(cx, &main).is_empty());
+
         // Saved with the file; Alt+Shift+0 clears the selected lines only.
         cx.simulate_keystrokes("alt-shift-2");
         main.update(cx, |v, cx| v.show_found(&Found { row: 2, cols: 0..1 }, cx));
