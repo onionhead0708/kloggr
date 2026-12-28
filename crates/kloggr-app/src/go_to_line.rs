@@ -128,7 +128,8 @@ impl Crawler {
         };
         let line = line.min(last);
         self.current_line = line;
-        self.set_follow(false, cx);
+        // The views stop tailing (`show_line`); the file is still followed
+        // (#49; klogg stops following).
         self.main.update(cx, |v, cx| v.show_line(line, cx));
         self.filtered.update(cx, |v, cx| v.show_line(line, cx));
     }

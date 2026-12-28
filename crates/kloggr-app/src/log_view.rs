@@ -500,9 +500,15 @@ pub struct LogView {
     /// highlighters.
     color_labels: ColorLabels,
     labels_compiled: Arc<CompiledSet>,
-    /// Follow mode: the view stays at the bottom as the file grows (klogg:
+    /// The view stays at the bottom as the file grows (klogg:
     /// `followElasticHook_`).
     following: bool,
+    /// The tab follows the file (#49): a view scrolled up stops tailing on
+    /// its own and tails again at the bottom, while the other view goes on.
+    file_following: bool,
+    /// Separators (#48): a line is drawn under each of these file lines,
+    /// sorted.
+    separators: Arc<[usize]>,
     /// Digits typed before a command (klogg: `digitsBuffer_`).
     digits: DigitsBuffer,
     /// Frozen columns (klogg: `frozenColumnsEnabled_`, `frozenColumn_`).
@@ -543,6 +549,8 @@ impl LogView {
             color_labels: ColorLabels::new(),
             labels_compiled: Arc::default(),
             following: false,
+            file_following: false,
+            separators: Arc::default(),
             digits: DigitsBuffer::new(),
             freeze: FrozenView::default(),
             overview: None,
@@ -575,6 +583,7 @@ impl LogView {
     /// stays there.
     pub fn set_following(&mut self, following: bool, cx: &mut Context<Self>) {
         self.following = following;
+        self.file_following = following;
         if following {
             self.viewport.set_top(f64::MAX);
         }
@@ -586,16 +595,65 @@ impl LogView {
         self.following
     }
 
+    #[cfg(test)]
+    pub fn separators(&self) -> Arc<[usize]> {
+        self.separators.clone()
+    }
+
+    /// Scrolls by `lines` as the mouse wheel does.
+    #[cfg(test)]
+    pub fn scroll_for_test(&mut self, lines: f64, cx: &mut Context<Self>) {
+        self.viewport.scroll_lines(lines);
+        self.check_follow(cx);
+        cx.notify();
+    }
+
     fn at_bottom(&self) -> bool {
         self.viewport.top() >= self.viewport.max_top() - 1e-6
     }
 
-    /// After the user moved the view: leaving the bottom ends follow mode
-    /// (klogg: `disableFollow`).
+    /// After the user moved the view: leaving the bottom stops this view
+    /// tailing (klogg: `disableFollow`, which stops following the file).
+    /// While the file is followed, the other view goes on tailing, and this
+    /// one tails again once back at the bottom (#49).
     fn check_follow(&mut self, cx: &mut Context<Self>) {
         if self.following && !self.at_bottom() {
             self.following = false;
             cx.emit(LogViewEvent::FollowChanged(false));
+        } else if self.file_following && !self.following && self.at_bottom() {
+            self.following = true;
+            cx.emit(LogViewEvent::FollowChanged(true));
+        }
+    }
+
+    /// The separators to draw (#48): under these file lines, sorted.
+    pub fn set_separators(&mut self, separators: Arc<[usize]>, cx: &mut Context<Self>) {
+        self.separators = separators;
+        cx.notify();
+    }
+
+    /// Jumps to the line after the next or previous separator (`}`, `{`).
+    pub fn jump_to_separator(&mut self, next: bool, cx: &mut Context<Self>) {
+        let Some(count) = self.log.as_ref().map(|l| l.line_count()) else {
+            return;
+        };
+        let current = self.line_of(self.cursor, cx).unwrap_or(0);
+        let after = |s: usize| (s + 1).min(count.saturating_sub(1));
+        let target = if next {
+            self.separators
+                .iter()
+                .map(|&s| after(s))
+                .find(|&l| l > current)
+        } else {
+            self.separators
+                .iter()
+                .rev()
+                .map(|&s| after(s))
+                .find(|&l| l < current)
+        };
+        if let Some(line) = target {
+            let row = self.row_of(line, cx);
+            self.select_and_reveal(row, cx);
         }
     }
 
@@ -770,6 +828,11 @@ impl LogView {
         self.cursor = row;
         self.selection = Selection::Line(row);
         self.viewport.reveal_line(row);
+        // Moved off the bottom: this view stops tailing; the file is still
+        // followed (#49).
+        if self.following && !self.at_bottom() {
+            self.following = false;
+        }
         cx.notify();
     }
 
@@ -1850,10 +1913,13 @@ impl Render for LogView {
             .on_action(cx.listener(|v, _: &Top, _, cx| v.select_and_reveal(0, cx)))
             .on_action(cx.listener(|v, _: &Bottom, _, cx| {
                 // klogg: at the bottom already, Shift+G starts following.
+                // While the file is followed, it brings this view back to
+                // tailing at once (#49).
                 let was_at_bottom = v.at_bottom();
                 v.select_and_reveal(usize::MAX, cx);
                 v.viewport.set_top(f64::MAX);
-                if was_at_bottom && !v.following {
+                if (was_at_bottom || v.file_following) && !v.following {
+                    v.following = v.file_following;
                     cx.emit(LogViewEvent::FollowChanged(true));
                 }
             }))
@@ -2135,7 +2201,12 @@ struct Row {
     /// With context lines, the line isn't the one after the previous row's
     /// (grep's `--`): a line is drawn above it.
     gap: bool,
+    /// A separator is drawn under the row (#48).
+    separator: bool,
 }
+
+/// Thickness of a separator (#48).
+const SEPARATOR_HEIGHT: Pixels = px(2.);
 
 /// How visible the text of context lines is (#14).
 const CONTEXT_OPACITY: f32 = 0.55;
@@ -2155,6 +2226,8 @@ pub struct OverviewFrame {
     view: (usize, usize),
     /// Pixel row of the flashed line, and the animation step.
     flash: Option<(usize, u8)>,
+    /// Pixel rows of the separators (#48).
+    separators: Vec<usize>,
 }
 
 /// Steps of the overview flash (klogg: `INITIAL_TTL_VALUE` pixmaps).
@@ -2328,6 +2401,7 @@ impl Element for LogElement {
                                 line,
                                 bytes: bytes.clone(),
                                 part,
+                                last_part: part + 1 == parts,
                                 vp: vp.wrapped(part),
                                 y,
                             });
@@ -2352,6 +2426,7 @@ impl Element for LogElement {
                                     line,
                                     bytes,
                                     part: 0,
+                                    last_part: true,
                                     vp,
                                     y: y(row),
                                 });
@@ -2366,6 +2441,7 @@ impl Element for LogElement {
                                 line: row,
                                 bytes,
                                 part: 0,
+                                last_part: true,
                                 vp,
                                 y: y(row),
                             });
@@ -2394,6 +2470,7 @@ impl Element for LogElement {
                     line,
                     bytes,
                     part,
+                    last_part,
                     vp,
                     y,
                 } in shown
@@ -2459,6 +2536,19 @@ impl Element for LogElement {
                         && filter.is_some_and(|f| {
                             f.has_context() && f.line_at(row - 1).is_some_and(|l| l + 1 != line)
                         });
+                    // A separator under the line, or in the filtered view
+                    // under the last line shown before it (#48).
+                    let separator = last_part && !view.separators.is_empty() && {
+                        let next = if view.filtered {
+                            filter
+                                .and_then(|f| f.line_at(row + 1))
+                                .unwrap_or(usize::MAX)
+                        } else {
+                            line + 1
+                        };
+                        let i = view.separators.partition_point(|&s| s < line);
+                        view.separators.get(i).is_some_and(|&s| s < next)
+                    };
                     let runs = text_runs(&shown_text, line_fg, &spans);
                     // Right-to-left text in visual order; the column ranges
                     // above are logical (variar/klogg#839).
@@ -2514,6 +2604,7 @@ impl Element for LogElement {
                             LineKind::default()
                         },
                         gap,
+                        separator,
                     });
                 }
             }
@@ -2594,10 +2685,16 @@ impl Element for LogElement {
                 let flash = view
                     .overview_flash
                     .map(|(line, step)| (overview::y_of_line(line, lines, height), step));
+                let separators = view
+                    .separators
+                    .iter()
+                    .map(|&s| overview::y_of_line(s, lines, height))
+                    .collect();
                 Some(OverviewFrame {
                     ticks,
                     view: (top, bottom.min(height.saturating_sub(1))),
                     flash,
+                    separators,
                 })
             });
             Frame {
@@ -2633,6 +2730,8 @@ impl Element for LogElement {
             theme.scrollbar_thumb,
         );
         let marked_bg = Preferences::marked_line(theme.blue, cx);
+        // Green: blue is the marks' colour.
+        let separator_color = theme.green;
         let found_bg = Preferences::quickfind_highlight(theme.yellow, cx);
         let fg = colors.text;
         let search_bg = Preferences::search_highlight(theme.cyan, cx);
@@ -2640,6 +2739,7 @@ impl Element for LogElement {
             matched: theme.red,
             marked: Preferences::mark_color(theme.blue, cx),
             both: theme.magenta,
+            separator: separator_color,
         };
         let layout = frame.layout;
         let lh = layout.line_height;
@@ -2705,6 +2805,15 @@ impl Element for LogElement {
                             .paint_quad(fill(Bounds::new(point(x, row.y), size(w, lh)), highlight));
                     }
                     paint_bullet(window, &layout, row, &bullet_colors);
+                    if row.separator {
+                        window.paint_quad(fill(
+                            Bounds::new(
+                                point(bounds.left(), row.y + lh - SEPARATOR_HEIGHT),
+                                size(layout.text.right() - bounds.left(), SEPARATOR_HEIGHT),
+                            ),
+                            separator_color,
+                        ));
+                    }
                     if row.gap {
                         window.paint_quad(fill(
                             Bounds::new(
@@ -2931,6 +3040,8 @@ struct ScreenRow<'a> {
     bytes: std::borrow::Cow<'a, [u8]>,
     /// Which part of the wrapped line (0 without wrap).
     part: usize,
+    /// The last part of the line (always without wrap).
+    last_part: bool,
     /// The viewport the part is drawn with (see [`Viewport::wrapped`]).
     vp: Viewport,
     y: Pixels,
@@ -2987,6 +3098,8 @@ struct BulletColors {
     marked: Hsla,
     /// Marked and matched (klogg: `markedMatchBrush`).
     both: Hsla,
+    /// Separators (#48).
+    separator: Hsla,
 }
 
 /// klogg's overview bar (`OverviewWidget::paintEvent`): a separator, the
@@ -3018,6 +3131,16 @@ fn paint_overview(
     }
     for t in &frame.ticks.marks {
         tick(window, t.y, colors.marked.opacity(t.opacity()));
+    }
+    // Separators: across the whole bar, 2 px.
+    for &y in &frame.separators {
+        window.paint_quad(fill(
+            Bounds::new(
+                point(bar.left() + px(1.), bar.top() + px(y as f32)),
+                size(bar.size.width - px(1.), SEPARATOR_HEIGHT),
+            ),
+            colors.separator,
+        ));
     }
     // The visible part: a light band between two lines.
     let (top, bottom) = frame.view;
