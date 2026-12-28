@@ -320,6 +320,7 @@ impl Crawler {
             exclude: false,
             boolean: false,
             plain_text: !self.qf.regex,
+            without: String::new(),
         }
     }
 

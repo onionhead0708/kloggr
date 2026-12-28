@@ -154,6 +154,17 @@ impl FilteredLines {
         }
     }
 
+    /// Replaces the marks with `marks`, e.g. those of another results tab
+    /// of the same file: marks are shared by the tabs, unlike klogg's.
+    pub fn set_marks(&mut self, marks: &LineSet) {
+        if self.marks == *marks {
+            return;
+        }
+        self.generation += 1;
+        self.marks = marks.clone();
+        self.both = self.matches.union(&self.marks);
+    }
+
     pub fn clear_marks(&mut self) {
         self.generation += 1;
         self.marks.clear();
@@ -285,5 +296,29 @@ mod tests {
         assert_eq!(f.next_mark(8), None);
         assert_eq!(f.prev_mark(8), Some(3));
         assert_eq!(f.prev_mark(3), None);
+    }
+
+    #[test]
+    fn set_marks_from_another_tab() {
+        let mut other = FilteredLines::new();
+        other.toggle_marks([2, 9], 10);
+        let mut f = FilteredLines::new();
+        f.add_matches(&[1, 2]);
+        f.toggle_marks([5], 10);
+        let generation = f.generation();
+        f.set_marks(other.marks());
+        assert!(f.generation() > generation);
+        assert_eq!(rows(&f), [1, 2, 9]);
+        assert_eq!(
+            f.kind(2),
+            LineKind {
+                matched: true,
+                marked: true
+            }
+        );
+        // The same marks again change nothing.
+        let generation = f.generation();
+        f.set_marks(other.marks());
+        assert_eq!(f.generation(), generation);
     }
 }

@@ -118,6 +118,16 @@ background, and its tooltip names it:
 | && | Boolean combinations (see below) | Alt+7 |
 | ⟳ (circular arrows) | Auto-refresh: search new lines as the file grows | Alt+8 |
 | Pin | Keep results: the next search opens a new results tab | Alt+9 |
+| Funnel with a cross | Exclude: shows a second field under the search box | |
+
+With **Exclude** on, a second field appears under the search box: lines
+that match it are left out of the results. For example, search `ERROR` and
+exclude `timeout|token` to see the errors that are neither timeouts nor
+token problems. The Exclude field follows the Aa and .\* buttons, is never
+a boolean expression, and works with any search (regular expression, plain
+text, boolean, Inverse). Enter in either field searches. Turning Exclude off
+hides the field and excludes nothing; its text stays for the next time.
+A results tab remembers its exclusion.
 
 The search pattern's matches are highlighted in light blue in both views
 (quick find's in yellow); **Options > General > Match highlight colour**
@@ -150,7 +160,7 @@ current search as one.
 
 ### Boolean combinations
 
-With &| on, the pattern is a combination of quoted sub-patterns:
+With &| on, the pattern is a combination of sub-patterns:
 
 | Operator | Meaning |
 |---|---|
@@ -164,13 +174,23 @@ text, case). Inside a sub-pattern, `\"` stands for a quote. The matches of
 the sub-patterns are highlighted in the text, except those under `not`
 (or `nand`, `nor`), which only reject lines.
 
+A sub-pattern that is one word needs no quotes: `error and not timeout` is
+the same as `"error" and not "timeout"`. A word is anything without spaces
+and without `"`, `(`, `)`, `&`, `|` or `!`, so regex pieces such as `\d+s`,
+`^WARN` or `db:` work too. Quote a sub-pattern that has a space or one of
+those characters (`"connection refused" and not "retry 2"`, `"token!"`), or
+that is one of the words `and`, `or`, `not`, `nand`, `nor`, `xor`, `xnor`.
+`ERROR|WARN` means `"ERROR" or "WARN"`.
+
 ### Marks
 
 Click the margin in front of a line, or select lines and press `m`, to mark
 them. Marks show in the filtered view with the matches. `[` and `]` jump to
 the previous and next mark. **Options > View** chooses the colour of the
 marks, can colour the background of marked lines too, and chooses the
-colour of the selection.
+colour of the selection. Marks belong to the file: every results tab shows
+the same marks, and a mark set or removed in one tab is set or removed in
+all of them.
 
 The menu at the left of the search bar (or `v`, Alt+1, Alt+2, Alt+3) chooses
 what the filtered view shows: marks and matches, only marks, or only

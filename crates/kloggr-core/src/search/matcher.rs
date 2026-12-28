@@ -23,6 +23,10 @@ pub struct Pattern {
     pub boolean: bool,
     /// `text`, or each sub-pattern, is literal text rather than a regex.
     pub plain_text: bool,
+    /// Lines matching this are left out, whatever `text` says (the search
+    /// bar's Exclude field; not in klogg). Empty: none. It is one pattern,
+    /// never boolean, read with the same case and regex options.
+    pub without: String,
 }
 
 impl Pattern {
@@ -34,6 +38,7 @@ impl Pattern {
             exclude: false,
             boolean: false,
             plain_text: false,
+            without: String::new(),
         }
     }
 
@@ -62,6 +67,14 @@ impl Pattern {
     pub fn boolean(self) -> Self {
         Self {
             boolean: true,
+            ..self
+        }
+    }
+
+    /// Leaves out the lines matching `text` (see [`Pattern::without`]).
+    pub fn without(self, text: impl Into<String>) -> Self {
+        Self {
+            without: text.into(),
             ..self
         }
     }
@@ -106,6 +119,8 @@ const DENSE_AFTER: usize = 32;
 pub struct Matcher {
     kind: Kind,
     exclude: bool,
+    /// The lines left out ([`Pattern::without`]).
+    without: Option<Box<Matcher>>,
     /// The single pattern with `^` and `$` matching at line breaks, to run
     /// over many lines at once (see [`match_block`](Self::match_block));
     /// `None` when that could select other lines than matching line by line.
@@ -151,9 +166,21 @@ impl Matcher {
             }
             Kind::Single(build(&source, pattern.case_sensitive)?)
         };
+        let without = if pattern.without.is_empty() {
+            None
+        } else {
+            Some(Box::new(Matcher::new(&Pattern {
+                text: pattern.without.clone(),
+                exclude: false,
+                boolean: false,
+                without: String::new(),
+                ..pattern.clone()
+            })?))
+        };
         Ok(Self {
             kind,
             exclude: pattern.exclude,
+            without,
             block,
         })
     }
@@ -167,6 +194,25 @@ impl Matcher {
     /// pattern, an anchor that means the line's start or end, or a carriage
     /// return in the block (lines are compared without it).
     pub fn match_block(&self, data: &[u8], bounds: &[usize]) -> Option<Vec<usize>> {
+        let matched = self.match_block_selected(data, bounds)?;
+        let Some(without) = &self.without else {
+            return Some(matched);
+        };
+        let left_out = without.match_block(data, bounds)?;
+        let mut left_out = left_out.into_iter().peekable();
+        Some(
+            matched
+                .into_iter()
+                .filter(|&k| {
+                    while left_out.next_if(|&j| j < k).is_some() {}
+                    left_out.peek() != Some(&k)
+                })
+                .collect(),
+        )
+    }
+
+    /// [`match_block`](Self::match_block) without [`Pattern::without`].
+    fn match_block_selected(&self, data: &[u8], bounds: &[usize]) -> Option<Vec<usize>> {
         let (Kind::Single(line_re), Some(block_re)) = (&self.kind, &self.block) else {
             return None;
         };
@@ -238,7 +284,7 @@ impl Matcher {
             Kind::Single(re) => re.is_match(line),
             Kind::Boolean { regexes, expr, .. } => expr.eval(&|i| regexes[i].is_match(line)),
         };
-        matched != self.exclude
+        matched != self.exclude && !self.without.as_ref().is_some_and(|w| w.is_match(line))
     }
 
     /// Byte ranges of the pattern's matches in `line`, sorted and merged, to
@@ -336,6 +382,48 @@ mod tests {
     fn exclude() {
         assert!(!matches(Pattern::plain("debug").excluding(), "debug: x"));
         assert!(matches(Pattern::plain("debug").excluding(), "info: x"));
+    }
+
+    #[test]
+    fn without() {
+        let p = Pattern::regex("ERROR").without("timeout|token");
+        assert!(matches(p.clone(), "ERROR db: connection refused"));
+        assert!(!matches(p.clone(), "ERROR db: timeout after 30s"));
+        assert!(!matches(p.clone(), "ERROR auth: token expired"));
+        assert!(!matches(p, "INFO all good"));
+        // Same options as the search: plain text, case.
+        let p = Pattern::plain("a.b").case_insensitive().without("X.Y");
+        assert!(matches(p.clone(), "a.b"));
+        assert!(!matches(p.clone(), "A.B x.y"));
+        assert!(matches(p, "a.b xzy"));
+        // With a boolean search, and with Inverse.
+        let p = Pattern::regex("error or warn").boolean().without("db");
+        assert!(matches(p.clone(), "warn http"));
+        assert!(!matches(p, "error db"));
+        let p = Pattern::regex("INFO").excluding().without("db");
+        assert!(matches(p.clone(), "ERROR auth"));
+        assert!(!matches(p, "ERROR db"));
+        // A bad exclusion is an error.
+        assert!(Matcher::new(&Pattern::regex("a").without("(")).is_err());
+        // Matches are highlighted as without an exclusion.
+        let m = Matcher::new(&Pattern::regex("b").without("c")).unwrap();
+        assert_eq!(m.match_ranges("abc"), vec![1..2]);
+    }
+
+    #[test]
+    fn without_in_blocks() {
+        let text = "ERROR a\nERROR timeout\nINFO\nERROR b\ntimeout ERROR\n";
+        let mut bounds = vec![0];
+        bounds.extend(text.match_indices('\n').map(|(i, _)| i + 1));
+        let m = Matcher::new(&Pattern::regex("ERROR").without("timeout")).unwrap();
+        assert_eq!(m.match_block(text.as_bytes(), &bounds), Some(vec![0, 3]));
+        let lines: Vec<usize> = text
+            .lines()
+            .enumerate()
+            .filter(|(_, l)| m.is_match(l.as_bytes()))
+            .map(|(k, _)| k)
+            .collect();
+        assert_eq!(lines, [0, 3]);
     }
 
     #[test]
