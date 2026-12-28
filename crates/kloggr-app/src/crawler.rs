@@ -316,8 +316,11 @@ pub struct Crawler {
     /// keep the filtered view near it after a search or visibility change.
     pub(crate) current_line: usize,
     pub(crate) go_to: GoToLine,
-    /// Follow mode, in both views (klogg: "Follow File").
+    /// The file is followed (klogg: "Follow File"); each view tails while
+    /// at the bottom (#49).
     pub(crate) following: bool,
+    /// Separators under these file lines, sorted (#48); not saved.
+    pub(crate) separators: Arc<[usize]>,
     pub(crate) watch: Watch,
     /// The file is being indexed again (View > Reload, or it was replaced).
     pub(crate) reindex: Option<follow::Reindex>,
@@ -429,7 +432,7 @@ impl Crawler {
                 window,
                 |this, _, event: &LogViewEvent, window, cx| match event {
                     &LogViewEvent::LineSelected(line) => this.current_line = line,
-                    &LogViewEvent::FollowChanged(on) => this.set_follow(on, cx),
+                    &LogViewEvent::FollowChanged(on) => this.view_follow_changed(on, cx),
                     LogViewEvent::ColorLabel(op, text) => this.color_label(*op, text, cx),
                     LogViewEvent::FreezeChanged(_) => cx.emit(CrawlerEvent::FrozenChanged),
                     LogViewEvent::Search(op, text) => this.search_from_view(*op, text, window, cx),
@@ -505,6 +508,7 @@ impl Crawler {
             current_line: 0,
             go_to,
             following: false,
+            separators: Arc::default(),
             watch: Watch::default(),
             reindex: None,
             encoding: None,
@@ -542,6 +546,7 @@ impl Crawler {
         self.current_line = 0;
         self.main.update(cx, |v, cx| v.set_log(log.clone(), cx));
         self.filtered.update(cx, |v, cx| v.set_log(log, cx));
+        self.set_separators(Arc::default(), cx);
         self.info = SearchInfo::default();
         self.searched = None;
         if let Some(log) = &self.log
@@ -1451,7 +1456,8 @@ impl Crawler {
         };
         let action_button = if self.searching {
             Button::new("stop")
-                .label(tr!("Stop"))
+                .icon(Lucide::SquareStop)
+                .tooltip(tr!("Stop the search"))
                 .small()
                 .danger()
                 .on_click(cx.listener(|this, _, _, cx| {
@@ -1461,7 +1467,7 @@ impl Crawler {
         } else {
             Button::new("search")
                 .icon(KloggrIcon::Search)
-                .label(tr!("Search"))
+                .tooltip(tr!("Search (Enter)"))
                 .small()
                 .primary()
                 .on_click(cx.listener(|this, _, window, cx| this.start_search(window, cx)))
@@ -1620,9 +1626,39 @@ impl Crawler {
                     self.following,
                     pressed,
                 )
-                .child(tr!("Follow"))
-                .gap_1()
                 .on_click(cx.listener(|this, on: &bool, _, cx| this.set_follow(*on, cx))),
+            )
+            // kloggr: separators (#48).
+            .child(
+                Button::new("insert-separator")
+                    .icon(Lucide::BetweenHorizontalEnd)
+                    .tooltip(tr!("Add a separator under the last line (Ctrl+Enter)"))
+                    .small()
+                    .ghost()
+                    .disabled(self.log.is_none())
+                    .on_click(cx.listener(|this, _, _, cx| this.insert_separator(cx))),
+            )
+            .child(
+                Button::new("previous-separator")
+                    .icon(Lucide::ArrowUpToLine)
+                    .tooltip(tr!("Previous separator ({key})", key = "{"))
+                    .small()
+                    .ghost()
+                    .disabled(self.separators.is_empty())
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.main.update(cx, |v, cx| v.jump_to_separator(false, cx))
+                    })),
+            )
+            .child(
+                Button::new("next-separator")
+                    .icon(Lucide::ArrowDownToLine)
+                    .tooltip(tr!("Next separator ({key})", key = "}"))
+                    .small()
+                    .ghost()
+                    .disabled(self.separators.is_empty())
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.main.update(cx, |v, cx| v.jump_to_separator(true, cx))
+                    })),
             )
     }
 }
@@ -1826,6 +1862,20 @@ impl Render for Crawler {
             .on_action(cx.listener(|this, _: &follow::ToggleFollow, _, cx| {
                 this.set_follow(!this.following, cx)
             }))
+            .on_action(
+                cx.listener(|this, _: &follow::InsertSeparator, _, cx| this.insert_separator(cx)),
+            )
+            .on_action(cx.listener(|this, _: &follow::ClearSeparators, _, cx| {
+                this.set_separators(Arc::default(), cx)
+            }))
+            .on_action(cx.listener(|this, _: &follow::NextSeparator, window, cx| {
+                this.jump_to_separator(true, window, cx)
+            }))
+            .on_action(
+                cx.listener(|this, _: &follow::PreviousSeparator, window, cx| {
+                    this.jump_to_separator(false, window, cx)
+                }),
+            )
             .on_action(cx.listener(|this, a: &UseSearch, window, cx| {
                 this.set_search_pattern(a.text.clone(), window, cx);
                 this.start_search(window, cx);
@@ -2444,18 +2494,105 @@ mod tests {
         cx.run_until_parked();
         assert_eq!(line_count(&crawler, cx), 302);
         assert!(at_bottom(cx));
-        // Scrolling up leaves follow mode.
+        // Scrolling up stops the view tailing, not following the file
+        // (#49): new lines don't move it.
         cx.simulate_keystrokes("pageup");
-        assert!(!crawler.read_with(cx, |c, _| c.following));
-        // Shift+G twice: to the bottom, then following again (klogg).
+        assert!(crawler.read_with(cx, |c, _| c.following));
+        assert!(!main.read_with(cx, |v, _| v.is_following()));
+        let top = main.read_with(cx, |v, _| v.viewport().top());
+        append(&log, &"later\n".repeat(50));
+        file_changed(&crawler, cx);
+        cx.run_until_parked();
+        assert_eq!(main.read_with(cx, |v, _| v.viewport().top()), top);
+        // Shift+G: tailing again at once.
         cx.simulate_keystrokes("shift-g");
+        assert!(main.read_with(cx, |v, _| v.is_following()));
+        // Ctrl+L jumps elsewhere: the view stops tailing; the file is still
+        // followed.
+        crawler.update(cx, |c, cx| c.go_to_line(5, cx));
+        assert!(crawler.read_with(cx, |c, _| c.following));
+        assert!(!main.read_with(cx, |v, _| v.is_following()));
+        // Back at the bottom by scrolling: tailing again.
+        cx.simulate_keystrokes("ctrl-end");
+        assert!(main.read_with(cx, |v, _| v.is_following()));
+        // f: the file isn't followed any more.
+        cx.simulate_keystrokes("f");
+        assert!(!crawler.read_with(cx, |c, _| c.following));
+        assert!(!main.read_with(cx, |v, _| v.is_following()));
+        // Not following: Shift+G twice, to the bottom, then following
+        // (klogg).
+        cx.simulate_keystrokes("pageup shift-g");
         assert!(!crawler.read_with(cx, |c, _| c.following));
         cx.simulate_keystrokes("shift-g");
         assert!(crawler.read_with(cx, |c, _| c.following));
         assert!(main.read_with(cx, |v, _| v.is_following()));
-        // Ctrl+L jumps elsewhere: not following any more.
-        crawler.update(cx, |c, cx| c.go_to_line(5, cx));
-        assert!(!crawler.read_with(cx, |c, _| c.following));
+    }
+
+    /// #49: while the file is followed, the filtered view goes on tailing
+    /// new matches when the main view is scrolled up, or moved by a click
+    /// on a match.
+    #[gpui::test]
+    fn each_view_tails_on_its_own(cx: &mut TestAppContext) {
+        let log = TempLog::new("tail-each", 300);
+        let (crawler, cx) = crawler(cx, &log);
+        let (main, filtered) = crawler.read_with(cx, |c, _| {
+            (c.main_view().clone(), c.filtered_view().clone())
+        });
+        let on = SearchOptions {
+            auto_refresh: true,
+            ..SearchOptions::default()
+        };
+        search(&crawler, cx, "ERROR", on);
+        crawler.update(cx, |c, cx| c.set_follow(true, cx));
+        cx.run_until_parked();
+        main.update(cx, |v, cx| v.scroll_for_test(-50., cx));
+        assert!(crawler.read_with(cx, |c, _| c.following));
+        assert!(!main.read_with(cx, |v, _| v.is_following()));
+        assert!(filtered.read_with(cx, |v, _| v.is_following()));
+        let top = main.read_with(cx, |v, _| v.viewport().top());
+        append(&log, &"x ERROR new\n".repeat(80));
+        file_changed(&crawler, cx);
+        cx.run_until_parked();
+        assert_eq!(main.read_with(cx, |v, _| v.viewport().top()), top);
+        let at_bottom = |v: &LogView| {
+            let vp = v.viewport();
+            vp.max_top() > 0. && vp.top() >= vp.max_top() - 1e-6
+        };
+        assert!(filtered.read_with(cx, |v, _| at_bottom(v)));
+        assert!(filtered.read_with(cx, |v, _| v.is_following()));
+    }
+
+    /// #48: separators under the last line, kept as the file grows, jumped
+    /// to with `{` `}`, gone when the file is replaced.
+    #[gpui::test]
+    fn separators(cx: &mut TestAppContext) {
+        let log = TempLog::new("separators", 10);
+        let (crawler, cx) = crawler(cx, &log);
+        let main = crawler.read_with(cx, |c, _| c.main_view().clone());
+        cx.dispatch_action(follow::InsertSeparator);
+        append(&log, "a\nb\nc\n");
+        file_changed(&crawler, cx);
+        cx.dispatch_action(follow::InsertSeparator);
+        // Twice at the same place: once.
+        cx.dispatch_action(follow::InsertSeparator);
+        assert_eq!(
+            &*crawler.read_with(cx, |c, _| c.separators.clone()),
+            [9, 12]
+        );
+        assert_eq!(&*main.read_with(cx, |v, _| v.separators()), [9, 12]);
+        // `}` from the top: the line after the first separator; `{` back.
+        cx.simulate_keystrokes("ctrl-home }");
+        assert_eq!(selection(&main, cx), Selection::Line(10));
+        cx.simulate_keystrokes("}");
+        assert_eq!(selection(&main, cx), Selection::Line(12));
+        cx.simulate_keystrokes("{");
+        assert_eq!(selection(&main, cx), Selection::Line(10));
+        cx.dispatch_action(follow::ClearSeparators);
+        assert!(main.read_with(cx, |v, _| v.separators().is_empty()));
+        cx.dispatch_action(follow::InsertSeparator);
+        crawler.update(cx, |c, cx| c.reload_file(cx));
+        cx.run_until_parked();
+        assert!(crawler.read_with(cx, |c, _| c.separators.is_empty()));
     }
 
     #[gpui::test]
