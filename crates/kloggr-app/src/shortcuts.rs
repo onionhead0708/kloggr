@@ -12,10 +12,11 @@
 //! Each action has up to two keys, a primary and a secondary one, as in
 //! klogg's options dialog.
 //!
-//! GPUI's Linux backends report Shift+digit as the shifted character
-//! (Ctrl+Shift+1 is `ctrl-!`) and have no layout mapping for bindings, so
-//! on Linux a key with Shift and a digit is also bound as the US layout's
-//! symbol (docs/decisions.md).
+//! GPUI's Linux and macOS backends report Shift+digit with Ctrl or Alt as
+//! the shifted character (Ctrl+Shift+1 is `ctrl-!`, Option+Shift+1
+//! `alt-!`) and kloggr loads bindings without a layout mapping, so there a
+//! key with Shift and a digit is also bound as the US layout's symbol
+//! (docs/decisions.md).
 
 use std::collections::BTreeMap;
 use std::rc::Rc;
@@ -72,8 +73,8 @@ impl Shortcut {
         }
     }
 
-    /// Bindings of `key` to `action`: the key, and on Linux its US-layout
-    /// alias (see the module docs). The alias comes first, so menus show
+    /// Bindings of `key` to `action`: the key, and on Linux and macOS its
+    /// US-layout alias (see the module docs). The alias comes first, so menus show
     /// the key itself.
     fn binding(&self, key: &str, action: Box<dyn Action>) -> Vec<KeyBinding> {
         let stroke = match Keystroke::parse(key) {
@@ -88,9 +89,7 @@ impl Shortcut {
             .and_then(|c| KeyBindingContextPredicate::parse(c).ok())
             .map(Rc::new);
         let mut keys = Vec::new();
-        if cfg!(target_os = "linux")
-            && let Some(alias) = shifted_digit_alias(&stroke)
-        {
+        if BINDS_SHIFTED_ALIASES && let Some(alias) = shifted_digit_alias(&stroke) {
             keys.push(alias);
         }
         keys.push(key.to_owned());
@@ -118,10 +117,15 @@ impl Shortcut {
     }
 }
 
+/// Whether Shift+digit keys are also bound as the shifted symbols: on
+/// Linux (X11, Wayland) and macOS, whose GPUI backends report them so.
+/// macOS was checked from GPUI's source (`parse_keystroke`) and CI only.
+const BINDS_SHIFTED_ALIASES: bool = cfg!(any(target_os = "linux", target_os = "macos"));
+
 /// Shift+0 … Shift+9 on a US layout.
 const US_SHIFTED_DIGITS: [char; 10] = [')', '!', '@', '#', '$', '%', '^', '&', '*', '('];
 
-/// `ctrl-!` for `ctrl-shift-1`: what GPUI reports on Linux.
+/// `ctrl-!` for `ctrl-shift-1`: what GPUI reports on Linux and macOS.
 fn shifted_digit_alias(stroke: &Keystroke) -> Option<String> {
     let digit = stroke.key.parse::<usize>().ok().filter(|d| *d < 10)?;
     if !stroke.modifiers.shift || stroke.key.len() != 1 {
@@ -334,6 +338,25 @@ mod tests {
         assert_eq!(alias("ctrl-shift-0").as_deref(), Some("ctrl-)"));
         assert_eq!(alias("ctrl-1"), None);
         assert_eq!(alias("ctrl-shift-a"), None);
+        assert_eq!(alias("alt-shift-1").as_deref(), Some("alt-!"));
+        assert_eq!(alias("alt-shift-0").as_deref(), Some("alt-)"));
+    }
+
+    /// The color label and Color Lines keys are also bound as the shifted
+    /// symbols where GPUI reports those (Linux and macOS).
+    #[test]
+    fn shifted_digit_keys_get_aliases() {
+        let s = Shortcut::new("t", "t", Some(log_view::CONTEXT), &[], NoAction);
+        for key in ["ctrl-shift-1", "alt-shift-1", "alt-shift-0"] {
+            let bindings = s.binding(key, Box::new(NoAction));
+            let expected = if cfg!(any(target_os = "linux", target_os = "macos")) {
+                2
+            } else {
+                1
+            };
+            assert_eq!(bindings.len(), expected, "{key}");
+        }
+        assert!(BINDS_SHIFTED_ALIASES == cfg!(any(target_os = "linux", target_os = "macos")));
     }
 
     #[test]

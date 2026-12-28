@@ -34,14 +34,14 @@ use gpui::{
     FocusHandle, Focusable, Font, GlobalElementId, Hitbox, HitboxBehavior, Hsla,
     InspectorElementId, InteractiveElement, IntoElement, LayoutId, MouseButton, MouseDownEvent,
     MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, Render, ScrollWheelEvent,
-    ShapedLine, SharedString, Style, Styled, Subscription, TextAlign, TextRun, Window, actions,
-    div, fill, point, px, relative, size,
+    ShapedLine, SharedString, StatefulInteractiveElement, Style, Styled, Subscription, TextAlign,
+    TextRun, Window, actions, div, fill, point, px, relative, size,
 };
 use gpui_component::{ActiveTheme, WindowExt};
 
 use crate::archives::human_size;
-use gpui_component::menu::{ContextMenuExt, PopupMenu};
-use kloggr_core::highlight::{Color, ColorLabels, Colors, CompiledSet};
+use gpui_component::menu::{ContextMenuExt, PopupMenu, PopupMenuItem};
+use kloggr_core::highlight::{Color, ColorLabels, ColorLines, Colors, CompiledSet};
 use kloggr_core::options::AnsiMode;
 use kloggr_core::search::find::{self, Direction, Found};
 use kloggr_core::search::overview::{self, Overview};
@@ -51,7 +51,8 @@ use kloggr_core::text;
 use kloggr_core::{DigitsBuffer, Drag, LogFile, Position, Selection, Viewport};
 
 use crate::highlighters::{
-    self, ClearColorLabels, Highlighters, NextColorLabel, RemoveColorLabel, SetColorLabel, hsla,
+    self, ClearAllColorLines, ClearColorLabels, ClearColorLines, Highlighters, NextColorLabel,
+    NextColorLine, RemoveColorLabel, SetColorLabel, SetColorLine, hsla,
 };
 use crate::preferences::Preferences;
 use crate::shortcuts::Shortcut;
@@ -328,6 +329,10 @@ fn too_large(bytes: u64, max: u64, message: &'static str, window: &mut Window, c
     });
 }
 
+/// The most lines one Color Lines key colours: each is kept, and saved in
+/// the session.
+const MAX_COLOR_LINES: usize = 100_000;
+
 /// Emitted when the user selects a line (klogg: `newSelection`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LogViewEvent {
@@ -356,6 +361,22 @@ pub enum LogViewEvent {
     /// The mouse is over this file line in the filtered view's margin, or
     /// left it (klogg: `mouseHoveredOverLine`, `mouseLeftHoveringZone`).
     HoverLine(Option<usize>),
+    /// A Color Lines change for the selected file lines (#42). The lines
+    /// are empty for [`LineOp::ClearAll`].
+    ColorLines(LineOp, Vec<usize>),
+}
+
+/// What a Color Lines action does (#42).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LineOp {
+    /// Line colour n (0-based), or none if all the lines have it.
+    Set(usize),
+    /// The next colour of the cycle.
+    Next,
+    /// Removes the colour of the lines.
+    Clear,
+    /// Removes every line colour of the tab.
+    ClearAll,
 }
 
 /// The lines Save to file writes.
@@ -500,6 +521,10 @@ pub struct LogView {
     /// highlighters.
     color_labels: ColorLabels,
     labels_compiled: Arc<CompiledSet>,
+    /// The highlighter sets chosen for the file (#39); `None`: the default.
+    highlighter_sets: Option<Arc<[String]>>,
+    /// The tab's Color Lines (#42).
+    color_lines: Arc<ColorLines>,
     /// The view stays at the bottom as the file grows (klogg:
     /// `followElasticHook_`).
     following: bool,
@@ -548,6 +573,8 @@ impl LogView {
             _flash: None,
             color_labels: ColorLabels::new(),
             labels_compiled: Arc::default(),
+            highlighter_sets: None,
+            color_lines: Arc::default(),
             following: false,
             file_following: false,
             separators: Arc::default(),
@@ -1077,6 +1104,68 @@ impl LogView {
 
     /// Emits a color label change for the selected text, if a label can
     /// apply to the selection.
+    /// Uses the file's own choice of highlighter sets (#39).
+    pub fn set_highlighter_sets(&mut self, chosen: Option<Arc<[String]>>, cx: &mut Context<Self>) {
+        self.highlighter_sets = chosen;
+        cx.notify();
+    }
+
+    /// The tab's Color Lines (#42).
+    pub fn set_color_lines(&mut self, lines: Arc<ColorLines>, cx: &mut Context<Self>) {
+        self.color_lines = lines;
+        cx.notify();
+    }
+
+    #[cfg(test)]
+    pub fn highlighter_sets_for_test(&self) -> Option<Vec<String>> {
+        self.highlighter_sets.as_deref().map(<[String]>::to_vec)
+    }
+
+    #[cfg(test)]
+    pub fn color_lines(&self) -> &ColorLines {
+        &self.color_lines
+    }
+
+    /// The file lines of the selection: every selected line, or the line of
+    /// a selected portion.
+    fn selected_file_lines(&self, cx: &App) -> Vec<usize> {
+        let Some(rows) = self.selection.lines() else {
+            return Vec::new();
+        };
+        (*rows.start()..=*rows.end())
+            .filter_map(|row| self.line_of(row, cx))
+            .collect()
+    }
+
+    /// Emits a Color Lines change for the selected lines (#42), at most
+    /// [`MAX_COLOR_LINES`] of them.
+    fn color_lines_op(&mut self, op: LineOp, window: &mut Window, cx: &mut Context<Self>) {
+        let count = self
+            .selection
+            .lines()
+            .map_or(0, |rows| rows.end() - rows.start() + 1);
+        if op != LineOp::ClearAll && count > MAX_COLOR_LINES {
+            let text = tr!(
+                "At most {max} lines can be coloured at once.",
+                max = MAX_COLOR_LINES
+            );
+            window.open_alert_dialog(cx, move |alert, _, _| {
+                alert
+                    .title(tr!("Selection too large"))
+                    .description(text.clone())
+            });
+            return;
+        }
+        let lines = match op {
+            LineOp::ClearAll => Vec::new(),
+            _ => self.selected_file_lines(cx),
+        };
+        if lines.is_empty() && op != LineOp::ClearAll {
+            return;
+        }
+        cx.emit(LogViewEvent::ColorLines(op, lines));
+    }
+
     fn color_label(&mut self, op: LabelOp, cx: &mut Context<Self>) {
         let text = match op {
             LabelOp::ClearAll => String::new(),
@@ -1942,6 +2031,18 @@ impl Render for LogView {
             .on_action(
                 cx.listener(|v, _: &ClearColorLabels, _, cx| v.color_label(LabelOp::ClearAll, cx)),
             )
+            .on_action(cx.listener(|v, a: &SetColorLine, w, cx| {
+                v.color_lines_op(LineOp::Set(a.color), w, cx)
+            }))
+            .on_action(
+                cx.listener(|v, _: &NextColorLine, w, cx| v.color_lines_op(LineOp::Next, w, cx)),
+            )
+            .on_action(
+                cx.listener(|v, _: &ClearColorLines, w, cx| v.color_lines_op(LineOp::Clear, w, cx)),
+            )
+            .on_action(cx.listener(|v, _: &ClearAllColorLines, w, cx| {
+                v.color_lines_op(LineOp::ClearAll, w, cx)
+            }))
             .on_key_down(cx.listener(|v, event, _, cx| v.on_key_down(event, cx)))
             .child(LogElement { view: cx.entity() })
             .context_menu({
@@ -1975,16 +2076,14 @@ impl LogView {
         let limited = this.search_limits != (0..usize::MAX);
         let selection_started = this.selection_start.is_some();
         let styles = Highlighters::color_label_styles(cx);
-        let sets: Vec<(String, String, bool)> = cx
-            .try_global::<Highlighters>()
-            .map(|h| {
-                h.sets
-                    .sets
-                    .iter()
-                    .map(|s| (s.id.clone(), s.name.clone(), h.sets.is_active(&s.id)))
-                    .collect()
-            })
-            .unwrap_or_default();
+        let line_styles = Highlighters::color_line_styles(cx);
+        // The colour of the first selected line, checked in Color lines.
+        let line_color = this
+            .selection
+            .lines()
+            .and_then(|rows| this.line_of(*rows.start(), cx))
+            .and_then(|line| this.color_lines.color_of(line));
+        let weak = view.downgrade();
         // klogg's order (`AbstractLogView::createMenu`).
         menu.action_context(focus)
             .menu_with_disabled(tr!("Mark"), Box::new(Mark), nothing_selected)
@@ -2087,25 +2186,94 @@ impl LogView {
                 menu.separator()
                     .menu(tr!("Clear all"), Box::new(ClearColorLabels))
             })
-            .submenu(tr!("Highlighters"), window, cx, move |menu, _, _| {
-                let any_active = sets.iter().any(|s| s.2);
-                let mut menu = menu.menu_with_disabled(
-                    tr!("None"),
-                    Box::new(highlighters::NoHighlighters),
-                    !any_active,
-                );
-                if !sets.is_empty() {
-                    menu = menu.separator();
-                }
-                for (id, name, active) in &sets {
-                    menu = menu.menu_with_check(
-                        name.clone(),
-                        *active,
-                        Box::new(highlighters::ToggleHighlighterSet { id: id.clone() }),
+            .submenu(tr!("Color lines"), window, cx, move |menu, _, _| {
+                let mut menu = menu;
+                for (color, style) in line_styles.iter().enumerate() {
+                    menu = menu.menu_with_check_and_disabled(
+                        style.name.clone(),
+                        line_color == Some(color),
+                        Box::new(SetColorLine { color }),
+                        nothing_selected,
                     );
                 }
-                menu
+                menu.menu_with_disabled(
+                    tr!("Next color"),
+                    Box::new(NextColorLine),
+                    nothing_selected,
+                )
+                .separator()
+                .menu_with_disabled(
+                    tr!("Clear selected"),
+                    Box::new(ClearColorLines),
+                    nothing_selected,
+                )
+                .menu(tr!("Clear all"), Box::new(ClearAllColorLines))
             })
+            .submenu(tr!("Highlighters"), window, cx, move |menu, window, cx| {
+                Self::highlighters_menu(weak.clone(), menu, window, cx)
+            })
+    }
+}
+
+impl LogView {
+    /// The Highlighters submenu: Default, None, then the sets, checked when
+    /// they colour the file (#39). Clicking a set toggles it and keeps the
+    /// menu open, to choose several; Enter toggles it and closes the menu.
+    fn highlighters_menu(
+        view: gpui::WeakEntity<Self>,
+        menu: PopupMenu,
+        _: &mut Window,
+        cx: &mut Context<PopupMenu>,
+    ) -> PopupMenu {
+        let Some(this) = view.upgrade().map(|v| v.read(cx)) else {
+            return menu;
+        };
+        let path = this.log.as_deref().map(LogFile::path);
+        let chosen = this.highlighter_sets.clone();
+        let sets = Highlighters::menu_sets(path, chosen.as_deref(), cx);
+        let mut menu = menu
+            .menu_with_check(
+                tr!("Default"),
+                chosen.is_none(),
+                Box::new(highlighters::DefaultHighlighters),
+            )
+            .menu(tr!("None"), Box::new(highlighters::NoHighlighters));
+        if !sets.is_empty() {
+            menu = menu.separator();
+        }
+        let popup = cx.entity().downgrade();
+        for (id, name, on) in sets {
+            let action = highlighters::ToggleHighlighterSet { id: id.clone() };
+            let enter = Box::new(action.clone());
+            let (view, popup) = (view.clone(), popup.clone());
+            let item = PopupMenuItem::element(move |_, _| {
+                let (view, popup, action) = (view.clone(), popup.clone(), action.clone());
+                div()
+                    .id(SharedString::from(format!("highlighter-set-{id}")))
+                    .flex_1()
+                    .child(name.clone())
+                    .on_click(move |_, window, cx| {
+                        cx.stop_propagation();
+                        // Through the workspace, like the menu bar; then
+                        // the checks are drawn again.
+                        window.dispatch_action(Box::new(action.clone()), cx);
+                        let (view, popup) = (view.clone(), popup.clone());
+                        window.defer(cx, move |window, cx| {
+                            popup
+                                .update(cx, |menu, cx| {
+                                    menu.rebuild(window, cx, |menu, window, cx| {
+                                        Self::highlighters_menu(view, menu, window, cx)
+                                    })
+                                })
+                                .ok();
+                        });
+                    })
+            })
+            .checked(on)
+            .action(enter);
+            menu = menu.item(item);
+        }
+        menu
     }
 }
 
@@ -2455,9 +2623,19 @@ impl Element for LogElement {
                 };
                 let filter = view.filter.as_ref().map(|f| f.read(cx));
                 // Sets chosen by file name join the active ones.
-                let highlighters = match &view.log {
-                    Some(log) => Highlighters::for_path(log.path(), cx),
-                    None => Highlighters::active(cx),
+                let highlighters = Highlighters::for_file(
+                    view.log.as_deref().map(LogFile::path),
+                    view.highlighter_sets.as_deref(),
+                    cx,
+                );
+                let color_lines = view.color_lines.clone();
+                let line_styles: Vec<Colors> = if color_lines.is_empty() {
+                    Vec::new()
+                } else {
+                    Highlighters::color_line_styles(cx)
+                        .iter()
+                        .map(|s| s.colors())
+                        .collect()
                 };
                 let labels = view.labels_compiled.clone();
                 let ansi =
@@ -2519,6 +2697,19 @@ impl Element for LogElement {
                     } else {
                         (None, Vec::new())
                     };
+                    // Color Lines (#42): the line's background, and its
+                    // text colour unless a highlighter gives one.
+                    let line_colors =
+                        match color_lines.color_of(line).and_then(|c| line_styles.get(c)) {
+                            Some(style) if !outside && !view.selection.is_line_selected(row) => {
+                                let found = line_colors.unwrap_or_default();
+                                Some(Colors {
+                                    fore: found.fore.or(style.fore),
+                                    back: style.back.or(found.back),
+                                })
+                            }
+                            _ => line_colors,
+                        };
                     let line_fg = if outside {
                         muted
                     } else if kind.context {

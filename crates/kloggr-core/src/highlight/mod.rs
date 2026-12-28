@@ -442,6 +442,54 @@ impl ColorLabelStyle {
 /// Number of color labels (klogg: 9, `Ctrl+Shift+1`…`9`).
 pub const COLOR_LABELS: usize = 9;
 
+/// The style of a line colour (Color Lines, #42; not in klogg): the colours
+/// of whole lines chosen by the user.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ColorLineStyle {
+    pub name: String,
+    #[serde(with = "color::optional", default)]
+    pub fore_color: Option<Color>,
+    #[serde(with = "color::optional", default)]
+    pub back_color: Option<Color>,
+    /// Used by "next line colour" (Alt+Shift+D).
+    #[serde(default = "yes")]
+    pub cycle: bool,
+}
+
+impl ColorLineStyle {
+    pub fn colors(&self) -> Colors {
+        Colors {
+            fore: self.fore_color,
+            back: self.back_color,
+        }
+    }
+
+    /// Nine light backgrounds, the color labels' hues, with the default
+    /// text colour.
+    pub fn defaults() -> Vec<Self> {
+        let style = |i: usize, back: &str| Self {
+            name: format!("Line color {i}"),
+            fore_color: None,
+            back_color: Color::parse(back),
+            cycle: true,
+        };
+        vec![
+            style(1, "#c9d7ff"),
+            style(2, "#ffc9de"),
+            style(3, "#ccffc4"),
+            style(4, "#fff0c2"),
+            style(5, "#e3c7ff"),
+            style(6, "#c4feff"),
+            style(7, "#c4e8ff"),
+            style(8, "#cdc9ec"),
+            style(9, "#d0d0d2"),
+        ]
+    }
+}
+
+/// Number of line colours (Alt+Shift+1…9).
+pub const COLOR_LINES: usize = 9;
+
 const HIGHLIGHTERS_FILE: &str = "highlighters.toml";
 const HIGHLIGHTERS_VERSION: u32 = 1;
 
@@ -455,6 +503,8 @@ pub struct HighlighterSets {
     pub active: Vec<String>,
     pub sets: Vec<HighlighterSet>,
     pub color_labels: Vec<ColorLabelStyle>,
+    /// The styles of Color Lines (#42).
+    pub color_lines: Vec<ColorLineStyle>,
 }
 
 impl Default for HighlighterSets {
@@ -464,6 +514,7 @@ impl Default for HighlighterSets {
             active: Vec::new(),
             sets: Vec::new(),
             color_labels: ColorLabelStyle::defaults(),
+            color_lines: ColorLineStyle::defaults(),
         }
     }
 }
@@ -505,6 +556,44 @@ impl HighlighterSets {
             .collect()
     }
 
+    /// The indexes of the sets that colour a file: those whose ids are in
+    /// `chosen` when the file has its own choice (#39: the Highlighters menu
+    /// for that file), else [`sets_for`](Self::sets_for), in collection
+    /// order.
+    pub fn sets_for_file(&self, path: Option<&Path>, chosen: Option<&[String]>) -> Vec<usize> {
+        match chosen {
+            Some(ids) => self
+                .sets
+                .iter()
+                .enumerate()
+                .filter(|(_, s)| ids.contains(&s.id))
+                .map(|(i, _)| i)
+                .collect(),
+            None => self.sets_for(path),
+        }
+    }
+
+    /// A file's choice of sets with `id` turned on or off, starting from
+    /// what colours the file now (`chosen`, or the default).
+    pub fn toggled_for_file(
+        &self,
+        path: Option<&Path>,
+        chosen: Option<&[String]>,
+        id: &str,
+    ) -> Vec<String> {
+        let mut ids: Vec<String> = self
+            .sets_for_file(path, chosen)
+            .into_iter()
+            .map(|i| self.sets[i].id.clone())
+            .collect();
+        if let Some(i) = ids.iter().position(|s| s == id) {
+            ids.remove(i);
+        } else if self.sets.iter().any(|s| s.id == id) {
+            ids.push(id.to_owned());
+        }
+        ids
+    }
+
     /// Whether some set has file patterns, so files may differ.
     pub fn has_file_patterns(&self) -> bool {
         self.sets.iter().any(|s| !s.file_patterns.is_empty())
@@ -528,6 +617,10 @@ impl HighlighterSets {
         self.color_labels.truncate(COLOR_LABELS);
         let have = self.color_labels.len();
         self.color_labels.extend(defaults.into_iter().skip(have));
+        self.color_lines.truncate(COLOR_LINES);
+        let have = self.color_lines.len();
+        self.color_lines
+            .extend(ColorLineStyle::defaults().into_iter().skip(have));
         let mut ids = std::collections::HashSet::new();
         for set in &mut self.sets {
             if set.id.is_empty() || !ids.insert(set.id.clone()) {
@@ -664,9 +757,188 @@ impl ColorLabels {
     }
 }
 
+/// The lines given a line colour in one tab (Color Lines, #42), by file
+/// line. Saved in the session with the tab.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ColorLines {
+    lines: std::collections::BTreeMap<usize, u8>,
+    /// The colour last applied by [`set_next`](Self::set_next).
+    current: Option<usize>,
+}
+
+impl ColorLines {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.lines.is_empty()
+    }
+
+    /// The colour of `line`, if any.
+    pub fn color_of(&self, line: usize) -> Option<usize> {
+        self.lines.get(&line).map(|&c| usize::from(c))
+    }
+
+    /// (line, colour) pairs, by line.
+    pub fn iter(&self) -> impl Iterator<Item = (usize, usize)> + '_ {
+        self.lines.iter().map(|(&l, &c)| (l, usize::from(c)))
+    }
+
+    /// Gives `lines` the colour `color`; if they all have it already, it is
+    /// removed instead (a toggle, like a color label).
+    pub fn set(&mut self, lines: impl IntoIterator<Item = usize>, color: usize) {
+        if color >= COLOR_LINES {
+            return;
+        }
+        let lines: Vec<usize> = lines.into_iter().collect();
+        if !lines.is_empty() && lines.iter().all(|&l| self.color_of(l) == Some(color)) {
+            self.clear_lines(lines);
+        } else {
+            for l in lines {
+                self.lines.insert(l, color as u8);
+            }
+        }
+    }
+
+    /// Gives `lines` the next colour of the cycle (colours whose `cycle[i]`
+    /// is true, wrapping), like the color labels' Ctrl+D: the one after the
+    /// first line's colour, or else after the last one applied.
+    pub fn set_next(&mut self, lines: impl IntoIterator<Item = usize>, cycle: &[bool]) {
+        let lines: Vec<usize> = lines.into_iter().collect();
+        let after = lines
+            .first()
+            .and_then(|&l| self.color_of(l))
+            .or(self.current);
+        let in_cycle: Vec<usize> = (0..COLOR_LINES)
+            .filter(|&i| cycle.get(i).copied().unwrap_or(false))
+            .collect();
+        let Some(&first) = in_cycle.first() else {
+            return;
+        };
+        let next = after
+            .and_then(|c| in_cycle.iter().copied().find(|&i| i > c))
+            .unwrap_or(first);
+        self.current = Some(next);
+        for l in lines {
+            self.lines.insert(l, next as u8);
+        }
+    }
+
+    /// Removes the colour of `lines`.
+    pub fn clear_lines(&mut self, lines: impl IntoIterator<Item = usize>) {
+        for l in lines {
+            self.lines.remove(&l);
+        }
+    }
+
+    /// Removes every line colour.
+    pub fn clear(&mut self) {
+        *self = Self::default();
+    }
+
+    /// Keeps only the lines before `count` (the file was reloaded).
+    pub fn truncate(&mut self, count: usize) {
+        self.lines.split_off(&count);
+    }
+
+    /// From the session: (line, colour) pairs; bad colours are dropped.
+    pub fn from_pairs(pairs: impl IntoIterator<Item = (u64, u8)>) -> Self {
+        let lines = pairs
+            .into_iter()
+            .filter(|&(_, c)| usize::from(c) < COLOR_LINES)
+            .filter_map(|(l, c)| Some((usize::try_from(l).ok()?, c)))
+            .collect();
+        Self {
+            lines,
+            current: None,
+        }
+    }
+
+    /// For the session.
+    pub fn to_pairs(&self) -> Vec<(u64, u8)> {
+        self.lines.iter().map(|(&l, &c)| (l as u64, c)).collect()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn color_lines() {
+        let mut c = ColorLines::new();
+        c.set([3, 4, 5], 1);
+        assert_eq!(c.color_of(4), Some(1));
+        // Some already have it: all get it.
+        c.set([5, 6], 1);
+        assert_eq!(
+            c.iter().collect::<Vec<_>>(),
+            [(3, 1), (4, 1), (5, 1), (6, 1)]
+        );
+        // All have it: a toggle.
+        c.set([5, 6], 1);
+        assert_eq!(c.color_of(5), None);
+        // Another colour replaces it.
+        c.set([3], 2);
+        assert_eq!(c.color_of(3), Some(2));
+        c.set(10..10, 0);
+        assert_eq!(c.iter().count(), 2);
+        c.set([1], COLOR_LINES);
+        assert_eq!(c.color_of(1), None);
+        // The cycle.
+        let cycle = [true, false, true, false, false, false, false, false, false];
+        c.set_next([7], &cycle);
+        c.set_next([8], &cycle);
+        c.set_next([9], &cycle);
+        assert_eq!(
+            (c.color_of(7), c.color_of(8), c.color_of(9)),
+            (Some(0), Some(2), Some(0))
+        );
+        c.clear_lines([7, 8]);
+        assert_eq!(c.color_of(8), None);
+        // Session round trip, reload.
+        let back = ColorLines::from_pairs(c.to_pairs().into_iter().chain([(20, 99)]));
+        assert_eq!(
+            back.iter().collect::<Vec<_>>(),
+            c.iter().collect::<Vec<_>>()
+        );
+        let mut t = back.clone();
+        t.truncate(5);
+        assert_eq!(t.iter().collect::<Vec<_>>(), [(3, 2), (4, 1)]);
+        t.clear();
+        assert!(t.is_empty());
+    }
+
+    #[test]
+    fn a_file_can_choose_its_sets() {
+        let mut sets = HighlighterSets::default();
+        for name in ["active", "nginx", "other"] {
+            let mut set = HighlighterSet::new(name);
+            if name == "nginx" {
+                set.file_patterns.push("**/nginx/*.log".into());
+            }
+            sets.sets.push(set);
+        }
+        let id = |i: usize| sets.sets[i].id.clone();
+        let (a, n, o) = (id(0), id(1), id(2));
+        sets.activate(&a);
+        let nginx = Path::new("/var/log/nginx/error.log");
+        // Default: the active sets and those chosen by file name.
+        assert_eq!(sets.sets_for_file(Some(nginx), None), [0, 1]);
+        // Unchecking the file-name set, checking another: for this file.
+        let chosen = sets.toggled_for_file(Some(nginx), None, &n);
+        assert_eq!(chosen, std::slice::from_ref(&a));
+        let chosen = sets.toggled_for_file(Some(nginx), Some(&chosen), &o);
+        assert_eq!(chosen, [a.clone(), o.clone()]);
+        assert_eq!(sets.sets_for_file(Some(nginx), Some(&chosen)), [0, 2]);
+        // None: no sets; unknown ids are ignored.
+        assert!(sets.sets_for_file(Some(nginx), Some(&[])).is_empty());
+        assert_eq!(
+            sets.toggled_for_file(None, Some(&[]), "nope"),
+            Vec::<String>::new()
+        );
+    }
 
     #[test]
     fn globs() {

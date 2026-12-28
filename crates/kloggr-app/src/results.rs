@@ -52,6 +52,7 @@ impl Results {
                     }
                     &LogViewEvent::FollowChanged(on) => this.view_follow_changed(on, cx),
                     LogViewEvent::ColorLabel(op, text) => this.color_label(*op, text, cx),
+                    LogViewEvent::ColorLines(op, lines) => this.color_lines_op(*op, lines, cx),
                     LogViewEvent::FreezeChanged(_) => cx.emit(CrawlerEvent::FrozenChanged),
                     LogViewEvent::Search(op, text) => this.search_from_view(*op, text, window, cx),
                     &LogViewEvent::SearchLimit(op) => this.change_search_limits(op, cx),
@@ -99,12 +100,16 @@ impl Crawler {
         });
         let freeze = self.filtered.read(cx).freeze();
         let log = self.log.clone();
+        let chosen: Option<Arc<[String]>> = self.highlighter_sets().map(Arc::from);
+        let lines = Arc::new(self.color_lines.clone());
         let separators = self.separators.clone();
         let view = cx.new(|cx| {
             let mut v = LogView::filtered(cx);
             v.set_filter(filter.clone(), cx);
             v.set_log(log, cx);
             v.set_freeze(freeze, cx);
+            v.set_highlighter_sets(chosen, cx);
+            v.set_color_lines(lines, cx);
             v.set_separators(separators, cx);
             v
         });

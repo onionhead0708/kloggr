@@ -364,12 +364,20 @@ Turns the overview, line numbers in each view, and text wrap on or off.
 horizontally; drag the separator to choose how many columns. Text wrap
 shows long lines over several rows (at most one screen per line).
 
-## Highlighters and color labels
+## Highlighters, color labels and color lines
 
 *Highlighters* colour lines that match a pattern, to draw attention to errors
-or to tell kinds of events apart. They are grouped in *sets*; activate sets
-from **Tools > Highlighters** or the log view's context menu. Several sets
-can be active.
+or to tell kinds of events apart. They are grouped in *sets*. The check box
+before each set in **Tools > Highlighters…** turns it on for every file
+(Space toggles the selected set). Several sets can be on.
+
+**Tools > Highlighters** and the **Highlighters** submenu of the log view's
+context menu choose the sets of the current file only: check or uncheck
+sets there, **None** turns them all off for this file, and **Default** goes
+back to the sets that are on for every file and those chosen by file name
+(below). A file's choice is saved with it in the session. In the context
+menu, a click on a set keeps the menu open, to choose several; Enter
+toggles the selected set and closes it (the menu bar's menus always close).
 
 **Tools > Highlighters…** edits the sets; the + , bin and arrow buttons
 under each list add, remove and move sets and highlighters. Each highlighter has a pattern
@@ -408,7 +416,8 @@ colours even when the set is off in the menu, on top of the active sets;
 other files are not affected. `*` and `?` stay within a folder and `**`
 crosses folders, so a pattern on the name alone starts with `**/`. The
 built-in *syslog* and *HTTP access log* sets come with such patterns. In
-**Tools > Highlighters**, these sets are marked "(and by file name)". Files
+**Tools > Highlighters**, these sets are marked "(by file name)" and are
+checked for matching files. Files
 extracted from an archive are matched by their path in the temporary folder,
 so only `**/`-patterns match them. klogg's `.conf` files have no file
 patterns: export leaves them out.
@@ -419,6 +428,20 @@ Ctrl+Shift+0 removes them all. Their colours are set in the highlighters
 dialog, whose *Sample* column shows how a labelled word looks, and where
 **Whole words** makes a label colour its text only where it
 isn't part of a longer word (a label on `error` then leaves `errors` alone).
+
+*Color lines* colour whole lines you choose, such as the lines of one
+request: select lines and press Alt+Shift+1 to Alt+Shift+9 (Option+Shift on
+macOS), or use **Color lines** in the log view's context menu. Pressing the
+key of the colour the lines already have removes it; Alt+Shift+D gives them
+the next colour, and Alt+Shift+0 removes their colour. **Clear all** in the
+menu removes every line colour of the tab, and the menu checks the colour
+of the selected line. At most 100,000 lines are coloured at once. Line colours belong to the tab,
+show in the main and the filtered views, and are saved in the session; they
+stay on their lines when the file grows or is reloaded (F5), and are removed
+when the file is replaced. Their names and colours, and which ones
+Alt+Shift+D cycles through, are set in the **Color lines** tab of the
+highlighters dialog. A line colour gives the line its background, over a
+highlighter's; a highlighter's text colour still shows.
 
 ## Scratchpad
 

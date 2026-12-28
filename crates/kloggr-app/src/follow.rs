@@ -370,6 +370,14 @@ impl Crawler {
             f.toggle_marks(marks, count);
             cx.notify();
         });
+        // Line colours stay on the lines the file still has with Reload,
+        // like the marks (#42).
+        if keep {
+            self.color_lines.truncate(count);
+        } else {
+            self.color_lines.clear();
+        }
+        self.show_color_lines(cx);
         self.log = Some(log.clone());
         self.apply_context(cx);
         self.current_line = 0;
