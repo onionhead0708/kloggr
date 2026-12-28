@@ -457,7 +457,7 @@ impl Crawler {
             // Color label styles may change in the highlighters dialog.
             cx.observe_global::<Highlighters>(|this, cx| this.show_color_labels(cx)),
             cx.observe_global::<Preferences>(|this, cx| {
-                let hide = Preferences::get(cx).view.hide_ansi;
+                let hide = Preferences::get(cx).view.ansi.strips();
                 this.set_hide_ansi(hide, cx);
                 // Options > File > File change monitoring.
                 if this.log.is_some() && follow::watch_settings(cx) != this.watch.settings {
@@ -3020,7 +3020,7 @@ mod tests {
         // Options > Hide ANSI colour sequences: shown and searched without.
         cx.update(|window, cx| {
             let mut options = Preferences::get(cx).clone();
-            options.view.hide_ansi = true;
+            options.view.ansi = kloggr_core::options::AnsiMode::Hide;
             Preferences::set(options, Some(window), cx);
         });
         cx.run_until_parked();
@@ -3029,6 +3029,45 @@ mod tests {
             c.log().unwrap().line_text(0).unwrap().into_owned()
         });
         assert_eq!(text, "ERROR: a");
+        // Show colours (#44) searches the text without the codes too.
+        cx.update(|window, cx| {
+            let mut options = Preferences::get(cx).clone();
+            options.view.ansi = kloggr_core::options::AnsiMode::Colors;
+            Preferences::set(options, Some(window), cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(search(&crawler, cx, "^ERROR:", regex), [0, 1]);
+        assert!(
+            search(
+                &crawler,
+                cx,
+                "[31m",
+                SearchOptions {
+                    regex: false,
+                    ..regex
+                }
+            )
+            .is_empty()
+        );
+        // As text, the codes are searched.
+        cx.update(|window, cx| {
+            let mut options = Preferences::get(cx).clone();
+            options.view.ansi = kloggr_core::options::AnsiMode::Text;
+            Preferences::set(options, Some(window), cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            search(
+                &crawler,
+                cx,
+                "[31m",
+                SearchOptions {
+                    regex: false,
+                    ..regex
+                }
+            ),
+            [0]
+        );
     }
 
     #[cfg_attr(

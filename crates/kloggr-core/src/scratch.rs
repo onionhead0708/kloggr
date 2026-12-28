@@ -94,6 +94,162 @@ pub fn format_xml(text: &str) -> Option<String> {
     non_empty(String::from_utf8(writer.into_inner()).ok()?)
 }
 
+/// FIX tag names, for [`format_fix`]: the common header, trailer and
+/// order fields.
+const FIX_TAGS: &[(u32, &str)] = &[
+    (1, "Account"),
+    (6, "AvgPx"),
+    (8, "BeginString"),
+    (9, "BodyLength"),
+    (10, "CheckSum"),
+    (11, "ClOrdID"),
+    (14, "CumQty"),
+    (15, "Currency"),
+    (17, "ExecID"),
+    (18, "ExecInst"),
+    (21, "HandlInst"),
+    (22, "SecurityIDSource"),
+    (31, "LastPx"),
+    (32, "LastQty"),
+    (34, "MsgSeqNum"),
+    (35, "MsgType"),
+    (37, "OrderID"),
+    (38, "OrderQty"),
+    (39, "OrdStatus"),
+    (40, "OrdType"),
+    (41, "OrigClOrdID"),
+    (43, "PossDupFlag"),
+    (44, "Price"),
+    (48, "SecurityID"),
+    (49, "SenderCompID"),
+    (52, "SendingTime"),
+    (54, "Side"),
+    (55, "Symbol"),
+    (56, "TargetCompID"),
+    (58, "Text"),
+    (59, "TimeInForce"),
+    (60, "TransactTime"),
+    (97, "PossResend"),
+    (98, "EncryptMethod"),
+    (99, "StopPx"),
+    (100, "ExDestination"),
+    (108, "HeartBtInt"),
+    (112, "TestReqID"),
+    (122, "OrigSendingTime"),
+    (141, "ResetSeqNumFlag"),
+    (150, "ExecType"),
+    (151, "LeavesQty"),
+    (207, "SecurityExchange"),
+    (371, "RefTagID"),
+    (372, "RefMsgType"),
+    (373, "SessionRejectReason"),
+];
+
+/// What some values mean, by tag.
+fn fix_value_name(tag: u32, value: &str) -> Option<&'static str> {
+    Some(match (tag, value) {
+        (35 | 372, "0") => "Heartbeat",
+        (35 | 372, "1") => "TestRequest",
+        (35 | 372, "2") => "ResendRequest",
+        (35 | 372, "3") => "Reject",
+        (35 | 372, "4") => "SequenceReset",
+        (35 | 372, "5") => "Logout",
+        (35 | 372, "8") => "ExecutionReport",
+        (35 | 372, "9") => "OrderCancelReject",
+        (35 | 372, "A") => "Logon",
+        (35 | 372, "D") => "NewOrderSingle",
+        (35 | 372, "F") => "OrderCancelRequest",
+        (35 | 372, "G") => "OrderCancelReplaceRequest",
+        (35 | 372, "H") => "OrderStatusRequest",
+        (35 | 372, "V") => "MarketDataRequest",
+        (35 | 372, "W") => "MarketDataSnapshotFullRefresh",
+        (35 | 372, "X") => "MarketDataIncrementalRefresh",
+        (35 | 372, "j") => "BusinessMessageReject",
+        (54, "1") => "Buy",
+        (54, "2") => "Sell",
+        (54, "5") => "Sell short",
+        (40, "1") => "Market",
+        (40, "2") => "Limit",
+        (40, "3") => "Stop",
+        (40, "4") => "Stop limit",
+        (59, "0") => "Day",
+        (59, "1") => "Good Till Cancel",
+        (59, "3") => "Immediate Or Cancel",
+        (59, "4") => "Fill Or Kill",
+        (39 | 150, "0") => "New",
+        (39, "1") => "Partially filled",
+        (39, "2") => "Filled",
+        (39 | 150, "4") => "Canceled",
+        (39 | 150, "5") => "Replaced",
+        (39 | 150, "8") => "Rejected",
+        (150, "F") => "Trade",
+        (150, "I") => "Order status",
+        _ => return None,
+    })
+}
+
+/// One FIX message as `(tag, value)` pairs: fields separated by SOH, `|`,
+/// `^A` or `␁`, from the first `8=` (else from the start).
+fn fix_fields(line: &str) -> Vec<(u32, &str)> {
+    let start = line.find("8=FIX").unwrap_or(0);
+    let body = &line[start..];
+    let sep = ["\u{1}", "␁", "^A"]
+        .into_iter()
+        .find(|s| body.contains(s))
+        .unwrap_or("|");
+    body.split(sep)
+        .filter_map(|field| {
+            let (tag, value) = field.trim().split_once('=')?;
+            Some((tag.parse().ok()?, value))
+        })
+        .collect()
+}
+
+/// "Format FIX" (#45, not in klogg): each FIX message of the text, one
+/// field a line as `tag name = value`, with the meaning of common values
+/// (MsgType, Side, OrdStatus…). Messages are separated by an empty line.
+pub fn format_fix(text: &str) -> Option<String> {
+    let messages: Vec<Vec<(u32, &str)>> = text
+        .lines()
+        .map(fix_fields)
+        .filter(|f| f.len() >= 2)
+        .collect();
+    let name = |tag: u32| {
+        FIX_TAGS
+            .binary_search_by_key(&tag, |&(t, _)| t)
+            .map_or("", |i| FIX_TAGS[i].1)
+    };
+    let tag_width = messages
+        .iter()
+        .flatten()
+        .map(|(t, _)| t.to_string().len())
+        .max()?;
+    let name_width = messages
+        .iter()
+        .flatten()
+        .map(|(t, _)| name(*t).len())
+        .max()?;
+    let blocks: Vec<String> = messages
+        .iter()
+        .map(|fields| {
+            fields
+                .iter()
+                .map(|&(tag, value)| {
+                    let meaning = fix_value_name(tag, value)
+                        .map(|m| format!(" ({m})"))
+                        .unwrap_or_default();
+                    format!(
+                        "{tag:<tag_width$} {:<name_width$} = {value}{meaning}",
+                        name(tag)
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join("\n")
+        })
+        .collect();
+    non_empty(blocks.join("\n\n"))
+}
+
 /// The read-outs next to the text (klogg: the scratchpad's form).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Readouts {
@@ -219,5 +375,46 @@ mod tests {
             Some("2000-02-29T00:00:00Z")
         );
         assert_eq!(iso_utc(i64::MAX), None);
+    }
+
+    /// A NewOrderSingle with SOH, an ExecutionReport pasted with `|` (#45).
+    #[test]
+    fn fix_messages() {
+        let order = "2026-12-28 10:00:01 OUT 8=FIX.4.4\u{1}9=73\u{1}35=D\u{1}49=CLIENT\u{1}\
+                     56=BROKER\u{1}55=AAPL\u{1}54=1\u{1}38=100\u{1}40=2\u{1}44=187.5\u{1}10=123\u{1}";
+        assert_eq!(
+            format_fix(order).unwrap(),
+            "8  BeginString  = FIX.4.4\n\
+             9  BodyLength   = 73\n\
+             35 MsgType      = D (NewOrderSingle)\n\
+             49 SenderCompID = CLIENT\n\
+             56 TargetCompID = BROKER\n\
+             55 Symbol       = AAPL\n\
+             54 Side         = 1 (Buy)\n\
+             38 OrderQty     = 100\n\
+             40 OrdType      = 2 (Limit)\n\
+             44 Price        = 187.5\n\
+             10 CheckSum     = 123"
+        );
+        let report = "8=FIX.4.2|35=8|150=F|39=2|17=E1|9999=x|10=001|\n\
+                      8=FIX.4.2^A35=0^A10=002^A";
+        assert_eq!(
+            format_fix(report).unwrap(),
+            "8    BeginString = FIX.4.2\n\
+             35   MsgType     = 8 (ExecutionReport)\n\
+             150  ExecType    = F (Trade)\n\
+             39   OrdStatus   = 2 (Filled)\n\
+             17   ExecID      = E1\n\
+             9999             = x\n\
+             10   CheckSum    = 001\n\
+             \n\
+             8    BeginString = FIX.4.2\n\
+             35   MsgType     = 0 (Heartbeat)\n\
+             10   CheckSum    = 002"
+        );
+        assert_eq!(format_fix("no fix here"), None);
+        assert_eq!(format_fix("a=b|c=d"), None);
+        // The tag names are sorted, for the binary search.
+        assert!(FIX_TAGS.windows(2).all(|w| w[0].0 < w[1].0));
     }
 }

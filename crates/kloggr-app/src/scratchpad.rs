@@ -169,7 +169,7 @@ impl Scratchpad {
 type Transform = fn(&str) -> Option<String>;
 
 /// The toolbar's transformations (klogg's order).
-const TRANSFORMS: [(&str, Transform); 7] = [
+const TRANSFORMS: [(&str, Transform); 8] = [
     (msg!("From Base64"), scratch::from_base64),
     (msg!("To Base64"), scratch::to_base64),
     (msg!("From Hex"), scratch::from_hex),
@@ -177,6 +177,8 @@ const TRANSFORMS: [(&str, Transform); 7] = [
     (msg!("Decode URL"), scratch::decode_url),
     (msg!("Format JSON"), scratch::format_json),
     (msg!("Format XML"), scratch::format_xml),
+    // Not in klogg (#45).
+    (msg!("Format FIX"), scratch::format_fix),
 ];
 
 impl Render for Scratchpad {
@@ -415,7 +417,8 @@ mod tests {
                 "To Hex",
                 "Decode URL",
                 "Format JSON",
-                "Format XML"
+                "Format XML",
+                "Format FIX"
             ]
         );
     }

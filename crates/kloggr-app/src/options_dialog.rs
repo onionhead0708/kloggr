@@ -20,7 +20,7 @@ use gpui_component::tab::{Tab, TabBar};
 use gpui_component::{ActiveTheme, Disableable, Sizable, WindowExt, h_flex, v_flex};
 use kloggr_core::encoding;
 use kloggr_core::highlight::Color;
-use kloggr_core::options::{LogLevel, Options, Style, TextRendering};
+use kloggr_core::options::{AnsiMode, ControlChars, LogLevel, Options, Style, TextRendering};
 
 use crate::fonts::{self, FontList};
 use crate::highlighters::hsla;
@@ -40,6 +40,20 @@ const TEXT_RENDERINGS: [(TextRendering, &str); 3] = [
     (TextRendering::System, msg!("System")),
     (TextRendering::Subpixel, msg!("Subpixel")),
     (TextRendering::Grayscale, msg!("Grayscale")),
+];
+
+/// Options > View > ANSI colours (#44).
+const ANSI_MODES: [(AnsiMode, &str); 3] = [
+    (AnsiMode::Text, msg!("As text")),
+    (AnsiMode::Hide, msg!("Hide")),
+    (AnsiMode::Colors, msg!("Show colours")),
+];
+
+/// Options > View > Control characters (#45): how SOH is drawn.
+const CONTROL_CHARS: [(ControlChars, &str); 3] = [
+    (ControlChars::Pictures, "␁"),
+    (ControlChars::Caret, "^A"),
+    (ControlChars::Bar, "|"),
 ];
 
 const STYLES: [(Style, &str); 3] = [
@@ -767,6 +781,10 @@ impl OptionsEditor {
                 .child(child)
         };
         let style_index = STYLES.iter().position(|(s, _)| *s == o.view.style);
+        let ansi_index = ANSI_MODES.iter().position(|(m, _)| *m == o.view.ansi);
+        let control_index = CONTROL_CHARS
+            .iter()
+            .position(|(c, _)| *c == o.view.control_chars);
         let rendering_index = TEXT_RENDERINGS
             .iter()
             .position(|(r, _)| *r == o.view.text_rendering);
@@ -908,12 +926,35 @@ impl OptionsEditor {
                 |o, v| o.view.line_numbers_filtered = v,
                 cx,
             ))
-            .child(self.check(
-                "hide-ansi",
-                tr!("Hide ANSI colour sequences"),
-                o.view.hide_ansi,
-                |o, v| o.view.hide_ansi = v,
-                cx,
+            .child(row(
+                tr!("ANSI colours"),
+                RadioGroup::horizontal("ansi")
+                    .children(
+                        ANSI_MODES
+                            .iter()
+                            .map(|(_, label)| Radio::new(*label).label(crate::i18n::tr(label))),
+                    )
+                    .selected_index(ansi_index)
+                    .on_click(cx.listener(|this, index: &usize, _, cx| {
+                        this.options.view.ansi = ANSI_MODES[*index].0;
+                        cx.notify();
+                    }))
+                    .into_any_element(),
+            ))
+            .child(row(
+                tr!("Control characters"),
+                RadioGroup::horizontal("control-chars")
+                    .children(
+                        CONTROL_CHARS
+                            .iter()
+                            .map(|(_, label)| Radio::new(*label).label(*label)),
+                    )
+                    .selected_index(control_index)
+                    .on_click(cx.listener(|this, index: &usize, _, cx| {
+                        this.options.view.control_chars = CONTROL_CHARS[*index].0;
+                        cx.notify();
+                    }))
+                    .into_any_element(),
             ));
         h_flex()
             .items_start()
