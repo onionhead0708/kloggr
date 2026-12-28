@@ -12,13 +12,15 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     Action, AppContext, Context, Entity, Focusable, InteractiveElement, IntoElement, ParentElement,
-    Pixels, Render, Styled, Subscription, Task, Window, actions, div, px,
+    Pixels, Render, StatefulInteractiveElement, Styled, Subscription, Task, Window, actions, div,
+    px,
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::menu::{DropdownMenu, PopupMenu};
 use gpui_component::resizable::{ResizableState, resizable_panel, v_resizable};
 use gpui_component::tab::{Tab, TabBar};
+use gpui_component::tooltip::Tooltip;
 use gpui_component::{ActiveTheme, Disableable, Icon, IconName, Sizable};
 use kloggr_core::search::{self, FilteredLines, Matcher, Pattern, SearchProgress, Visibility};
 use kloggr_core::settings::{FileContext, FrozenView};
@@ -292,6 +294,12 @@ pub struct Crawler {
     /// (not in klogg; issue #18). Used only while shown.
     pub(crate) exclude_input: Entity<InputState>,
     pub(crate) show_exclude: bool,
+    /// Lines shown before and after each match (like `grep -B`, `-A`; not
+    /// in klogg, issue #14): start from the Options, changed here for the
+    /// current search, not saved.
+    pub(crate) context_before: Entity<InputState>,
+    pub(crate) context_after: Entity<InputState>,
+    context: (usize, usize),
     /// Earlier searches starting with what is typed, under the search box
     /// (klogg: the search box's `QCompleter`), and the one chosen with the
     /// arrow keys.
@@ -366,6 +374,21 @@ impl Crawler {
         let exclude_input = cx.new(|cx| {
             InputState::new(window, cx).placeholder(tr!("Leave out the lines matching this"))
         });
+        let defaults = {
+            let search = &Preferences::get(cx).search;
+            (search.context_before, search.context_after)
+        };
+        let mut context_input = |n: usize, hint: gpui::SharedString, cx: &mut Context<Self>| {
+            cx.new(|cx| {
+                let mut s = InputState::new(window, cx).placeholder(hint);
+                if n > 0 {
+                    s.set_value(n.to_string(), window, cx);
+                }
+                s
+            })
+        };
+        let context_before = context_input(defaults.0, tr!("Before"), cx);
+        let context_after = context_input(defaults.1, tr!("After"), cx);
         let qf = QuickFind::new(window, cx);
         let go_to = GoToLine::new(window, cx);
         let main_focus = main.focus_handle(cx);
@@ -390,6 +413,16 @@ impl Crawler {
                         this.start_search(window, cx)
                     }
                 },
+            ),
+            cx.subscribe_in(
+                &context_before,
+                window,
+                |this, _, event: &InputEvent, window, cx| this.context_event(event, window, cx),
+            ),
+            cx.subscribe_in(
+                &context_after,
+                window,
+                |this, _, event: &InputEvent, window, cx| this.context_event(event, window, cx),
             ),
             cx.subscribe_in(
                 &main,
@@ -459,6 +492,9 @@ impl Crawler {
             input,
             exclude_input,
             show_exclude: false,
+            context_before,
+            context_after,
+            context: defaults,
             suggestions: Vec::new(),
             suggested: None,
             options: SearchOptions::default(),
@@ -502,6 +538,7 @@ impl Crawler {
             cx.notify();
         });
         self.log = log.clone();
+        self.apply_context(cx);
         self.current_line = 0;
         self.main.update(cx, |v, cx| v.set_log(log.clone(), cx));
         self.filtered.update(cx, |v, cx| v.set_log(log, cx));
@@ -975,7 +1012,9 @@ impl Crawler {
                     found.retain(|&l| l > last);
                 }
                 if !found.is_empty() {
+                    let count = self.log.as_ref().map_or(0, |l| l.line_count());
                     self.filter.update(cx, |f, cx| {
+                        f.set_line_count(count);
                         f.add_matches(&found);
                         cx.notify();
                     });
@@ -1316,6 +1355,80 @@ impl Crawler {
         (widest + px(42.)).ceil()
     }
 
+    /// Enter in a context field searches; a change shows the new context
+    /// at once.
+    fn context_event(&mut self, event: &InputEvent, window: &mut Window, cx: &mut Context<Self>) {
+        match event {
+            InputEvent::PressEnter { .. } => self.start_search(window, cx),
+            InputEvent::Change => self.context_edited(cx),
+            _ => {}
+        }
+    }
+
+    /// Reads the context fields; one that isn't a number keeps its last
+    /// value.
+    fn context_edited(&mut self, cx: &mut Context<Self>) {
+        let read = |input: &Entity<InputState>, old: usize| {
+            kloggr_core::options::parse_context_lines(&input.read(cx).value()).unwrap_or(old)
+        };
+        let context = (
+            read(&self.context_before, self.context.0),
+            read(&self.context_after, self.context.1),
+        );
+        if context != self.context {
+            self.context = context;
+            self.apply_context(cx);
+        }
+    }
+
+    /// Shows the current context lines in the current results.
+    pub(crate) fn apply_context(&mut self, cx: &mut Context<Self>) {
+        let (before, after) = self.context;
+        let count = self.log.as_ref().map_or(0, |l| l.line_count());
+        self.filter.update(cx, |f, cx| {
+            f.set_context(before, after, count);
+            cx.notify();
+        });
+    }
+
+    /// The context fields, after the visibility drop-down: lines before and
+    /// after each match.
+    fn context_fields(&self, cx: &gpui::App) -> impl IntoElement {
+        let muted = cx.theme().muted_foreground;
+        // An arrow before each field says which it is once a number hides
+        // the placeholder.
+        let field = |id: &'static str,
+                     arrow: &'static str,
+                     input: &Entity<InputState>,
+                     tip: gpui::SharedString| {
+            div()
+                .id(id)
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap_0p5()
+                .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                .child(div().text_sm().text_color(muted).child(arrow))
+                .child(div().w(px(64.)).child(Input::new(input).small()))
+        };
+        div()
+            .flex()
+            .flex_row()
+            .gap_1()
+            .child(field(
+                "context-before",
+                "↑",
+                &self.context_before,
+                tr!("Lines shown before each match (like grep -B)"),
+            ))
+            .child(field(
+                "context-after",
+                "↓",
+                &self.context_after,
+                tr!("Lines shown after each match (like grep -A)"),
+            ))
+    }
+
     /// The Clear button: empties the search box and focuses it (klogg's
     /// clear button); the results stay.
     fn clear_search_text(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1403,6 +1516,7 @@ impl Crawler {
                         item(menu, Visibility::Matches, Box::new(ShowMatches))
                     }),
             )
+            .child(self.context_fields(cx))
             .child(
                 option(
                     "match-case",
@@ -2436,6 +2550,56 @@ mod tests {
         set_exclude(cx, "(");
         assert!(search(&crawler, cx, "ERROR", SearchOptions::default()).is_empty());
         assert!(info(&crawler, cx).error);
+    }
+
+    /// Lines before and after each match from the search bar (#14): shown
+    /// at once, also in the next results tab; the count stays the matches'.
+    #[gpui::test]
+    fn context_lines(cx: &mut TestAppContext) {
+        let log = TempLog::new("context", 20);
+        let (crawler, cx) = crawler(cx, &log);
+        let rows = |cx: &mut VisualTestContext| -> Vec<usize> {
+            crawler.read_with(cx, |c, cx| c.filter().read(cx).rows().iter().collect())
+        };
+        let set = |cx: &mut VisualTestContext, before: &str, after: &str| {
+            crawler.update_in(cx, |c, window, cx| {
+                c.context_before
+                    .update(cx, |i, cx| i.set_value(before.to_owned(), window, cx));
+                c.context_after
+                    .update(cx, |i, cx| i.set_value(after.to_owned(), window, cx));
+                c.context_edited(cx);
+            });
+        };
+        assert_eq!(
+            search(&crawler, cx, "^line (5|12) ", SearchOptions::default()),
+            [5, 12]
+        );
+        assert_eq!(rows(cx), [5, 12]);
+        set(cx, "1", "2");
+        assert_eq!(rows(cx), [4, 5, 6, 7, 11, 12, 13, 14]);
+        assert_eq!(info(&crawler, cx).text, "2 matches found");
+        crawler.read_with(cx, |c, cx| {
+            let f = c.filter().read(cx);
+            assert!(f.kind(4).context && !f.kind(5).context);
+        });
+        // Not a number: that field keeps its last value; empty is 0.
+        set(cx, "x", "");
+        assert_eq!(rows(cx), [4, 5, 11, 12]);
+        // A new search, and the next results tab, keep them.
+        assert_eq!(
+            search(&crawler, cx, "^line 9 ", SearchOptions::default()),
+            [9]
+        );
+        assert_eq!(rows(cx), [8, 9]);
+        crawler.update_in(cx, |c, window, cx| {
+            c.keep_results = true;
+            c.new_results(window, cx);
+        });
+        assert_eq!(
+            search(&crawler, cx, "^line 3 ", SearchOptions::default()),
+            [3]
+        );
+        assert_eq!(rows(cx), [2, 3]);
     }
 
     /// The Clear button empties the search box and keeps the results (#122).
