@@ -108,7 +108,7 @@ characters where they are drawn.
 
 Type a pattern in the search bar and press Enter. From left to right, as in
 klogg, the bar has: the menu of the lines shown below (see Marks), the
-option buttons, **Filters**, the search box with its recent searches, **✕**
+context lines (see below), the option buttons, **Filters**, the search box with its recent searches, **✕**
 (clear the search box; the results stay), **Search** (Stop while a search
 runs) and **Pin**; then kloggr's **Exclude** button and **Follow**. The
 option buttons choose how the pattern is read; a button that is on has a
@@ -132,6 +132,18 @@ a boolean expression, and works with any search (regular expression, plain
 text, boolean, Inverse). Enter in either field searches. Turning Exclude off
 hides the field and excludes nothing; its text stays for the next time.
 A results tab remembers its exclusion.
+
+### Context lines
+
+The **↑ Before** and **↓ After** fields after the lines-shown menu show that
+many lines before and after each match in the filtered view, like
+`grep -B` and `-A`. Context lines are drawn dimmed, without a bullet
+(highlighters still colour them), and a thin line separates groups that
+aren't next to each other in the file. They change the view at once, also
+while following a file; the match count and the overview bar count only the
+matches. With **Marks** shown alone there is no context. Empty is 0. The
+fields start from **Options > General > Context lines**, apply to every
+results tab of the file, and are not saved with the file or the session.
 
 The search pattern's matches are highlighted in light blue in both views
 (quick find's in yellow); **Options > General > Match highlight colour**
@@ -378,7 +390,8 @@ it. Ctrl+N adds a tab; the text of the current tab has the keyboard focus.
 - **General**: reopen the last session, follow new files, the language (from
   the next start; see below), check for new
   versions once a week, write a log file (and how detailed), the default search options, match highlighting and
-  its colour, search history size, and quick find options.
+  its colour, search history size, the context lines before and after each
+  match for new files (empty is 0), and quick find options.
 - **View**: font (family, chosen from the installed fonts with the
   monospaced ones first; size; bold), text smoothing (the system's
   choice, subpixel or grayscale, for every window), overview bar, line

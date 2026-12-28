@@ -163,6 +163,8 @@ impl Crawler {
 
         let filter = self.filter.clone();
         self.main.update(cx, |v, cx| v.set_filter(filter, cx));
+        // The context lines are the search bar's, whichever tab is shown.
+        self.apply_context(cx);
         // The tab may have missed appended data and option changes.
         if let Some(log) = self.log.clone() {
             self.filtered.update(cx, |v, cx| v.update_log(log, cx));

@@ -202,6 +202,12 @@ impl Crawler {
         match change {
             Change::Grew(log) => {
                 cx.emit(CrawlerEvent::NewData);
+                // The context after the last matches reaches the new lines.
+                let count = log.line_count();
+                self.filter.update(cx, |f, cx| {
+                    f.set_line_count(count);
+                    cx.notify();
+                });
                 self.log = Some(log.clone());
                 for view in [&self.main, &self.filtered] {
                     let log = log.clone();
@@ -325,6 +331,7 @@ impl Crawler {
             cx.notify();
         });
         self.log = Some(log.clone());
+        self.apply_context(cx);
         self.current_line = 0;
         self.searched = None;
         // klogg: `loadingFinishedHandler` clears the search limits.

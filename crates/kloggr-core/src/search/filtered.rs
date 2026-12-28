@@ -1,4 +1,5 @@
-//! Rows of the filtered view: search matches and marks (klogg:
+//! Rows of the filtered view: search matches, the lines around them
+//! (context, like `grep -B/-A`; not in klogg) and marks (klogg:
 //! `LogFilteredData`, `Marks`).
 
 use super::LineSet;
@@ -44,6 +45,8 @@ impl Visibility {
 pub struct LineKind {
     pub matched: bool,
     pub marked: bool,
+    /// Shown only as context: a line before or after a match.
+    pub context: bool,
 }
 
 /// Search matches and marks of one file, and the rows they make in the
@@ -54,6 +57,15 @@ pub struct FilteredLines {
     marks: LineSet,
     /// `matches ∪ marks`, kept up to date (klogg: `marks_and_matches_`).
     both: LineSet,
+    /// Context lines before and after each match (`grep -B`, `-A`).
+    before: usize,
+    after: usize,
+    /// The file's line count, which context lines stay below.
+    line_count: usize,
+    /// With context: the matches and the lines around them; else empty.
+    with_context: LineSet,
+    /// With context: `with_context ∪ marks`; else empty.
+    all: LineSet,
     visibility: Visibility,
     /// Bumped on every change of matches or marks, to let views cache what
     /// they compute from them.
@@ -85,13 +97,92 @@ impl FilteredLines {
         &self.marks
     }
 
-    /// The lines shown, one per row, with the current visibility.
+    /// The lines shown, one per row, with the current visibility. Context
+    /// lines come with the matches, not with the marks alone.
     pub fn rows(&self) -> &LineSet {
+        let context = self.has_context();
         match self.visibility {
+            Visibility::MarksAndMatches if context => &self.all,
             Visibility::MarksAndMatches => &self.both,
             Visibility::Marks => &self.marks,
+            Visibility::Matches if context => &self.with_context,
             Visibility::Matches => &self.matches,
         }
+    }
+
+    /// Context lines before and after each match.
+    pub fn context(&self) -> (usize, usize) {
+        (self.before, self.after)
+    }
+
+    pub fn has_context(&self) -> bool {
+        self.before > 0 || self.after > 0
+    }
+
+    /// Shows `before` lines before and `after` lines after each match, in a
+    /// file of `line_count` lines; 0 and 0 show the matches alone.
+    pub fn set_context(&mut self, before: usize, after: usize, line_count: usize) {
+        if (before, after, line_count) == (self.before, self.after, self.line_count) {
+            return;
+        }
+        self.before = before;
+        self.after = after;
+        self.line_count = line_count;
+        self.rebuild_context();
+    }
+
+    /// The file now has `line_count` lines: the context after the last
+    /// matches can reach the new ones. Call before adding their matches.
+    pub fn set_line_count(&mut self, line_count: usize) {
+        let old = self.line_count;
+        if line_count == old {
+            return;
+        }
+        self.line_count = line_count;
+        if !self.has_context() {
+            return;
+        }
+        if line_count < old {
+            self.rebuild_context();
+            return;
+        }
+        // Only matches within `after` lines of the old end gain context.
+        self.generation += 1;
+        let mut next = match old.checked_sub(self.after + 1) {
+            Some(from) => self.matches.next_after(from),
+            None => self.matches.min(),
+        };
+        while let Some(m) = next {
+            self.add_context_of(m);
+            next = self.matches.next_after(m);
+        }
+    }
+
+    fn context_of(&self, line: usize) -> std::ops::RangeInclusive<usize> {
+        let last = self.line_count.saturating_sub(1).max(line);
+        line.saturating_sub(self.before)..=(line + self.after).min(last)
+    }
+
+    fn add_context_of(&mut self, line: usize) {
+        let range = self.context_of(line);
+        self.with_context.insert_range(range.clone());
+        self.all.insert_range(range);
+    }
+
+    fn rebuild_context(&mut self) {
+        self.generation += 1;
+        self.with_context.clear();
+        self.all.clear();
+        if !self.has_context() {
+            return;
+        }
+        let matches = std::mem::take(&mut self.matches);
+        for m in matches.iter() {
+            let range = self.context_of(m);
+            self.with_context.insert_range(range);
+        }
+        self.matches = matches;
+        self.all = self.with_context.union(&self.marks);
     }
 
     pub fn row_count(&self) -> usize {
@@ -110,9 +201,11 @@ impl FilteredLines {
     }
 
     pub fn kind(&self, line: usize) -> LineKind {
+        let matched = self.matches.contains(line);
         LineKind {
-            matched: self.matches.contains(line),
+            matched,
             marked: self.marks.contains(line),
+            context: !matched && self.has_context() && self.with_context.contains(line),
         }
     }
 
@@ -122,6 +215,12 @@ impl FilteredLines {
         self.generation += 1;
         self.matches.clear();
         self.both = self.marks.clone();
+        self.with_context.clear();
+        self.all = if self.has_context() {
+            self.marks.clone()
+        } else {
+            LineSet::new()
+        };
         if !self.visibility.shows_matches() {
             self.visibility = Visibility::MarksAndMatches;
         }
@@ -132,6 +231,11 @@ impl FilteredLines {
         self.generation += 1;
         self.matches.append_sorted(lines);
         self.both.extend(lines.iter().copied());
+        if self.has_context() {
+            for &l in lines {
+                self.add_context_of(l);
+            }
+        }
     }
 
     /// Marks `lines`, or unmarks them if they are all marked already (klogg:
@@ -145,11 +249,17 @@ impl FilteredLines {
                 if !self.matches.contains(l) {
                     self.both.remove(l);
                 }
+                if self.has_context() && !self.with_context.contains(l) {
+                    self.all.remove(l);
+                }
             }
         } else {
             for l in lines {
                 self.marks.insert(l);
                 self.both.insert(l);
+                if self.has_context() {
+                    self.all.insert(l);
+                }
             }
         }
     }
@@ -163,12 +273,18 @@ impl FilteredLines {
         self.generation += 1;
         self.marks = marks.clone();
         self.both = self.matches.union(&self.marks);
+        if self.has_context() {
+            self.all = self.with_context.union(&self.marks);
+        }
     }
 
     pub fn clear_marks(&mut self) {
         self.generation += 1;
         self.marks.clear();
         self.both = self.matches.clone();
+        if self.has_context() {
+            self.all = self.with_context.clone();
+        }
     }
 
     /// First mark after `line` (klogg: `getMarkAfter`, `]`).
@@ -235,21 +351,24 @@ mod tests {
             f.kind(1),
             LineKind {
                 matched: true,
-                marked: false
+                marked: false,
+                context: false
             }
         );
         assert_eq!(
             f.kind(2),
             LineKind {
                 matched: true,
-                marked: true
+                marked: true,
+                context: false
             }
         );
         assert_eq!(
             f.kind(3),
             LineKind {
                 matched: false,
-                marked: true
+                marked: true,
+                context: false
             }
         );
     }
@@ -313,12 +432,70 @@ mod tests {
             f.kind(2),
             LineKind {
                 matched: true,
-                marked: true
+                marked: true,
+                context: false
             }
         );
         // The same marks again change nothing.
         let generation = f.generation();
         f.set_marks(other.marks());
         assert_eq!(f.generation(), generation);
+    }
+
+    #[test]
+    fn context_lines_around_matches() {
+        let mut f = FilteredLines::new();
+        f.set_context(1, 2, 20);
+        f.add_matches(&[0, 5, 7, 19]);
+        // Clamped at 0 and at the last line; overlapping contexts merge.
+        assert_eq!(rows(&f), [0, 1, 2, 4, 5, 6, 7, 8, 9, 18, 19]);
+        assert_eq!(f.row_count(), 11);
+        assert_eq!(f.line_at(3), Some(4));
+        assert_eq!(f.row_of(6), 5);
+        let k = f.kind(6);
+        assert!(k.context && !k.matched);
+        assert!(!f.kind(5).context && f.kind(5).matched);
+        assert!(!f.kind(12).context);
+        // Matches alone: the same rows; marks alone: no context.
+        f.set_visibility(Visibility::Matches);
+        assert_eq!(f.row_count(), 11);
+        f.toggle_marks([12], 20);
+        assert_eq!(f.row_count(), 11);
+        f.set_visibility(Visibility::MarksAndMatches);
+        assert_eq!(f.row_count(), 12);
+        f.set_visibility(Visibility::Marks);
+        assert_eq!(rows(&f), [12]);
+        f.set_visibility(Visibility::MarksAndMatches);
+        // Unmarking a context line keeps it as context.
+        f.toggle_marks([6], 20);
+        f.toggle_marks([6], 20);
+        assert!(f.rows().contains(6));
+        f.toggle_marks([12], 20);
+        assert!(!f.rows().contains(12));
+    }
+
+    #[test]
+    fn context_changes_and_growth() {
+        let mut f = FilteredLines::new();
+        f.add_matches(&[3, 9]);
+        f.set_context(0, 0, 10);
+        assert_eq!(rows(&f), [3, 9]);
+        f.set_context(2, 0, 10);
+        assert_eq!(rows(&f), [1, 2, 3, 7, 8, 9]);
+        f.set_context(0, 3, 10);
+        assert_eq!(rows(&f), [3, 4, 5, 6, 9]);
+        // The file grows: the context after the last match follows.
+        f.set_line_count(12);
+        assert_eq!(rows(&f), [3, 4, 5, 6, 9, 10, 11]);
+        f.set_line_count(20);
+        f.add_matches(&[15]);
+        assert_eq!(rows(&f), [3, 4, 5, 6, 9, 10, 11, 12, 15, 16, 17, 18]);
+        // A new search starts empty; off shows the matches alone.
+        f.clear_matches();
+        assert_eq!(f.row_count(), 0);
+        f.add_matches(&[1]);
+        f.set_context(0, 0, 20);
+        assert_eq!(rows(&f), [1]);
+        assert!(!f.kind(2).context);
     }
 }
