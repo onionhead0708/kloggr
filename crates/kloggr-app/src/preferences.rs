@@ -5,7 +5,7 @@
 use std::path::PathBuf;
 
 use gpui::{App, Global, Hsla, Window, px};
-use gpui_component::{Theme, ThemeMode};
+use gpui_component::{ActiveTheme as _, Theme, ThemeMode};
 use kloggr_core::options::{Options, Style, TextRendering};
 
 use crate::highlighters::hsla;
@@ -148,6 +148,28 @@ impl Preferences {
         Self::get(cx).view.selection_color.map_or(theme, hsla)
     }
 
+    /// The log views' background, gutter, border, text and line-number
+    /// colours: the options' (Options > View), else the theme's. A set
+    /// background gets a gutter and border a little darker (or lighter,
+    /// when dark) than itself.
+    pub fn view_colors(cx: &App) -> ViewColors {
+        let theme = cx.theme();
+        let view = &Self::get(cx).view;
+        let background = view.view_background.map(hsla);
+        let foreground = view.view_foreground.map(hsla);
+        let shade = |bg: Hsla, by: f32| Hsla {
+            l: (bg.l + if bg.l > 0.5 { -by } else { by }).clamp(0., 1.),
+            ..bg
+        };
+        ViewColors {
+            background: background.unwrap_or(theme.background),
+            gutter: background.map_or(theme.muted, |bg| shade(bg, GUTTER_STEP)),
+            border: background.map_or(theme.border, |bg| shade(bg, BORDER_STEP)),
+            text: foreground.unwrap_or(theme.foreground),
+            muted: foreground.map_or(theme.muted_foreground, |fg| fg.opacity(0.6)),
+        }
+    }
+
     /// Background of quick-find occurrences (klogg: yellow).
     pub fn quickfind_highlight(yellow: Hsla, cx: &App) -> Hsla {
         Self::get(cx)
@@ -157,10 +179,25 @@ impl Preferences {
     }
 }
 
+/// How much lighter or darker than a set view background the gutter is.
+const GUTTER_STEP: f32 = 0.05;
+/// The same for the gutter's border lines.
+const BORDER_STEP: f32 = 0.15;
+
+/// The log views' colours ([`Preferences::view_colors`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ViewColors {
+    pub background: Hsla,
+    pub gutter: Hsla,
+    pub border: Hsla,
+    pub text: Hsla,
+    /// Line numbers.
+    pub muted: Hsla,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui_component::ActiveTheme as _;
 
     /// Dialogs dim the window clearly, and matches have a visible default
     /// colour, in both styles (issues #102, #97).

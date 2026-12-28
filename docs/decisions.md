@@ -27,6 +27,8 @@ changes, and say in the new one which entry it replaces.
 <!-- The list below is generated from docs/decisions/: don't edit it by hand. -->
 
 - [20261228-004858](decisions/20261228-004858-search-patterns-from-a-file.md) Search patterns from a file
+- [20261228-003230](decisions/20261228-003230-log-view-background-and-text-colours.md) Log view background and text colours
+- [20261228-003229](decisions/20261228-003229-search-bar-in-klogg-s-order-with-kloggr-s-own-icons.md) Search bar in klogg's order, with kloggr's own icons
 - [20261227-234941](decisions/20261227-234941-an-exclude-field-in-the-search-bar.md) An Exclude field in the search bar
 - [20261227-234940](decisions/20261227-234940-boolean-searches-accept-words-without-quotes.md) Boolean searches accept words without quotes
 - [20261227-173527](decisions/20261227-173527-right-click-selects-quick-find-count-highlighter.md) Right click selects, quick-find count, highlighter defaults, empty window

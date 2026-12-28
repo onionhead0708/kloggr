@@ -232,6 +232,14 @@ pub struct View {
     /// `None`: the theme's.
     #[serde(with = "crate::highlight::color::optional")]
     pub selection_color: Option<Color>,
+    /// The background of both log views (klogg issues #550, #650; klogg
+    /// uses the style's palette); `None`: the theme's. One colour whatever
+    /// the light/dark style.
+    #[serde(with = "crate::highlight::color::optional")]
+    pub view_background: Option<Color>,
+    /// The text colour of both log views; `None`: the theme's.
+    #[serde(with = "crate::highlight::color::optional")]
+    pub view_foreground: Option<Color>,
 }
 
 impl Default for View {
@@ -252,6 +260,8 @@ impl Default for View {
             mark_color: None,
             mark_lines: false,
             selection_color: None,
+            view_background: None,
+            view_foreground: None,
         }
     }
 }
@@ -433,6 +443,7 @@ mod tests {
         assert!(o.view.tab_close_buttons && !o.general.tabs_mru);
         assert!(!o.view.mark_lines && o.view.mark_color.is_none());
         assert!(o.view.selection_color.is_none());
+        assert!(o.view.view_background.is_none() && o.view.view_foreground.is_none());
     }
 
     #[test]
@@ -461,6 +472,8 @@ mod tests {
         o.search.highlight_color = Color::parse("#80c0c0c0");
         o.view.mark_color = Color::parse("#ff8000");
         o.view.selection_color = Color::parse("#ff4060c0");
+        o.view.view_background = Color::parse("#1e1e1e");
+        o.view.view_foreground = Color::parse("#d4d4d4");
         o.view.mark_lines = true;
         o.view.tab_close_buttons = false;
         o.general.tabs_mru = true;

@@ -12,14 +12,14 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     Action, AppContext, Context, Entity, Focusable, InteractiveElement, IntoElement, ParentElement,
-    Render, Styled, Subscription, Task, Window, actions, div, px,
+    Pixels, Render, Styled, Subscription, Task, Window, actions, div, px,
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::menu::{DropdownMenu, PopupMenu};
 use gpui_component::resizable::{ResizableState, resizable_panel, v_resizable};
 use gpui_component::tab::{Tab, TabBar};
-use gpui_component::{ActiveTheme, IconName, Sizable};
+use gpui_component::{ActiveTheme, Disableable, Icon, IconName, Sizable};
 use kloggr_core::search::{self, FilteredLines, Matcher, Pattern, SearchProgress, Visibility};
 use kloggr_core::settings::{FileContext, FrozenView};
 use kloggr_core::{Cancelled, Encoding, LogFile};
@@ -28,7 +28,7 @@ use crate::background;
 use crate::follow::{self, Watch};
 use crate::go_to_line::{self, GoToLine};
 use crate::highlighters::Highlighters;
-use crate::icons::{self, Lucide};
+use crate::icons::{self, KloggrIcon, Lucide};
 use crate::log_view::{self, LabelOp, LimitOp, LogView, LogViewEvent, SearchOp};
 use crate::preferences::Preferences;
 use crate::quick_find::{self, QuickFind, Target};
@@ -1292,12 +1292,48 @@ impl Crawler {
             })
     }
 
-    fn render_search_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    /// The width of the visibility drop-down: its longest label in the
+    /// current language, plus the padding, caret and border of a small
+    /// button.
+    fn visibility_width(window: &mut Window) -> Pixels {
+        let style = window.text_style();
+        let size = window.rem_size() * 0.875;
+        let widest = [
+            Visibility::MarksAndMatches,
+            Visibility::Marks,
+            Visibility::Matches,
+        ]
+        .into_iter()
+        .map(|v| {
+            let text = crate::i18n::tr(v.label());
+            let run = style.to_run(text.len());
+            window
+                .text_system()
+                .shape_line(text, size, &[run], None)
+                .width
+        })
+        .fold(px(0.), Pixels::max);
+        (widest + px(42.)).ceil()
+    }
+
+    /// The Clear button: empties the search box and focuses it (klogg's
+    /// clear button); the results stay.
+    fn clear_search_text(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.input
+            .update(cx, |input, cx| input.set_value("", window, cx));
+        self.close_suggestions(cx);
+        let focus = self.input.focus_handle(cx);
+        window.focus(&focus, cx);
+        cx.notify();
+    }
+
+    fn render_search_bar(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let o = self.options;
         let visibility = self.visibility(cx);
         let filtered_focus = self.filtered.focus_handle(cx);
         let pressed = icons::Pressed::of(cx);
-        let option = move |id: &'static str, icon: Lucide, tip: gpui::SharedString, on: bool| {
+        let visibility_width = Self::visibility_width(window);
+        let option = move |id: &'static str, icon: Icon, tip: gpui::SharedString, on: bool| {
             icons::option_toggle(id, icon, tip, on, pressed)
         };
         let action_button = if self.searching {
@@ -1311,11 +1347,20 @@ impl Crawler {
                 }))
         } else {
             Button::new("search")
+                .icon(KloggrIcon::Search)
                 .label(tr!("Search"))
                 .small()
                 .primary()
                 .on_click(cx.listener(|this, _, window, cx| this.start_search(window, cx)))
         };
+        let empty = self.search_text(cx).is_empty();
+        let clear = Button::new("clear-search")
+            .icon(Lucide::X)
+            .tooltip(tr!("Clear the search text"))
+            .small()
+            .ghost()
+            .disabled(empty)
+            .on_click(cx.listener(|this, _, window, cx| this.clear_search_text(window, cx)));
         div()
             .flex()
             .flex_row()
@@ -1325,12 +1370,18 @@ impl Crawler {
             // Room after Follow, off the window's edge.
             .pr_2()
             .py_1()
+            // klogg's order: what is shown, the options, the filters, the
+            // pattern, clear, search and keep results; then kloggr's Exclude
+            // and Follow (in klogg's toolbar).
             .child(
                 Button::new("visibility")
                     .label(crate::i18n::tr(visibility.label()))
                     .tooltip(tr!("Lines shown below (v / shift-v)"))
                     .small()
                     .outline()
+                    // As wide as the longest label, so the buttons after it
+                    // don't move when it changes (klogg's combo box).
+                    .w(visibility_width)
                     .dropdown_caret(true)
                     .dropdown_menu(move |menu, _, _| {
                         // Actions go to the filtered view, the pane they change;
@@ -1353,6 +1404,61 @@ impl Crawler {
                     }),
             )
             .child(
+                option(
+                    "match-case",
+                    KloggrIcon::MatchCase.into(),
+                    tr!("Match case (Alt+4)"),
+                    o.match_case,
+                )
+                .on_click(
+                    cx.listener(|this, on: &bool, _, cx| this.toggle(|o| o.match_case = *on, cx)),
+                ),
+            )
+            .child(
+                option(
+                    "regex",
+                    KloggrIcon::Regex.into(),
+                    tr!("Use regex (Alt+5)"),
+                    o.regex,
+                )
+                .on_click(cx.listener(|this, on: &bool, _, cx| this.toggle(|o| o.regex = *on, cx))),
+            )
+            .child(
+                option(
+                    "inverse",
+                    KloggrIcon::Inverse.into(),
+                    tr!("Inverse match (Alt+6)"),
+                    o.inverse,
+                )
+                .on_click(
+                    cx.listener(|this, on: &bool, _, cx| this.toggle(|o| o.inverse = *on, cx)),
+                ),
+            )
+            .child(
+                option(
+                    "boolean",
+                    Lucide::Ampersands.into(),
+                    tr!("Combine patterns with and, or, not (Alt+7)"),
+                    o.boolean,
+                )
+                .on_click(
+                    cx.listener(|this, on: &bool, _, cx| this.toggle(|o| o.boolean = *on, cx)),
+                ),
+            )
+            .child(
+                option(
+                    "auto-refresh",
+                    KloggrIcon::AutoRefresh.into(),
+                    tr!("Auto-refresh: search new lines (Alt+8)"),
+                    o.auto_refresh,
+                )
+                .on_click(cx.listener(|this, on: &bool, _, cx| {
+                    this.toggle(|o| o.auto_refresh = *on, cx);
+                    this.refresh_search(cx);
+                })),
+            )
+            .child(self.filters_button(cx))
+            .child(
                 div()
                     .relative()
                     .flex_1()
@@ -1365,11 +1471,24 @@ impl Crawler {
                     .children(self.render_suggestions(cx)),
             )
             .child(self.history_button(cx))
-            .child(self.filters_button(cx))
+            .child(clear)
+            .child(action_button)
+            .child(
+                option(
+                    "keep-results",
+                    Lucide::Pin.into(),
+                    tr!("Keep these results and show the next search in a new tab (Alt+9)"),
+                    self.keep_results,
+                )
+                .on_click(cx.listener(|this, on: &bool, _, cx| {
+                    this.keep_results = *on;
+                    cx.notify();
+                })),
+            )
             .child(
                 option(
                     "show-exclude",
-                    Lucide::FunnelX,
+                    Lucide::FunnelX.into(),
                     tr!("Exclude: leave out the lines matching a second pattern"),
                     self.show_exclude,
                 )
@@ -1380,72 +1499,9 @@ impl Crawler {
                 ),
             )
             .child(
-                option(
-                    "match-case",
-                    Lucide::CaseSensitive,
-                    tr!("Match case (Alt+4)"),
-                    o.match_case,
-                )
-                .on_click(
-                    cx.listener(|this, on: &bool, _, cx| this.toggle(|o| o.match_case = *on, cx)),
-                ),
-            )
-            .child(
-                option("regex", Lucide::Regex, tr!("Use regex (Alt+5)"), o.regex).on_click(
-                    cx.listener(|this, on: &bool, _, cx| this.toggle(|o| o.regex = *on, cx)),
-                ),
-            )
-            .child(
-                option(
-                    "inverse",
-                    Lucide::Ban,
-                    tr!("Inverse match (Alt+6)"),
-                    o.inverse,
-                )
-                .on_click(
-                    cx.listener(|this, on: &bool, _, cx| this.toggle(|o| o.inverse = *on, cx)),
-                ),
-            )
-            .child(
-                option(
-                    "boolean",
-                    Lucide::Ampersands,
-                    tr!("Combine patterns with and, or, not (Alt+7)"),
-                    o.boolean,
-                )
-                .on_click(
-                    cx.listener(|this, on: &bool, _, cx| this.toggle(|o| o.boolean = *on, cx)),
-                ),
-            )
-            .child(
-                option(
-                    "auto-refresh",
-                    Lucide::RefreshCw,
-                    tr!("Auto-refresh: search new lines (Alt+8)"),
-                    o.auto_refresh,
-                )
-                .on_click(cx.listener(|this, on: &bool, _, cx| {
-                    this.toggle(|o| o.auto_refresh = *on, cx);
-                    this.refresh_search(cx);
-                })),
-            )
-            .child(
-                option(
-                    "keep-results",
-                    Lucide::Pin,
-                    tr!("Keep these results and show the next search in a new tab (Alt+9)"),
-                    self.keep_results,
-                )
-                .on_click(cx.listener(|this, on: &bool, _, cx| {
-                    this.keep_results = *on;
-                    cx.notify();
-                })),
-            )
-            .child(action_button)
-            .child(
                 icons::option_toggle(
                     "follow",
-                    Lucide::ArrowDownToLine,
+                    KloggrIcon::Follow,
                     tr!("Follow the end of the file (f, F10)"),
                     self.following,
                     pressed,
@@ -1535,7 +1591,7 @@ fn matches_text(n: usize) -> String {
 }
 
 impl Render for Crawler {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let (border, danger, muted_fg) = (theme.border, theme.danger, theme.muted_foreground);
         let info = (!self.info.text.is_empty()).then(|| {
@@ -1551,7 +1607,7 @@ impl Render for Crawler {
             .flex_col()
             .border_t_1()
             .border_color(border)
-            .child(self.render_search_bar(cx))
+            .child(self.render_search_bar(window, cx))
             .children(self.render_exclude_row(cx))
             .children(info)
             .children(self.render_results_tabs(cx))
@@ -2380,6 +2436,26 @@ mod tests {
         set_exclude(cx, "(");
         assert!(search(&crawler, cx, "ERROR", SearchOptions::default()).is_empty());
         assert!(info(&crawler, cx).error);
+    }
+
+    /// The Clear button empties the search box and keeps the results (#122).
+    #[gpui::test]
+    fn clear_button_empties_the_search_box(cx: &mut TestAppContext) {
+        let log = TempLog::new("clear", 9);
+        let (crawler, cx) = crawler(cx, &log);
+        assert_eq!(
+            search(&crawler, cx, "ERROR", SearchOptions::default()),
+            [0, 3, 6]
+        );
+        let shown = info(&crawler, cx).text;
+        crawler.update_in(cx, |c, window, cx| c.clear_search_text(window, cx));
+        cx.run_until_parked();
+        crawler.update_in(cx, |c, window, cx| {
+            assert_eq!(c.search_text(cx), "");
+            assert_eq!(c.results.len(), 1);
+            assert!(c.input.focus_handle(cx).is_focused(window));
+        });
+        assert_eq!(info(&crawler, cx).text, shown);
     }
 
     #[gpui::test]
