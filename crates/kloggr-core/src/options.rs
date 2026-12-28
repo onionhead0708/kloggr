@@ -42,6 +42,41 @@ pub enum TextRendering {
     Grayscale,
 }
 
+/// How ANSI colour sequences in a line are shown (klogg:
+/// `view.hideAnsiColorSequences`, which only hides them; #44).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AnsiMode {
+    /// The codes are text, searched and shown like any other.
+    #[default]
+    Text,
+    /// The codes are removed before the line is shown and searched.
+    Hide,
+    /// Removed as with `Hide`, and their colours drawn, within each line.
+    Colors,
+}
+
+impl AnsiMode {
+    /// The codes are removed from the text shown and searched.
+    pub fn strips(self) -> bool {
+        self != Self::Text
+    }
+}
+
+/// How C0 control characters are drawn (#45). Display only: search and
+/// copy keep the real characters.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ControlChars {
+    /// Unicode control pictures: `␁` for SOH.
+    #[default]
+    Pictures,
+    /// Caret notation, two columns: `^A` for SOH.
+    Caret,
+    /// A vertical bar, as FIX messages are often written.
+    Bar,
+}
+
 /// The options dialog's General tab.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -237,8 +272,15 @@ pub struct View {
     /// Height of the filtered view in a new tab, in pixels (klogg: "Save
     /// splitter position", `splitterSizes`).
     pub filtered_height: f32,
-    /// klogg: `view.hideAnsiColorSequences`.
+    /// ANSI colour sequences: shown as text, hidden, or drawn as colours
+    /// (#44).
+    pub ansi: AnsiMode,
+    /// Before #44: klogg's `view.hideAnsiColorSequences`; loads as
+    /// [`AnsiMode::Hide`] and is no longer written.
+    #[serde(skip_serializing)]
     pub hide_ansi: bool,
+    /// How control characters are drawn (#45).
+    pub control_chars: ControlChars,
     /// A close button on every tab (klogg always has them; issue #383).
     /// Middle-click and Ctrl+W close tabs either way.
     pub tab_close_buttons: bool,
@@ -276,7 +318,9 @@ impl Default for View {
             line_numbers_filtered: true,
             text_wrap: false,
             filtered_height: 260.,
+            ansi: AnsiMode::Text,
             hide_ansi: false,
+            control_chars: ControlChars::Pictures,
             tab_close_buttons: true,
             mark_color: None,
             mark_lines: false,
@@ -413,6 +457,9 @@ impl Options {
             .filter(|s| s.is_finite() && (4.0..=72.0).contains(s));
         options.view.font_family = options.view.font_family.filter(|f| !f.trim().is_empty());
         options.file.editor = options.file.editor.filter(|e| !e.trim().is_empty());
+        if std::mem::take(&mut options.view.hide_ansi) && options.view.ansi == AnsiMode::Text {
+            options.view.ansi = AnsiMode::Hide;
+        }
         options.file.recent_files = options
             .file
             .recent_files
@@ -428,6 +475,24 @@ impl Options {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The old `hide_ansi = true` loads as Hide, and isn't written again.
+    #[test]
+    fn old_hide_ansi_loads_as_hide() {
+        let dir = std::env::temp_dir().join(format!("kloggr-ansi-opt-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let text = format!("version = {OPTIONS_VERSION}\n[view]\nhide_ansi = true\n");
+        std::fs::write(dir.join(OPTIONS_FILE), text).unwrap();
+        let o = Options::load(&dir);
+        assert_eq!(o.view.ansi, AnsiMode::Hide);
+        assert!(!o.view.hide_ansi);
+        o.save(&dir).unwrap();
+        let saved = std::fs::read_to_string(dir.join(OPTIONS_FILE)).unwrap();
+        assert!(saved.contains("ansi = \"hide\"") && !saved.contains("hide_ansi"));
+        assert_eq!(Options::load(&dir).view.ansi, AnsiMode::Hide);
+        assert_eq!(o.view.control_chars, ControlChars::Pictures);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn log_levels() {

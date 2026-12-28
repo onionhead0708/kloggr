@@ -162,19 +162,13 @@ impl TextBlock<'_> {
     }
 }
 
-/// klogg's `AnsiColorSequenceRegex`: SGR (`m`) and erase-in-line (`K`)
-/// sequences.
-static ANSI: std::sync::LazyLock<regex::bytes::Regex> = std::sync::LazyLock::new(|| {
-    regex::bytes::Regex::new(r"\x1B\[([0-9]{1,4}((;|:)[0-9]{1,3})*)?[mK]").expect("valid")
-});
-
 /// `line` without ANSI colour sequences. Only ASCII-compatible encodings:
 /// in UTF-16 the escape is two bytes, and lines are left as they are.
 fn strip_ansi(line: &[u8], encoding: Encoding) -> Cow<'_, [u8]> {
     if encoding.line_feed().width != 1 || !line.contains(&0x1B) {
         return Cow::Borrowed(line);
     }
-    match ANSI.replace_all(line, &b""[..]) {
+    match crate::ansi::SEQUENCE.replace_all(line, &b""[..]) {
         Cow::Borrowed(_) => Cow::Borrowed(line),
         Cow::Owned(v) => Cow::Owned(v),
     }
@@ -771,6 +765,22 @@ impl LogFile {
     /// Invalid sequences become U+FFFD.
     pub fn line_text(&self, n: usize) -> Option<Cow<'_, str>> {
         self.text_line(n).map(|l| decode_cow(self.encoding, l))
+    }
+
+    /// The ANSI colours of line `n` (#44), in bytes of its decoded text
+    /// without the sequences ([`line_text`](Self::line_text) with
+    /// [`OpenOptions::hide_ansi`]). Only ASCII-compatible encodings, as for
+    /// hiding them.
+    pub fn ansi_spans(&self, n: usize) -> Vec<crate::ansi::AnsiSpan> {
+        if self.encoding.line_feed().width != 1 {
+            return Vec::new();
+        }
+        match self.line(n) {
+            Some(raw) if raw.contains(&0x1B) => {
+                crate::ansi::spans(decode_cow(self.encoding, raw).as_bytes())
+            }
+            _ => Vec::new(),
+        }
     }
 
     /// Decoded text of the lines in `range` (clamped).

@@ -29,6 +29,7 @@
 /// Where kloggr is developed and released.
 pub const REPOSITORY: &str = "https://github.com/onionhead0708/kloggr";
 
+pub mod ansi;
 pub mod archive;
 pub mod crash;
 pub mod digits;

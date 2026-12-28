@@ -4,7 +4,8 @@
 //! Ports klogg's `untabify` (`src/logdata/include/linetypes.h`, GPLv3): tabs
 //! expand to the next multiple of [`TAB_STOP`] columns and NUL shows as a
 //! space. Other C0 control characters (e.g. the ESC of ANSI color codes) are
-//! shown as Unicode control pictures (`␛`) so they never reach the shaper.
+//! shown as Unicode control pictures (`␛`) so they never reach the shaper,
+//! or as `^[` or `|` ([`ControlChars`], #45; klogg draws nothing).
 //!
 //! Text is laid out on a grid of fixed-width columns. Unlike klogg, which
 //! gives every UTF-16 code unit one column, a character takes its display
@@ -16,17 +17,66 @@
 use std::ops::Range;
 
 use crate::encoding::Encoding;
+use crate::options::ControlChars;
 
 /// Columns per tab stop (klogg: `TabStop`).
 pub const TAB_STOP: usize = 8;
 
-/// The character drawn for `c` (tabs are handled by the caller).
-pub fn display_char(c: char) -> char {
+/// How control characters are drawn in this process (#45): the app sets it
+/// from its options. A thread can override it (tests).
+static CONTROL_CHARS: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+thread_local! {
+    static CONTROL_CHARS_HERE: std::cell::Cell<Option<ControlChars>> =
+        const { std::cell::Cell::new(None) };
+}
+
+/// Draws control characters as `mode` from now on.
+pub fn set_control_chars(mode: ControlChars) {
+    CONTROL_CHARS.store(mode as u8, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Runs `f` with control characters drawn as `mode` on this thread only.
+pub fn with_control_chars<T>(mode: ControlChars, f: impl FnOnce() -> T) -> T {
+    let before = CONTROL_CHARS_HERE.replace(Some(mode));
+    let out = f();
+    CONTROL_CHARS_HERE.set(before);
+    out
+}
+
+pub fn control_chars() -> ControlChars {
+    CONTROL_CHARS_HERE.get().unwrap_or_else(|| {
+        match CONTROL_CHARS.load(std::sync::atomic::Ordering::Relaxed) {
+            1 => ControlChars::Caret,
+            2 => ControlChars::Bar,
+            _ => ControlChars::Pictures,
+        }
+    })
+}
+
+/// The characters drawn for `c` (tabs are handled by the caller): one, or
+/// two for a control character in caret notation (`^A`), each its own
+/// column.
+pub fn display(c: char) -> (char, Option<char>) {
     match c {
-        '\0' => ' ',
-        '\u{1}'..='\u{1f}' => char::from_u32(0x2400 + c as u32).unwrap_or(c),
-        '\u{7f}' => '\u{2421}',
-        c => c,
+        '\0' => (' ', None),
+        '\u{1}'..='\u{1f}' | '\u{7f}' => match control_chars() {
+            ControlChars::Pictures if c == '\u{7f}' => ('\u{2421}', None),
+            ControlChars::Pictures => (char::from_u32(0x2400 + c as u32).unwrap_or(c), None),
+            // ^A for SOH, ^[ for ESC, ^? for DEL.
+            ControlChars::Caret => ('^', Some(char::from(c as u8 ^ 0x40))),
+            ControlChars::Bar if c == '\u{7f}' => ('\u{2421}', None),
+            ControlChars::Bar => ('|', None),
+        },
+        c => (c, None),
+    }
+}
+
+/// Columns taken by `c` as drawn (not a tab).
+fn display_width(c: char) -> usize {
+    match display(c) {
+        (_, Some(_)) => 2,
+        (shown, None) => width(shown),
     }
 }
 
@@ -51,12 +101,18 @@ fn for_each_char(chars: impl Iterator<Item = char>, mut emit: impl FnMut(char, u
             }
             col += spaces;
         } else {
-            let shown = display_char(c);
+            let (shown, second) = display(c);
             let w = width(shown);
             if !emit(shown, w) {
                 return;
             }
             col += w;
+            if let Some(second) = second {
+                if !emit(second, 1) {
+                    return;
+                }
+                col += 1;
+            }
         }
     }
 }
@@ -346,7 +402,7 @@ pub fn column_ranges(line: &str, bytes: &[Range<usize>]) -> Vec<Range<usize>> {
         col += if c == '\t' {
             TAB_STOP - col % TAB_STOP
         } else {
-            width(display_char(c))
+            display_width(c)
         };
     }
     out
@@ -393,13 +449,14 @@ pub fn window(
         // Capacity is reserved, so the whole chunk is always consumed.
         let _ = decoder.decode_to_string(chunk, &mut buf, last);
         for c in buf.chars() {
-            let (shown, w, cells) = match c {
+            let (shown, second, w, cells) = match c {
                 // A tab is that many single-width spaces.
-                '\t' => (' ', 1, TAB_STOP - col % TAB_STOP),
-                c => {
-                    let shown = display_char(c);
-                    (shown, width(shown), 1)
-                }
+                '\t' => (' ', None, 1, TAB_STOP - col % TAB_STOP),
+                c => match display(c) {
+                    // Caret notation: two single-width characters.
+                    (shown, Some(second)) => (shown, Some(second), 1, 2),
+                    (shown, None) => (shown, None, width(shown), 1),
+                },
             };
             if w == 0 {
                 // Attached to the character before, if it is shown.
@@ -408,7 +465,11 @@ pub fn window(
                 }
                 continue;
             }
-            for _ in 0..cells {
+            for cell in 0..cells {
+                let shown = match second {
+                    Some(second) if cell == 1 => second,
+                    _ => shown,
+                };
                 if col >= end_col {
                     return DisplayWindow {
                         text,
@@ -711,5 +772,31 @@ mod tests {
         assert_eq!(word_at(s, 15), Some(15..16));
         assert_eq!(word_at(s, 99), None);
         assert_eq!(slice_columns(s, 4..11), "bar_baz");
+    }
+
+    /// Control characters as pictures, in caret notation (two columns) or
+    /// as a bar (#45).
+    #[test]
+    #[allow(clippy::single_range_in_vec_init)]
+    fn control_character_display() {
+        let shown = |mode, s: &str, first| {
+            with_control_chars(mode, || {
+                window(Encoding::UTF_8, s.as_bytes(), first, 20).text
+            })
+        };
+        let line = "8=FIX\u{1}35=D\u{1b}[0m\0x\u{7f}";
+        assert_eq!(shown(ControlChars::Pictures, line, 0), "8=FIX␁35=D␛[0m x␡");
+        assert_eq!(shown(ControlChars::Caret, line, 0), "8=FIX^A35=D^[[0m x^?");
+        assert_eq!(shown(ControlChars::Bar, line, 0), "8=FIX|35=D|[0m x␡");
+        // Scrolled into the middle of a caret pair.
+        assert_eq!(shown(ControlChars::Caret, "a\u{1}b", 2), "Ab");
+        with_control_chars(ControlChars::Caret, || {
+            // "35" starts at byte 6 and column 7, after the two of ^A.
+            assert_eq!(column_ranges(line, &[6..8]), vec![7..9]);
+            assert_eq!(columns("a\u{1}b"), 4);
+        });
+        with_control_chars(ControlChars::Pictures, || {
+            assert_eq!(column_ranges(line, &[6..8]), vec![6..8]);
+        });
     }
 }

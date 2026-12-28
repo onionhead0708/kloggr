@@ -26,6 +26,8 @@ changes, and say in the new one which entry it replaces.
 
 <!-- The list below is generated from docs/decisions/: don't edit it by hand. -->
 
+- [20261228-150001](decisions/20261228-150001-control-characters-drawn-as-pictures-caret-or-bar.md) Control characters drawn as pictures, in caret notation or as a bar
+- [20261228-150000](decisions/20261228-150000-ansi-colours-shown-as-text-hidden-or-drawn.md) ANSI colours: shown as text, hidden, or drawn
 - [20261228-121456](decisions/20261228-121456-separators-while-following.md) Separators while following, and icon buttons in the search bar
 - [20261228-121455](decisions/20261228-121455-each-view-tails-while-the-file-is-followed.md) Each view tails on its own while the file is followed
 - [20261228-004144](decisions/20261228-004144-context-lines-around-matches.md) Context lines around matches
