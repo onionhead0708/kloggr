@@ -36,7 +36,9 @@ use crate::background;
 use crate::crawler::{
     Crawler, CrawlerEvent, EditPredefinedFilters, ToggleFreezeFiltered, ToggleFreezeMain,
 };
-use crate::follow::{Reload, Stop, ToggleFollow};
+use crate::follow::{
+    ClearSeparators, InsertSeparator, NextSeparator, PreviousSeparator, Reload, Stop, ToggleFollow,
+};
 use crate::go_to_line;
 use crate::help;
 use crate::highlighters::{EditHighlighters, Highlighters, NoHighlighters, ToggleHighlighterSet};
@@ -701,6 +703,12 @@ impl Workspace {
                 MenuItem::action(tr!("Follow File"), ToggleFollow)
                     .checked(following)
                     .disabled(no_tab),
+                // kloggr: separators (#48).
+                MenuItem::action(tr!("Insert Separator"), InsertSeparator).disabled(no_tab),
+                MenuItem::action(tr!("Previous Separator"), PreviousSeparator).disabled(no_tab),
+                MenuItem::action(tr!("Next Separator"), NextSeparator).disabled(no_tab),
+                MenuItem::action(tr!("Clear Separators"), ClearSeparators).disabled(no_tab),
+                MenuItem::separator(),
                 MenuItem::action(tr!("Reload"), Reload).disabled(no_tab),
                 MenuItem::action(tr!("Stop"), Stop).disabled(no_tab),
                 MenuItem::separator(),
