@@ -26,6 +26,7 @@ changes, and say in the new one which entry it replaces.
 
 <!-- The list below is generated from docs/decisions/: don't edit it by hand. -->
 
+- [20261228-140000](decisions/20261228-140000-highlighter-sets-per-file-and-color-lines.md) Highlighter sets chosen per file, and color lines
 - [20261228-004144](decisions/20261228-004144-context-lines-around-matches.md) Context lines around matches
 - [20261228-003230](decisions/20261228-003230-log-view-background-and-text-colours.md) Log view background and text colours
 - [20261228-003229](decisions/20261228-003229-search-bar-in-klogg-s-order-with-kloggr-s-own-icons.md) Search bar in klogg's order, with kloggr's own icons
@@ -84,7 +85,7 @@ changes, and say in the new one which entry it replaces.
 - [20261110-090118](decisions/20261110-090118-search-history-and-predefined-filters.md) Search history and predefined filters
 - [20261110-080154](decisions/20261110-080154-options-dialog-line-numbers-on-by-default-fewer.md) Options dialog: line numbers on by default, fewer options
 - [20261110-072601](decisions/20261110-072601-wide-characters-take-two-columns.md) Wide characters take two columns
-- [20261110-070215](decisions/20261110-070215-color-label-keys-on-linux-are-also-bound-to-the.md) Color label keys on Linux are also bound to the shifted symbols
+- [20261110-070215](decisions/20261110-070215-color-label-keys-on-linux-are-also-bound-to-the.md) Color label keys on Linux and macOS are also bound to the shifted symbols
 - [20261110-065521](decisions/20261110-065521-highlighters-toml-settings-empty-patterns-colour.md) Highlighters: TOML settings, empty patterns, colour variance and layering
 - [20261109-211429](decisions/20261109-211429-changed-files-are-detected-by-sampling-not-by.md) Changed files are detected by sampling, not by hashing the whole file
 - [20261109-211428](decisions/20261109-211428-follow-mode-starts-again-from-a-simple-scroll-at.md) Follow mode starts again from a simple scroll at the bottom

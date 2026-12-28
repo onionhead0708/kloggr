@@ -23,7 +23,7 @@ use gpui_component::tab::{Tab, TabBar};
 use gpui_component::tooltip::Tooltip;
 use gpui_component::{ActiveTheme, Disableable, Icon, IconName, Sizable};
 use kloggr_core::search::{self, FilteredLines, Matcher, Pattern, SearchProgress, Visibility};
-use kloggr_core::settings::{FileContext, FrozenView};
+use kloggr_core::settings::{ColoredLine, FileContext, FrozenView};
 use kloggr_core::{Cancelled, Encoding, LogFile};
 
 use crate::background;
@@ -31,14 +31,14 @@ use crate::follow::{self, Watch};
 use crate::go_to_line::{self, GoToLine};
 use crate::highlighters::Highlighters;
 use crate::icons::{self, KloggrIcon, Lucide};
-use crate::log_view::{self, LabelOp, LimitOp, LogView, LogViewEvent, SearchOp};
+use crate::log_view::{self, LabelOp, LimitOp, LineOp, LogView, LogViewEvent, SearchOp};
 use crate::preferences::Preferences;
 use crate::quick_find::{self, QuickFind, Target};
 use crate::results::Results;
 use crate::saved_searches::{self, SavedSearches};
 use crate::shortcuts::Shortcut;
 use crate::{msg, tr};
-use kloggr_core::highlight::ColorLabels;
+use kloggr_core::highlight::{ColorLabels, ColorLines};
 use kloggr_core::search::find::Direction;
 use kloggr_core::searches::{self as compose, Mode};
 
@@ -352,6 +352,11 @@ pub struct Crawler {
     /// Strings marked with a color label in this tab (klogg:
     /// `colorLabelsManager_`).
     pub(crate) color_labels: ColorLabels,
+    /// Lines given a line colour (Color Lines, #42); saved in the session.
+    pub(crate) color_lines: ColorLines,
+    /// The highlighter sets chosen for this file in the Highlighters menus
+    /// (#39); `None`: the default. Saved in the session.
+    highlighter_sets: Option<Vec<String>>,
     cancel: Arc<AtomicBool>,
     _search: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
@@ -431,6 +436,7 @@ impl Crawler {
                     &LogViewEvent::LineSelected(line) => this.current_line = line,
                     &LogViewEvent::FollowChanged(on) => this.set_follow(on, cx),
                     LogViewEvent::ColorLabel(op, text) => this.color_label(*op, text, cx),
+                    LogViewEvent::ColorLines(op, lines) => this.color_lines_op(*op, lines, cx),
                     LogViewEvent::FreezeChanged(_) => cx.emit(CrawlerEvent::FrozenChanged),
                     LogViewEvent::Search(op, text) => this.search_from_view(*op, text, window, cx),
                     &LogViewEvent::SearchLimit(op) => this.change_search_limits(op, cx),
@@ -520,6 +526,8 @@ impl Crawler {
             updating: false,
             pending_marks: Vec::new(),
             color_labels: ColorLabels::new(),
+            color_lines: ColorLines::new(),
+            highlighter_sets: None,
             cancel: Arc::default(),
             _search: None,
             _subscriptions: subscriptions,
@@ -553,6 +561,14 @@ impl Crawler {
                 f.toggle_marks(marks.into_iter().map(|m| m as usize), count);
                 cx.notify();
             });
+        }
+        // Colours restored from the session stay on the lines the file has.
+        // The chosen highlighter sets stay too: a tab shows one file.
+        if let Some(log) = &self.log
+            && !self.color_lines.is_empty()
+        {
+            self.color_lines.truncate(log.line_count());
+            self.show_color_lines(cx);
         }
         if let (Some(pattern), Some(_)) = (self.last_pattern.clone(), &self.log) {
             self.run(pattern, cx);
@@ -710,6 +726,13 @@ impl Crawler {
                 .iter()
                 .map(|m| m as u64)
                 .collect(),
+            highlighter_sets: self.highlighter_sets.clone(),
+            color_lines: self
+                .color_lines
+                .to_pairs()
+                .into_iter()
+                .map(|(line, color)| ColoredLine { line, color })
+                .collect(),
         }
     }
 
@@ -729,6 +752,10 @@ impl Crawler {
             self.filtered_height = height as f32;
         }
         self.set_follow(context.follow, cx);
+        self.set_highlighter_sets(context.highlighter_sets, cx);
+        self.color_lines =
+            ColorLines::from_pairs(context.color_lines.iter().map(|c| (c.line, c.color)));
+        self.show_color_lines(cx);
     }
 
     #[cfg(test)]
@@ -904,6 +931,76 @@ impl Crawler {
             LabelOp::ClearAll => labels.clear(),
         }
         self.show_color_labels(cx);
+    }
+
+    /// The main view and every results tab's view.
+    fn all_views(&self) -> Vec<Entity<LogView>> {
+        std::iter::once(self.main.clone())
+            .chain(self.results.iter().map(|r| r.view.clone()))
+            .collect()
+    }
+
+    /// The path of the file, once loaded.
+    pub(crate) fn path(&self) -> Option<&std::path::Path> {
+        self.log.as_deref().map(LogFile::path)
+    }
+
+    /// The sets chosen for this file in the Highlighters menus (#39).
+    pub(crate) fn highlighter_sets(&self) -> Option<&[String]> {
+        self.highlighter_sets.as_deref()
+    }
+
+    /// Chooses the file's sets; `None`: back to the default.
+    pub(crate) fn set_highlighter_sets(
+        &mut self,
+        chosen: Option<Vec<String>>,
+        cx: &mut Context<Self>,
+    ) {
+        self.highlighter_sets = chosen;
+        let shared: Option<Arc<[String]>> = self.highlighter_sets.as_deref().map(Arc::from);
+        for view in self.all_views() {
+            let shared = shared.clone();
+            view.update(cx, |v, cx| v.set_highlighter_sets(shared, cx));
+        }
+        cx.emit(CrawlerEvent::Status);
+        cx.notify();
+    }
+
+    /// Turns a set on or off for this file (the Highlighters menus).
+    pub(crate) fn toggle_highlighter_set(&mut self, id: &str, cx: &mut Context<Self>) {
+        let chosen = cx.try_global::<Highlighters>().map(|h| {
+            h.sets
+                .toggled_for_file(self.path(), self.highlighter_sets.as_deref(), id)
+        });
+        if let Some(chosen) = chosen {
+            self.set_highlighter_sets(Some(chosen), cx);
+        }
+    }
+
+    /// A Color Lines change for the selected `lines` (#42).
+    pub(crate) fn color_lines_op(&mut self, op: LineOp, lines: &[usize], cx: &mut Context<Self>) {
+        let c = &mut self.color_lines;
+        match op {
+            LineOp::Set(color) => c.set(lines.iter().copied(), color),
+            LineOp::Next => {
+                let cycle: Vec<bool> = Highlighters::color_line_styles(cx)
+                    .iter()
+                    .map(|s| s.cycle)
+                    .collect();
+                c.set_next(lines.iter().copied(), &cycle)
+            }
+            LineOp::Clear => c.clear_lines(lines.iter().copied()),
+            LineOp::ClearAll => c.clear(),
+        }
+        self.show_color_lines(cx);
+    }
+
+    pub(crate) fn show_color_lines(&mut self, cx: &mut Context<Self>) {
+        let lines = Arc::new(self.color_lines.clone());
+        for view in self.all_views() {
+            let lines = lines.clone();
+            view.update(cx, |v, cx| v.set_color_lines(lines, cx));
+        }
     }
 
     pub(crate) fn show_color_labels(&mut self, cx: &mut Context<Self>) {
@@ -2867,8 +2964,8 @@ mod tests {
         assert!(crawler.read_with(cx, |c, _| c.color_labels.words()[3].is_empty()));
 
         // What X11 and Wayland send for Ctrl+Shift+1 and Ctrl+Shift+0 on a
-        // US layout (the aliases are only bound on Linux).
-        if cfg!(target_os = "linux") {
+        // US layout, and macOS too (the aliases are bound on both).
+        if cfg!(any(target_os = "linux", target_os = "macos")) {
             select(cx, 0, 0..4);
             cx.simulate_keystrokes("ctrl-!");
             assert_eq!(label(cx, &main, "line"), Some(0));
@@ -2882,6 +2979,70 @@ mod tests {
         cx.simulate_keystrokes("ctrl-shift-0");
         assert!(crawler.read_with(cx, |c, _| c.color_labels.is_empty()));
         assert!(filtered.read_with(cx, |v, _| v.color_labels().is_empty()));
+    }
+
+    #[gpui::test]
+    fn color_lines(cx: &mut TestAppContext) {
+        use kloggr_core::search::find::Found;
+        let log = TempLog::new("color-lines", 9);
+        let (crawler, cx) = crawler(cx, &log);
+        cx.update(|_, cx| cx.bind_keys(crate::highlighters::key_bindings()));
+        let (main, filtered) = crawler.read_with(cx, |c, _| (c.main.clone(), c.filtered.clone()));
+        let colors = |cx: &mut VisualTestContext, view: &Entity<LogView>| {
+            view.read_with(cx, |v, _| v.color_lines().iter().collect::<Vec<_>>())
+        };
+        main.update(cx, |v, cx| v.show_found(&Found { row: 1, cols: 0..1 }, cx));
+
+        // Alt+Shift+3 colours the line of the selection, in both views; the
+        // same key again removes it.
+        cx.simulate_keystrokes("alt-shift-3");
+        assert_eq!(colors(cx, &main), [(1, 2)]);
+        assert_eq!(colors(cx, &filtered), [(1, 2)]);
+        cx.simulate_keystrokes("alt-shift-3");
+        assert!(colors(cx, &main).is_empty());
+
+        // Several lines; Alt+Shift+D: the next colour.
+        cx.simulate_keystrokes("down shift-down alt-shift-1");
+        assert_eq!(colors(cx, &main), [(2, 0), (3, 0)]);
+        cx.simulate_keystrokes("alt-shift-d");
+        assert_eq!(colors(cx, &main), [(2, 1), (3, 1)]);
+        if cfg!(any(target_os = "linux", target_os = "macos")) {
+            // What X11, Wayland and macOS send for Alt+Shift+5 and +0.
+            cx.simulate_keystrokes("alt-%");
+            assert_eq!(colors(cx, &main), [(2, 4), (3, 4)]);
+            cx.simulate_keystrokes("alt-)");
+            assert!(colors(cx, &main).is_empty());
+        }
+
+        // Saved with the file; Alt+Shift+0 clears the selected lines only.
+        cx.simulate_keystrokes("alt-shift-2");
+        main.update(cx, |v, cx| v.show_found(&Found { row: 2, cols: 0..1 }, cx));
+        cx.simulate_keystrokes("alt-shift-0");
+        let context = crawler.read_with(cx, |c, cx| c.context(cx));
+        assert_eq!(
+            context
+                .color_lines
+                .iter()
+                .map(|c| (c.line, c.color))
+                .collect::<Vec<_>>(),
+            [(3, 1)]
+        );
+        crawler.update(cx, |c, cx| c.color_lines_op(LineOp::ClearAll, &[], cx));
+        assert!(colors(cx, &main).is_empty());
+        crawler.update(cx, |c, cx| c.set_context(context, cx));
+        assert_eq!(colors(cx, &filtered), [(3, 1)]);
+
+        // Kept on Reload for the lines the file still has; dropped when
+        // the file is replaced.
+        crawler.update(cx, |c, cx| c.color_lines_op(LineOp::Set(0), &[0, 8], cx));
+        std::fs::write(&log.0, "a\nb\nc\nd\n").unwrap();
+        crawler.update(cx, |c, cx| c.reload_file(cx));
+        cx.run_until_parked();
+        assert_eq!(line_count(&crawler, cx), 4);
+        assert_eq!(colors(cx, &main), [(0, 0), (3, 1)]);
+        std::fs::write(&log.0, "x\n").unwrap();
+        file_changed(&crawler, cx);
+        assert!(colors(cx, &main).is_empty());
     }
 
     #[gpui::test]

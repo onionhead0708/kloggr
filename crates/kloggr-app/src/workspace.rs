@@ -39,7 +39,9 @@ use crate::crawler::{
 use crate::follow::{Reload, Stop, ToggleFollow};
 use crate::go_to_line;
 use crate::help;
-use crate::highlighters::{EditHighlighters, Highlighters, NoHighlighters, ToggleHighlighterSet};
+use crate::highlighters::{
+    DefaultHighlighters, EditHighlighters, Highlighters, NoHighlighters, ToggleHighlighterSet,
+};
 use crate::highlighters_dialog;
 use crate::options_dialog;
 use crate::preferences::Preferences;
@@ -716,7 +718,15 @@ impl Workspace {
                 MenuItem::action(tr!("Scratchpad"), OpenScratchpad),
                 MenuItem::separator(),
                 MenuItem::action(tr!("Highlighters…"), EditHighlighters),
-                MenuItem::submenu(Highlighters::menu(cx)),
+                MenuItem::submenu({
+                    // The sets of the current file (#39).
+                    let crawler = self.crawler().map(|c| c.read(cx));
+                    Highlighters::menu(
+                        crawler.and_then(|c| c.path()),
+                        crawler.and_then(|c| c.highlighter_sets()),
+                        cx,
+                    )
+                }),
             ]),
             self.favorites_menu(),
             // klogg: Help > Documentation, Report Issue, About.
@@ -2306,15 +2316,27 @@ impl Render for Workspace {
             }))
             .on_action(cx.listener(|this, _: &ClearRecent, _, cx| this.clear_recent(cx)))
             // klogg: `HighlightersMenu::saveCurrentHighlighterFromAction`.
+            // With a file, the menus choose its sets (#39); without one, as in
+            // klogg, the active sets.
             .on_action(cx.listener(|this, a: &ToggleHighlighterSet, _, cx| {
                 let id = a.id.clone();
-                Highlighters::update(cx, |sets| {
-                    if sets.is_active(&id) {
-                        sets.deactivate(&id)
-                    } else {
-                        sets.activate(&id)
-                    }
-                });
+                if let Some(crawler) = this.crawler().cloned() {
+                    crawler.update(cx, |c, cx| c.toggle_highlighter_set(&id, cx));
+                } else {
+                    Highlighters::update(cx, |sets| {
+                        if sets.is_active(&id) {
+                            sets.deactivate(&id)
+                        } else {
+                            sets.activate(&id)
+                        }
+                    });
+                }
+                this.update_menus(cx);
+            }))
+            .on_action(cx.listener(|this, _: &DefaultHighlighters, _, cx| {
+                if let Some(crawler) = this.crawler().cloned() {
+                    crawler.update(cx, |c, cx| c.set_highlighter_sets(None, cx));
+                }
                 this.update_menus(cx);
             }))
             .on_action(
@@ -2344,7 +2366,11 @@ impl Render for Workspace {
                 highlighters_dialog::open(window, cx)
             }))
             .on_action(cx.listener(|this, _: &NoHighlighters, _, cx| {
-                Highlighters::update(cx, |sets| sets.deactivate_all());
+                if let Some(crawler) = this.crawler().cloned() {
+                    crawler.update(cx, |c, cx| c.set_highlighter_sets(Some(Vec::new()), cx));
+                } else {
+                    Highlighters::update(cx, |sets| sets.deactivate_all());
+                }
                 this.update_menus(cx);
             }))
             .on_action(cx.listener(|this, _: &Close, window, cx| {
@@ -4125,6 +4151,80 @@ mod tests {
         cx.dispatch_action(NoHighlighters);
         assert!(!active(cx));
         assert!(HighlighterSets::load(&fx.config()).active.is_empty());
+    }
+
+    /// With a file, the Highlighters menu chooses the file's own sets (#39),
+    /// saved in the session; the global sets don't change.
+    #[gpui::test]
+    fn highlighter_sets_per_file(cx: &mut TestAppContext) {
+        use kloggr_core::highlight::{HighlighterSet, HighlighterSets};
+        let fx = Fixture::new("highlighters-file");
+        let (a, b) = (HighlighterSet::new("A"), HighlighterSet::new("B"));
+        let (ida, idb) = (a.id.clone(), b.id.clone());
+        let mut sets = HighlighterSets::default();
+        sets.sets.extend([a, b]);
+        sets.active.push(ida.clone());
+        sets.save(&fx.config()).unwrap();
+        cx.update(|cx| Highlighters::init(Some(fx.config()), cx));
+        let log = fx.log("a.log", 3);
+        let (ws, cx) = workspace(cx, fx.config());
+        ws.update_in(cx, |ws, window, cx| ws.open(log.clone(), window, cx));
+        wait_indexed(&ws, cx);
+        let chosen = |cx: &mut VisualTestContext| {
+            ws.read_with(cx, |ws, cx| {
+                let c = ws.tabs[0].crawler.read(cx);
+                let main = c.main_view().read(cx).highlighter_sets_for_test();
+                assert_eq!(main, c.highlighter_sets().map(<[String]>::to_vec));
+                c.highlighter_sets().map(<[String]>::to_vec)
+            })
+        };
+        let checked = |cx: &mut VisualTestContext| {
+            cx.update(|_, cx| {
+                GlobalState::global(cx)
+                    .app_menus()
+                    .iter()
+                    .flat_map(|m| m.items.iter())
+                    .filter_map(|i| match i {
+                        gpui::OwnedMenuItem::Submenu(sub) if sub.name == "Highlighters" => {
+                            Some(sub.items.clone())
+                        }
+                        _ => None,
+                    })
+                    .flatten()
+                    .filter_map(|i| match i {
+                        gpui::OwnedMenuItem::Action {
+                            name,
+                            checked: true,
+                            ..
+                        } => Some(name.to_string()),
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>()
+            })
+        };
+        assert_eq!(chosen(cx), None);
+        assert_eq!(checked(cx), ["Default", "A"]);
+
+        cx.dispatch_action(ToggleHighlighterSet { id: idb.clone() });
+        assert_eq!(chosen(cx), Some(vec![ida.clone(), idb.clone()]));
+        assert_eq!(checked(cx), ["A", "B"]);
+        cx.dispatch_action(ToggleHighlighterSet { id: ida.clone() });
+        assert_eq!(chosen(cx), Some(vec![idb.clone()]));
+        // The sets on for every file are unchanged.
+        assert_eq!(
+            HighlighterSets::load(&fx.config()).active,
+            std::slice::from_ref(&ida)
+        );
+        // Saved with the file.
+        let context = ws.read_with(cx, |ws, cx| ws.tabs[0].crawler.read(cx).context(cx));
+        assert_eq!(context.highlighter_sets, Some(vec![idb.clone()]));
+
+        cx.dispatch_action(NoHighlighters);
+        assert_eq!(chosen(cx), Some(vec![]));
+        assert!(checked(cx).is_empty());
+        cx.dispatch_action(DefaultHighlighters);
+        assert_eq!(chosen(cx), None);
+        assert_eq!(HighlighterSets::load(&fx.config()).active, [ida]);
     }
 
     #[gpui::test]

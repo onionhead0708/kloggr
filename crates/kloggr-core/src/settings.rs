@@ -113,6 +113,20 @@ pub struct FileContext {
     /// Height of the filtered view in pixels (klogg: the splitter `sizes`
     /// of the view context); `None`: the default.
     pub filtered_height: Option<u32>,
+    /// Ids of the highlighter sets chosen for this file in the Highlighters
+    /// menu (#39); `None`: the default (the active sets and those chosen by
+    /// file name).
+    pub highlighter_sets: Option<Vec<String>>,
+    /// Lines given a line colour, 0-based, with the colour (Color Lines,
+    /// #42).
+    pub color_lines: Vec<ColoredLine>,
+}
+
+/// A line given a line colour (Color Lines, #42).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ColoredLine {
+    pub line: u64,
+    pub color: u8,
 }
 
 impl Default for FileContext {
@@ -128,6 +142,8 @@ impl Default for FileContext {
             marks: Vec::new(),
             encoding: None,
             filtered_height: None,
+            highlighter_sets: None,
+            color_lines: Vec::new(),
         }
     }
 }
@@ -536,6 +552,8 @@ mod tests {
                         match_case: false,
                         follow: true,
                         marks: vec![3, 7],
+                        highlighter_sets: Some(vec!["a".into()]),
+                        color_lines: vec![ColoredLine { line: 4, color: 2 }],
                         ..FileContext::default()
                     },
                 },

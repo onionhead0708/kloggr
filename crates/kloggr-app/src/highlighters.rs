@@ -3,15 +3,22 @@
 //! label shortcuts of `CrawlerWidget`).
 //!
 //! The sets and which ones are active are global, as in klogg: activating a
-//! set colours every open file. Color labels belong to one tab (see
-//! [`Crawler`](crate::crawler::Crawler)) and are not saved, as in klogg.
+//! set (in the Highlighters dialog) colours every open file. A file is also
+//! coloured by the sets whose file patterns match it, and the Highlighters
+//! menus choose the sets of the current file (#39), saved with it in the
+//! session; Default goes back to the active and matching sets. Color labels
+//! belong to one tab (see [`Crawler`](crate::crawler::Crawler)) and are not
+//! saved, as in klogg; Color Lines (#42) colour chosen lines of a tab and
+//! are saved in the session.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use gpui::{Action, App, Global, Hsla, Menu, MenuItem, Rgba, actions};
-use kloggr_core::highlight::{COLOR_LABELS, Color, CompiledSet, HighlighterSets};
+use kloggr_core::highlight::{
+    COLOR_LABELS, COLOR_LINES, Color, ColorLineStyle, CompiledSet, HighlighterSets,
+};
 
 use crate::log_view;
 use crate::shortcuts::Shortcut;
@@ -22,6 +29,10 @@ actions!(
     [
         EditHighlighters,
         NoHighlighters,
+        DefaultHighlighters,
+        NextColorLine,
+        ClearColorLines,
+        ClearAllColorLines,
         NextColorLabel,
         ClearColorLabels,
         RemoveColorLabel
@@ -41,6 +52,14 @@ pub struct ToggleHighlighterSet {
 #[action(namespace = highlighters, no_json)]
 pub struct SetColorLabel {
     pub label: usize,
+}
+
+/// Gives the selected lines line colour `color` (0-based), or removes it if
+/// they all have it (Color Lines, #42).
+#[derive(Clone, PartialEq, Debug, Action)]
+#[action(namespace = highlighters, no_json)]
+pub struct SetColorLine {
+    pub color: usize,
 }
 
 /// klogg's defaults: Ctrl+Shift+1…9, Ctrl+D, Ctrl+Shift+0.
@@ -93,6 +112,51 @@ pub fn shortcuts() -> Vec<Shortcut> {
         keys: keys(0),
         action: Box::new(ClearColorLabels),
     });
+    // Color Lines (#42), beside the labels: Alt+Shift+1…9, Alt+Shift+D,
+    // Alt+Shift+0 (Option on macOS).
+    const LINE_IDS: [&str; COLOR_LINES] = [
+        "logview.color_lines_1",
+        "logview.color_lines_2",
+        "logview.color_lines_3",
+        "logview.color_lines_4",
+        "logview.color_lines_5",
+        "logview.color_lines_6",
+        "logview.color_lines_7",
+        "logview.color_lines_8",
+        "logview.color_lines_9",
+    ];
+    const LINE_LABELS: [&str; COLOR_LINES] = [
+        msg!("Color the selected lines with color 1"),
+        msg!("Color the selected lines with color 2"),
+        msg!("Color the selected lines with color 3"),
+        msg!("Color the selected lines with color 4"),
+        msg!("Color the selected lines with color 5"),
+        msg!("Color the selected lines with color 6"),
+        msg!("Color the selected lines with color 7"),
+        msg!("Color the selected lines with color 8"),
+        msg!("Color the selected lines with color 9"),
+    ];
+    out.extend((0..COLOR_LINES).map(|color| Shortcut {
+        id: LINE_IDS[color],
+        label: LINE_LABELS[color],
+        context: view,
+        keys: vec![format!("alt-shift-{}", color + 1)],
+        action: Box::new(SetColorLine { color }),
+    }));
+    out.push(Shortcut::new(
+        "logview.color_lines_next",
+        msg!("Color the selected lines with the next color"),
+        view,
+        &["alt-shift-d"],
+        NextColorLine,
+    ));
+    out.push(Shortcut::new(
+        "logview.color_lines_clear",
+        msg!("Remove the color of the selected lines"),
+        view,
+        &["alt-shift-0"],
+        ClearColorLines,
+    ));
     out.push(Shortcut::new(
         "mainwindow.highlighters",
         msg!("Highlighters…"),
@@ -139,7 +203,8 @@ impl Highlighters {
         cx.set_global(this);
     }
 
-    /// The active highlighters; empty if the global isn't installed (tests).
+    /// The active highlighters; empty if the global isn't installed.
+    #[cfg(test)]
     pub fn active(cx: &App) -> Arc<CompiledSet> {
         cx.try_global::<Self>()
             .map(|h| h.active.clone())
@@ -148,7 +213,7 @@ impl Highlighters {
 
     /// The highlighters for the file at `path`: the active sets' and those
     /// of the sets whose file patterns match it (not in klogg). Files that
-    /// no pattern matches share [`active`](Self::active).
+    /// no pattern matches share the active sets' highlighters.
     pub fn for_path(path: &Path, cx: &App) -> Arc<CompiledSet> {
         let Some(this) = cx.try_global::<Self>() else {
             return Arc::default();
@@ -165,6 +230,27 @@ impl Highlighters {
             .entry(indexes)
             .or_insert_with_key(|indexes| Arc::new(this.sets.compile_sets(indexes).0))
             .clone()
+    }
+
+    /// The highlighters for a file that has its own choice of sets
+    /// (`chosen`, from the Highlighters menu), or else
+    /// [`for_path`](Self::for_path).
+    pub fn for_file(path: Option<&Path>, chosen: Option<&[String]>, cx: &App) -> Arc<CompiledSet> {
+        let Some(this) = cx.try_global::<Self>() else {
+            return Arc::default();
+        };
+        match (path, chosen) {
+            (_, Some(_)) => {
+                let indexes = this.sets.sets_for_file(path, chosen);
+                let mut cache = this.by_file.lock().unwrap_or_else(|e| e.into_inner());
+                cache
+                    .entry(indexes)
+                    .or_insert_with_key(|indexes| Arc::new(this.sets.compile_sets(indexes).0))
+                    .clone()
+            }
+            (Some(path), None) => Self::for_path(path, cx),
+            (None, None) => this.active.clone(),
+        }
     }
 
     /// Changes the sets, then recompiles, saves and redraws.
@@ -195,27 +281,59 @@ impl Highlighters {
             .clear();
     }
 
-    /// The Tools > Highlighters menu (klogg: `HighlightersMenu`): "None",
-    /// then each set, checked when active.
-    pub fn menu(cx: &App) -> Menu {
-        let mut items = vec![MenuItem::action(tr!("None"), NoHighlighters)];
-        if let Some(this) = cx.try_global::<Self>() {
-            if !this.sets.sets.is_empty() {
-                items.push(MenuItem::separator());
-            }
-            items.extend(this.sets.sets.iter().map(|set| {
-                // A set chosen by file name also colours matching files
-                // while unchecked.
+    /// The sets of the Highlighters menus, for the current file (`path`,
+    /// and its own choice `chosen`): (id, name, checked). A set checked for
+    /// a file colours it; without a file, the active sets are checked.
+    pub fn menu_sets(
+        path: Option<&Path>,
+        chosen: Option<&[String]>,
+        cx: &App,
+    ) -> Vec<(String, String, bool)> {
+        let Some(this) = cx.try_global::<Self>() else {
+            return Vec::new();
+        };
+        let on = this.sets.sets_for_file(path, chosen);
+        this.sets
+            .sets
+            .iter()
+            .enumerate()
+            .map(|(i, set)| {
+                // A set chosen by file name is checked by default for
+                // matching files.
                 let name = if set.file_patterns.is_empty() {
                     set.name.clone()
                 } else {
-                    tr!("{name} (and by file name)", name = set.name).to_string()
+                    tr!("{name} (by file name)", name = set.name).to_string()
                 };
-                MenuItem::action(name, ToggleHighlighterSet { id: set.id.clone() })
-                    .checked(this.sets.is_active(&set.id))
-            }));
+                (set.id.clone(), name, on.contains(&i))
+            })
+            .collect()
+    }
+
+    /// The Tools > Highlighters menu (klogg: `HighlightersMenu`): Default
+    /// (the active sets and those chosen by file name), None, then each set,
+    /// checked when it colours the current file.
+    pub fn menu(path: Option<&Path>, chosen: Option<&[String]>, cx: &App) -> Menu {
+        let mut items = vec![
+            MenuItem::action(tr!("Default"), DefaultHighlighters).checked(chosen.is_none()),
+            MenuItem::action(tr!("None"), NoHighlighters),
+        ];
+        let sets = Self::menu_sets(path, chosen, cx);
+        if !sets.is_empty() {
+            items.push(MenuItem::separator());
         }
+        items.extend(
+            sets.into_iter().map(|(id, name, on)| {
+                MenuItem::action(name, ToggleHighlighterSet { id }).checked(on)
+            }),
+        );
         Menu::new(tr!("Highlighters")).items(items)
+    }
+
+    /// The styles of Color Lines.
+    pub fn color_line_styles(cx: &App) -> Vec<ColorLineStyle> {
+        cx.try_global::<Self>()
+            .map_or_else(ColorLineStyle::defaults, |h| h.sets.color_lines.clone())
     }
 
     /// The styles of the color labels.

@@ -28,8 +28,8 @@ use gpui_component::tab::{Tab, TabBar};
 use gpui_component::{ActiveTheme, Disableable, Sizable, WindowExt, h_flex, v_flex};
 use kloggr_core::download;
 use kloggr_core::highlight::{
-    COLOR_LABELS, Clip, Color, Highlighter, HighlighterSet, HighlighterSets, builtin_sets,
-    import_text, klogg_conf,
+    COLOR_LABELS, COLOR_LINES, Clip, Color, Highlighter, HighlighterSet, HighlighterSets,
+    builtin_sets, import_text, klogg_conf,
 };
 
 use crate::highlighters::{Highlighters, hsla};
@@ -53,7 +53,8 @@ actions!(
         ListCopy,
         ListPaste,
         ListPrevious,
-        ListNext
+        ListNext,
+        ListToggle
     ]
 );
 
@@ -74,6 +75,7 @@ pub fn key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("secondary-v", ListPaste, c),
         KeyBinding::new("up", ListPrevious, c),
         KeyBinding::new("down", ListNext, c),
+        KeyBinding::new("space", ListToggle, c),
     ]
 }
 
@@ -96,6 +98,8 @@ pub enum Op {
     Paste,
     Previous,
     Next,
+    /// Space: turns the selected set on or off (#39).
+    Toggle,
 }
 
 /// Emitted when the dialog should close.
@@ -130,6 +134,8 @@ enum Target {
     HighlighterBack,
     LabelFore(usize),
     LabelBack(usize),
+    LineFore(usize),
+    LineBack(usize),
 }
 
 pub struct HighlightersEditor {
@@ -153,6 +159,9 @@ pub struct HighlightersEditor {
     back: ColorField,
     label_names: Vec<Entity<InputState>>,
     label_colors: Vec<(ColorField, ColorField)>,
+    /// Color Lines (#42).
+    line_names: Vec<Entity<InputState>>,
+    line_colors: Vec<(ColorField, ColorField)>,
     /// Why the selected pattern doesn't compile.
     pattern_error: Option<String>,
     /// Result of the last import or export.
@@ -180,6 +189,10 @@ impl HighlightersEditor {
         let back = ColorField::new(window, cx);
         let label_names: Vec<_> = (0..COLOR_LABELS).map(|_| input(window, cx)).collect();
         let label_colors: Vec<_> = (0..COLOR_LABELS)
+            .map(|_| (ColorField::new(window, cx), ColorField::new(window, cx)))
+            .collect();
+        let line_names: Vec<_> = (0..COLOR_LINES).map(|_| input(window, cx)).collect();
+        let line_colors: Vec<_> = (0..COLOR_LINES)
             .map(|_| (ColorField::new(window, cx), ColorField::new(window, cx)))
             .collect();
 
@@ -231,6 +244,18 @@ impl HighlightersEditor {
             watch_color(&f.state, Target::LabelFore(i), cx);
             watch_color(&b.state, Target::LabelBack(i), cx);
         }
+        for (i, (f, b)) in line_colors.iter().enumerate() {
+            watch_color(&f.state, Target::LineFore(i), cx);
+            watch_color(&b.state, Target::LineBack(i), cx);
+        }
+        for (i, name) in line_names.iter().enumerate() {
+            subs.push(cx.subscribe(name, move |this, input, e: &InputEvent, cx| {
+                let text = input.read(cx).value().to_string();
+                if matches!(e, InputEvent::Change) && !text.is_empty() {
+                    this.sets.color_lines[i].name = text;
+                }
+            }));
+        }
         for (i, name) in label_names.iter().enumerate() {
             subs.push(cx.subscribe(name, move |this, input, e: &InputEvent, cx| {
                 // klogg ignores an empty name.
@@ -260,6 +285,8 @@ impl HighlightersEditor {
             back,
             label_names,
             label_colors,
+            line_names,
+            line_colors,
             pattern_error: None,
             message: None,
             _subscriptions: subs,
@@ -315,6 +342,8 @@ impl HighlightersEditor {
             Target::HighlighterBack => self.edit_highlighter(|h| h.back_color = color, cx),
             Target::LabelFore(i) => self.sets.color_labels[i].fore_color = color,
             Target::LabelBack(i) => self.sets.color_labels[i].back_color = color,
+            Target::LineFore(i) => self.sets.color_lines[i].fore_color = color,
+            Target::LineBack(i) => self.sets.color_lines[i].back_color = color,
         }
         cx.notify();
     }
@@ -355,6 +384,12 @@ impl HighlightersEditor {
             self.label_names[i].update(cx, |s, cx| s.set_value(name, window, cx));
             self.label_colors[i].0.set(label.fore_color, window, cx);
             self.label_colors[i].1.set(label.back_color, window, cx);
+        }
+        for (i, line) in self.sets.color_lines.iter().enumerate() {
+            let name = line.name.clone();
+            self.line_names[i].update(cx, |s, cx| s.set_value(name, window, cx));
+            self.line_colors[i].0.set(line.fore_color, window, cx);
+            self.line_colors[i].1.set(line.back_color, window, cx);
         }
     }
 
@@ -454,7 +489,24 @@ impl HighlightersEditor {
             }
             (list, Op::Previous) => self.select_step(list, false, window, cx),
             (list, Op::Next) => self.select_step(list, true, window, cx),
+            (List::Sets, Op::Toggle) => {
+                if let Some(id) = self.current_set().map(|s| s.id.clone()) {
+                    self.toggle_active(&id, cx);
+                }
+            }
+            (List::Highlighters, Op::Toggle) => {}
         }
+    }
+
+    /// Turns a set on or off for every file (klogg: the set's check box in
+    /// the Highlighters menu).
+    fn toggle_active(&mut self, id: &str, cx: &mut Context<Self>) {
+        if self.sets.is_active(id) {
+            self.sets.deactivate(id);
+        } else {
+            self.sets.activate(id);
+        }
+        cx.notify();
     }
 
     fn select_step(&mut self, list: List, down: bool, window: &mut Window, cx: &mut Context<Self>) {
@@ -943,7 +995,8 @@ impl HighlightersEditor {
         let el = on!(el, ListCopy, Op::Copy);
         let el = on!(el, ListPaste, Op::Paste);
         let el = on!(el, ListPrevious, Op::Previous);
-        on!(el, ListNext, Op::Next)
+        let el = on!(el, ListNext, Op::Next);
+        on!(el, ListToggle, Op::Toggle)
     }
 
     fn render_sets(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -954,11 +1007,22 @@ impl HighlightersEditor {
             .iter()
             .enumerate()
             .map(|(i, set)| {
-                list_row(("set", i), set.name.clone(), self.set == Some(i), None, cx).on_click(
-                    cx.listener(move |this, _, window, cx| {
-                        window.focus(&this.sets_focus, cx);
-                        this.select_set(i, window, cx)
-                    }),
+                let id = set.id.clone();
+                // On for every file (#39); Space toggles the selected set.
+                let active = Checkbox::new(("set-active", i))
+                    .checked(self.sets.is_active(&set.id))
+                    .tooltip(tr!("Colour every file (Space)"))
+                    .on_click(cx.listener(move |this, _: &bool, _, cx| {
+                        this.toggle_active(&id, cx);
+                    }));
+                h_flex().gap_1().child(active).child(
+                    list_row(("set", i), set.name.clone(), self.set == Some(i), None, cx)
+                        .flex_1()
+                        .min_w_0()
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            window.focus(&this.sets_focus, cx);
+                            this.select_set(i, window, cx)
+                        })),
                 )
             })
             .collect();
@@ -1267,6 +1331,58 @@ impl HighlightersEditor {
         });
         v_flex().gap_2().child(header).children(rows)
     }
+
+    /// The Color Lines styles (#42): like the color labels, without whole
+    /// words.
+    fn render_lines(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let muted = cx.theme().muted_foreground;
+        let header = h_flex()
+            .gap_3()
+            .text_sm()
+            .text_color(muted)
+            .child(div().w(px(260.)).child(tr!("Name")))
+            .child(div().w(px(120.)).child(tr!("Sample")))
+            .child(div().w(px(90.)).child(tr!("Foreground")))
+            .child(div().w(px(90.)).child(tr!("Background")))
+            .child(div().child(tr!("Alt+Shift+D cycle")));
+        let rows = (0..COLOR_LINES).map(|i| {
+            let (fore, back) = &self.line_colors[i];
+            let cycle = self.sets.color_lines[i].cycle;
+            let name = self.line_names[i].read(cx).value().to_string();
+            let (sample_fg, sample_bg) = (fore.state.read(cx).value(), back.state.read(cx).value());
+            h_flex()
+                .gap_3()
+                .child(
+                    div()
+                        .w(px(260.))
+                        .child(Input::new(&self.line_names[i]).small()),
+                )
+                .child(
+                    div()
+                        .w(px(120.))
+                        .child(label_sample(name, sample_fg, sample_bg, cx)),
+                )
+                .child(
+                    div()
+                        .w(px(90.))
+                        .child(ColorPicker::new(&fore.state).small()),
+                )
+                .child(
+                    div()
+                        .w(px(90.))
+                        .child(ColorPicker::new(&back.state).small()),
+                )
+                .child(
+                    Checkbox::new(("line-cycle", i))
+                        .checked(cycle)
+                        .on_click(cx.listener(move |this, checked: &bool, _, cx| {
+                            this.sets.color_lines[i].cycle = *checked;
+                            cx.notify();
+                        })),
+                )
+        });
+        v_flex().gap_2().child(header).children(rows)
+    }
 }
 
 impl Render for HighlightersEditor {
@@ -1279,8 +1395,10 @@ impl Render for HighlightersEditor {
                 .child(self.render_sets(cx))
                 .child(self.render_set(cx))
                 .into_any_element()
-        } else {
+        } else if self.tab == 1 {
             self.render_labels(cx).into_any_element()
+        } else {
+            self.render_lines(cx).into_any_element()
         };
         v_flex()
             .id("highlighters-editor")
@@ -1292,6 +1410,7 @@ impl Render for HighlightersEditor {
                     .selected_index(self.tab)
                     .child(Tab::new().label(tr!("Highlighter sets")))
                     .child(Tab::new().label(tr!("Color labels")))
+                    .child(Tab::new().label(tr!("Color lines")))
                     .on_click(cx.listener(|this, index: &usize, _, cx| {
                         this.tab = *index;
                         cx.notify();
@@ -1552,6 +1671,33 @@ mod tests {
         assert_eq!(editor.read_with(cx, |e, _| e.set), Some(0));
         cx.simulate_keystrokes("delete");
         assert_eq!(editor.read_with(cx, |e, _| e.sets.sets.len()), 1);
+        // Space turns the selected set on for every file, and off (#39).
+        let active = |cx: &mut VisualTestContext| {
+            editor.read_with(cx, |e, _| {
+                let id = &e.current_set().unwrap().id;
+                e.sets.is_active(id)
+            })
+        };
+        assert!(!active(cx));
+        cx.simulate_keystrokes("space");
+        assert!(active(cx));
+        cx.simulate_keystrokes("space");
+        assert!(!active(cx));
+    }
+
+    /// The Color lines tab edits the line styles (#42).
+    #[gpui::test]
+    fn color_lines_tab(cx: &mut TestAppContext) {
+        let (editor, cx) = editor(cx);
+        editor.update(cx, |e, cx| {
+            e.tab = 2;
+            e.set_color(Target::LineBack(3), Color::parse("#123456"), cx);
+            e.sets.color_lines[3].cycle = false;
+        });
+        cx.run_until_parked();
+        let lines = editor.read_with(cx, |e, _| e.sets.color_lines[3].clone());
+        assert_eq!(lines.back_color, Color::parse("#123456"));
+        assert!(!lines.cycle);
     }
 
     /// Built-in sets and file patterns (issues #32, #33).
