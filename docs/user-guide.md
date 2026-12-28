@@ -26,7 +26,7 @@ and `-n` never does. With no file open, the window has an **Open File…**
 button and lists the recent files and the favorites: click one to open it.
 
 **Help > Documentation** shows this guide, with its contents on the left
-(click a heading to go there) and Ctrl+F to find text in it (Enter and
+(click a heading to show it at the top) and Ctrl+F to find text in it (Enter and
 Shift+Enter, or F3 and Shift+F3, go to the next and previous match).
 
 The window has two views. The top one, the *main view*, shows the file. The

@@ -12,8 +12,9 @@ use crate::tr;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     App, AppContext, Bounds, Context, Entity, FocusHandle, Global, InteractiveElement, IntoElement,
-    KeyDownEvent, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled,
-    Subscription, Window, WindowBounds, WindowHandle, WindowOptions, actions, div, px, size,
+    KeyDownEvent, ListOffset, ParentElement, Render, SharedString, StatefulInteractiveElement,
+    Styled, Subscription, Window, WindowBounds, WindowHandle, WindowOptions, actions, div, px,
+    size,
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::input::{Input, InputEvent, InputState};
@@ -215,7 +216,12 @@ impl Documentation {
         cx.notify();
     }
 
-    /// Scrolls the guide to heading `i` of the contents.
+    /// Scrolls the guide so that heading `i` of the contents is at the top
+    /// (#117), or as near as the end of the guide allows.
+    ///
+    /// A reveal scrolls as little as it can: it would leave a heading below
+    /// the page at its bottom. Scrolled to the end first, the guide reveals
+    /// every heading from below, which puts its block at the top.
     fn go_to(&mut self, i: usize, cx: &mut Context<Self>) {
         let Some(heading) = self.headings.get(i) else {
             return;
@@ -223,6 +229,11 @@ impl Documentation {
         let source = heading.source.clone();
         self.text.update(cx, |t, cx| {
             if let Some(range) = t.rendered_text().range_for_source(source) {
+                let list = t.list_state();
+                list.scroll_to(ListOffset {
+                    item_ix: list.item_count(),
+                    offset_in_item: px(0.),
+                });
                 t.reveal_range(range.start..range.start, cx).ok();
             }
         });
@@ -528,5 +539,33 @@ mod tests {
         // The contents scroll to a heading without error.
         docs.update(cx, |d, cx| d.go_to(3, cx));
         let _: &mut VisualTestContext = cx;
+    }
+
+    /// A clicked heading of the contents goes to the top of the guide,
+    /// whether it was below or above (#117): the scroll position is the
+    /// same both ways, at the start of a block.
+    #[gpui::test]
+    fn heading_at_the_top(cx: &mut TestAppContext) {
+        cx.update(gpui_component::init);
+        let (docs, cx) = cx.add_window_view(Documentation::new);
+        cx.run_until_parked();
+        let go_to = |i: usize, cx: &mut VisualTestContext| {
+            docs.update(cx, |d, cx| d.go_to(i, cx));
+            for _ in 0..5 {
+                cx.update(|window, _| window.refresh());
+                cx.run_until_parked();
+            }
+            docs.read_with(cx, |d, cx| {
+                d.text.read(cx).list_state().logical_scroll_top()
+            })
+        };
+        let down = go_to(5, cx);
+        assert!(down.item_ix > 0, "{down:?}");
+        assert_eq!(down.offset_in_item, px(0.));
+        let next = go_to(6, cx);
+        assert!(next.item_ix > down.item_ix, "{next:?} after {down:?}");
+        let up = go_to(5, cx);
+        assert_eq!(up.item_ix, down.item_ix);
+        assert_eq!(up.offset_in_item, px(0.));
     }
 }
