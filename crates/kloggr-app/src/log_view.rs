@@ -41,7 +41,8 @@ use gpui_component::{ActiveTheme, WindowExt};
 
 use crate::archives::human_size;
 use gpui_component::menu::{ContextMenuExt, PopupMenu};
-use kloggr_core::highlight::{ColorLabels, Colors, CompiledSet};
+use kloggr_core::highlight::{Color, ColorLabels, Colors, CompiledSet};
+use kloggr_core::options::AnsiMode;
 use kloggr_core::search::find::{self, Direction, Found};
 use kloggr_core::search::overview::{self, Overview};
 use kloggr_core::search::{FilteredLines, LineKind, Matcher};
@@ -2383,7 +2384,11 @@ impl Element for LogElement {
                     None => Highlighters::active(cx),
                 };
                 let labels = view.labels_compiled.clone();
-                let colouring = !highlighters.is_empty() || !labels.is_empty();
+                let ansi =
+                    (Preferences::get(cx).view.ansi == AnsiMode::Colors).then(|| AnsiColors {
+                        dark: cx.theme().mode.is_dark(),
+                    });
+                let colouring = !highlighters.is_empty() || !labels.is_empty() || ansi.is_some();
                 for ScreenRow {
                     row,
                     line,
@@ -2433,7 +2438,7 @@ impl Element for LogElement {
                         && !outside
                         && !view.selection.is_line_selected(row)
                     {
-                        colored_columns(&log, line, &highlighters, &labels, &vp)
+                        colored_columns(&log, line, &highlighters, &labels, ansi, &vp)
                     } else {
                         (None, Vec::new())
                     };
@@ -2823,12 +2828,25 @@ fn colored_columns(
     line: usize,
     highlighters: &CompiledSet,
     labels: &CompiledSet,
+    ansi: Option<AnsiColors>,
     vp: &Viewport,
 ) -> (Option<Colors>, Vec<(usize, usize, Colors)>) {
     let Some(text) = log.line_text(line) else {
         return (None, Vec::new());
     };
     let mut found = highlighters.match_line(&text);
+    // ANSI colours (#44) under the highlighters; a whole-line highlighter
+    // replaces them.
+    if let Some(ansi) = ansi
+        && found.line.is_none()
+    {
+        let mut spans = kloggr_core::highlight::Spans::new();
+        spans.extend(log.ansi_spans(line).into_iter().map(|s| ansi.span(s)));
+        if !spans.is_empty() {
+            spans.extend(std::mem::take(&mut found.spans).into_vec());
+            found.spans = spans;
+        }
+    }
     labels.add_matches(&text, &mut found.spans);
     let columns = text::column_ranges(&text, &found.spans.ranges());
     let spans = found
@@ -2843,6 +2861,35 @@ fn colored_columns(
         })
         .collect();
     (found.line, spans)
+}
+
+/// How ANSI colours are drawn (Options > View > ANSI colours > Show
+/// colours, #44): on a dark or a light background.
+#[derive(Clone, Copy)]
+struct AnsiColors {
+    dark: bool,
+}
+
+impl AnsiColors {
+    fn span(self, s: kloggr_core::ansi::AnsiSpan) -> kloggr_core::highlight::Span {
+        use kloggr_core::ansi::to_color;
+        let style = s.style;
+        let mut fore = style.fore.map(|c| to_color(c, self.dark));
+        let mut back = style.back.map(|c| to_color(c, self.dark));
+        if style.reverse {
+            // The default colours, swapped.
+            let (text, background) = if self.dark {
+                (Color::rgb(0xe0, 0xe0, 0xe0), Color::rgb(0x1e, 0x1e, 0x1e))
+            } else {
+                (Color::rgb(0x20, 0x20, 0x20), Color::rgb(0xff, 0xff, 0xff))
+            };
+            (fore, back) = (Some(back.unwrap_or(background)), Some(fore.unwrap_or(text)));
+        }
+        kloggr_core::highlight::Span {
+            range: s.range,
+            colors: Colors { fore, back },
+        }
+    }
 }
 
 /// The text drawn for a line, one char per screen column: the frozen
@@ -3060,6 +3107,57 @@ mod tests {
     use std::cell::RefCell;
     use std::io::Write;
     use std::rc::Rc;
+
+    /// Show colours (#44): a line's ANSI colours at their columns, under the
+    /// highlighters; a whole-line highlighter replaces them.
+    #[test]
+    fn ansi_colours_at_their_columns() {
+        use kloggr_core::ansi::{AnsiColor, to_color};
+        use kloggr_core::highlight::{Highlighter, HighlighterSet};
+        let path = temp_log(
+            "ansi-colours",
+            "\t\x1b[31mERROR\x1b[0m ok \x1b[7mrev\nplain \x1b[32mx\n",
+        );
+        let log = LogFile::open(&path).unwrap().with_hide_ansi(true);
+        std::fs::remove_file(path).unwrap();
+        let mut vp = Viewport::default();
+        vp.grow_max_cols(1000);
+        vp.set_size(10, 5.0, 99);
+        let ansi = Some(AnsiColors { dark: false });
+        let empty = CompiledSet::default();
+        let (line, spans) = colored_columns(&log, 0, &empty, &empty, ansi, &vp);
+        assert_eq!(line, None);
+        let red = to_color(AnsiColor::Basic(1), false);
+        // The tab is 8 columns; "rev" is reversed: white on the text colour.
+        let found: Vec<_> = spans.iter().map(|s| (s.0, s.1, s.2.fore)).collect();
+        assert_eq!(
+            found,
+            [
+                (8, 13, Some(red)),
+                (17, 20, Some(Color::rgb(0xff, 0xff, 0xff)))
+            ]
+        );
+        // Off: no colours.
+        let (_, spans) = colored_columns(&log, 0, &empty, &empty, None, &vp);
+        assert!(spans.is_empty());
+        // A highlighter over a part wins there; a whole-line one replaces them.
+        let mut set = HighlighterSet::new("s");
+        set.highlighters.push(Highlighter {
+            pattern: "RR".into(),
+            match_only: true,
+            ..Highlighter::default()
+        });
+        set.highlighters.push(Highlighter {
+            pattern: "plain".into(),
+            ..Highlighter::default()
+        });
+        let (compiled, _) = CompiledSet::compile(&set.highlighters);
+        let (_, spans) = colored_columns(&log, 0, &compiled, &empty, ansi, &vp);
+        let cols: Vec<_> = spans.iter().map(|s| (s.0, s.1)).collect();
+        assert_eq!(cols, [(8, 9), (9, 11), (11, 13), (17, 20)]);
+        let (line, spans) = colored_columns(&log, 1, &compiled, &empty, ansi, &vp);
+        assert!(line.is_some() && spans.is_empty());
+    }
 
     fn temp_log(name: &str, content: &str) -> std::path::PathBuf {
         let path = std::env::temp_dir().join(format!("kloggr-view-{}-{name}", std::process::id()));
@@ -3852,21 +3950,21 @@ mod tests {
             v.set_freeze(freeze);
             v
         };
-        let (line, spans) = colored_columns(&log, 0, &compiled, &labels, &viewport(0, 99, 0));
+        let (line, spans) = colored_columns(&log, 0, &compiled, &labels, None, &viewport(0, 99, 0));
         assert_eq!(line, None);
         let cols: Vec<_> = spans.iter().map(|s| (s.0, s.1)).collect();
         assert_eq!(cols, [(8, 13), (16, 17)]);
         assert_eq!(spans[1].2, styles[0].colors());
         // Scrolled to column 10, 4 columns wide.
-        let (_, spans) = colored_columns(&log, 0, &compiled, &labels, &viewport(10, 3, 0));
+        let (_, spans) = colored_columns(&log, 0, &compiled, &labels, None, &viewport(10, 3, 0));
         let cols: Vec<_> = spans.iter().map(|s| (s.0, s.1)).collect();
         assert_eq!(cols, [(0, 3)]);
         // 6 frozen columns, scrolled by 2: file column 8 is screen column 6.
-        let (_, spans) = colored_columns(&log, 0, &compiled, &labels, &viewport(2, 20, 6));
+        let (_, spans) = colored_columns(&log, 0, &compiled, &labels, None, &viewport(2, 20, 6));
         let cols: Vec<_> = spans.iter().map(|s| (s.0, s.1)).collect();
         assert_eq!(cols, [(6, 11), (14, 15)]);
         // A whole-line highlighter.
-        let (line, spans) = colored_columns(&log, 1, &compiled, &labels, &viewport(0, 99, 0));
+        let (line, spans) = colored_columns(&log, 1, &compiled, &labels, None, &viewport(0, 99, 0));
         assert_eq!(line, Some(Highlighter::default().colors()));
         assert!(spans.is_empty());
     }

@@ -1181,7 +1181,7 @@ impl Workspace {
         let context = context.unwrap_or_else(|| Preferences::get(cx).new_file_context());
         let options = OpenOptions {
             encoding: context.encoding.as_deref().and_then(Encoding::for_label),
-            hide_ansi: Preferences::get(cx).view.hide_ansi,
+            hide_ansi: Preferences::get(cx).view.ansi.strips(),
             ..OpenOptions::default()
         };
         let crawler = cx.new(|cx| {

@@ -242,7 +242,7 @@ impl Crawler {
         let path = log.path().to_path_buf();
         let options = OpenOptions {
             encoding: self.encoding,
-            hide_ansi: Preferences::get(cx).view.hide_ansi,
+            hide_ansi: Preferences::get(cx).view.ansi.strips(),
             ..OpenOptions::default()
         };
         let (tx, rx) = async_channel::unbounded();
@@ -383,7 +383,7 @@ impl Crawler {
         cx.emit(CrawlerEvent::Status);
         let options = OpenOptions {
             encoding: self.encoding,
-            hide_ansi: Preferences::get(cx).view.hide_ansi,
+            hide_ansi: Preferences::get(cx).view.ansi.strips(),
             ..OpenOptions::default()
         };
         cx.spawn(async move |this, cx| {

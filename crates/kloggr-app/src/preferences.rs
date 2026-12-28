@@ -103,6 +103,8 @@ impl Preferences {
             let font = (theme.mono_font_family.clone(), theme.mono_font_size);
             cx.global_mut::<Self>().default_font = Some(font);
         }
+        // Options > View > Control characters (#45), for every log view.
+        kloggr_core::text::set_control_chars(view.control_chars);
         cx.set_text_rendering_mode(match view.text_rendering {
             TextRendering::System => gpui::TextRenderingMode::PlatformDefault,
             TextRendering::Subpixel => gpui::TextRenderingMode::Subpixel,

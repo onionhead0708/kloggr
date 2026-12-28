@@ -406,7 +406,10 @@ isn't part of a longer word (a label on `error` then leaves `errors` alone).
 
 **Tools > Scratchpad** opens a window for pieces of text: paste or send text
 there (the empty text area says how) to convert from or to Base64 or hex,
-decode URLs, or format JSON or XML with the buttons above it. The fields on the
+decode URLs, or format JSON, XML or FIX with the buttons above it. **Format
+FIX** writes each FIX message of the text (fields separated by the SOH
+character, `|`, `^A` or `␁`) one field a line, with the tag's name and the
+meaning of common values, such as `35 MsgType = D (NewOrderSingle)`. The fields on the
 right are computed from the text or the selection in it. Ctrl+Z sends the
 selection from a log view, Ctrl+Shift+Z replaces the scratchpad's text with
 it. Ctrl+N adds a tab; the text of the current tab has the keyboard focus.
@@ -423,14 +426,31 @@ it. Ctrl+N adds a tab; the text of the current tab has the keyboard focus.
 - **View**: font (family, chosen from the installed fonts with the
   monospaced ones first; size; bold), text smoothing (the system's
   choice, subpixel or grayscale, for every window), overview bar, line
-  numbers, and hiding ANSI colour
-  sequences (`ESC[…m`) that some programs write for terminals; the tabs'
+  numbers, ANSI colours and control characters (below); the tabs'
   close buttons and Ctrl+Tab order; the colours of marks and of the
   selection. **Background** and **Text colour** set the colours of both
   log views (the gutter and its border follow the background); they are one
   pair whatever the style, so a set background doesn't change when you
   switch between light and dark. Highlighters still colour the lines on top
   of it.
+
+  **ANSI colours** are the codes (`ESC[31m`) that some programs write to
+  colour their output in a terminal. **As text** shows them as text
+  (`␛[31m`), **Hide** removes them, and **Show colours** removes them and
+  colours the text as a terminal would, within each line: a colour that a
+  line doesn't close ends with it. With **Hide** and **Show colours**, the
+  lines are searched, quick-found, highlighted and copied without the codes:
+  `ERROR` finds `ESC[31mERROR`, and a search for `[31m` finds nothing. Only
+  **As text** searches the codes. Highlighters and color labels are drawn
+  over the ANSI colours, and a highlighter that colours the whole line
+  replaces them. Save to file still copies the file's bytes, codes
+  included. UTF-16 files keep their codes.
+
+  **Control characters** other than tabs, such as the SOH that separates
+  the fields of FIX messages, are drawn as `␁` (a Unicode control
+  picture), as `^A` (caret notation, two columns), or as `|`. This only
+  changes how they look: searching and copying use the real characters.
+  NUL shows as a space.
 - **File**: follow on scrolling past the end, archive extraction, the
   number of recent files, the encoding of new files, the external editor of
   **Edit > Open in Editor**, and how files are watched for changes
