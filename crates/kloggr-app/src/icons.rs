@@ -10,7 +10,16 @@ use gpui_component::{ActiveTheme, Icon, Sizable};
 
 gpui_kit_assets::icon_assets!(
     ExtraIcons,
-    [Regex, Ampersands, Pin, ArrowDownToLine, Trash, Pencil, X]
+    [
+        Regex,
+        Ampersands,
+        Pin,
+        ArrowDownToLine,
+        Trash,
+        Pencil,
+        X,
+        FunnelX
+    ]
 );
 
 pub use gpui_kit_assets::IconName as Lucide;
@@ -90,6 +99,7 @@ mod tests {
             Lucide::ArrowDown,
             Lucide::Pencil,
             Lucide::X,
+            Lucide::FunnelX,
         ] {
             let path = icon.path();
             assert!(AppAssets.load(&path).unwrap().is_some(), "{path}");

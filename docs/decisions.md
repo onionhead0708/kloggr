@@ -26,6 +26,8 @@ changes, and say in the new one which entry it replaces.
 
 <!-- The list below is generated from docs/decisions/: don't edit it by hand. -->
 
+- [20261227-234941](decisions/20261227-234941-an-exclude-field-in-the-search-bar.md) An Exclude field in the search bar
+- [20261227-234940](decisions/20261227-234940-boolean-searches-accept-words-without-quotes.md) Boolean searches accept words without quotes
 - [20261227-173527](decisions/20261227-173527-right-click-selects-quick-find-count-highlighter.md) Right click selects, quick-find count, highlighter defaults, empty window
 - [20261227-171220](decisions/20261227-171220-light-blue-match-highlight-file-name-first-in.md) Light blue match highlight, file name first in the status line
 - [20261227-165012](decisions/20261227-165012-the-log-views-show-only-whole-rows.md) The log views show only whole rows

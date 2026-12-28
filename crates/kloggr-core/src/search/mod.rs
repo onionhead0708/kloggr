@@ -35,10 +35,11 @@ pub fn escape(text: &str) -> String {
     regex::escape(text)
 }
 
-/// Whether `text` is a well-formed boolean search (`"a" and not("b")`), as
-/// opposed to a pattern that must be quoted to become one.
+/// Whether `text` is a well-formed boolean search with quoted sub-patterns
+/// (`"a" and not("b")`), as opposed to a pattern that must be quoted to
+/// become one. Bare words don't count: `a|b` stays a regex.
 pub fn is_boolean_expression(text: &str) -> bool {
-    boolean::parse(text).is_ok()
+    boolean::parse_quoted(text).is_ok()
 }
 
 /// Lines matched by one rayon task.

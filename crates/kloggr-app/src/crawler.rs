@@ -248,6 +248,7 @@ impl SearchOptions {
             exclude: self.inverse,
             boolean: self.boolean,
             plain_text: !self.regex,
+            without: String::new(),
         }
     }
 }
@@ -287,6 +288,10 @@ pub struct Crawler {
     /// The view that last had focus: quick find works on it.
     pub(crate) target: Target,
     pub(crate) input: Entity<InputState>,
+    /// The Exclude field: lines matching it are left out of the search
+    /// (not in klogg; issue #18). Used only while shown.
+    pub(crate) exclude_input: Entity<InputState>,
+    pub(crate) show_exclude: bool,
     /// Earlier searches starting with what is typed, under the search box
     /// (klogg: the search box's `QCompleter`), and the one chosen with the
     /// arrow keys.
@@ -358,6 +363,9 @@ impl Crawler {
             v
         });
         let input = cx.new(|cx| InputState::new(window, cx).placeholder(tr!("Search")));
+        let exclude_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(tr!("Leave out the lines matching this"))
+        });
         let qf = QuickFind::new(window, cx);
         let go_to = GoToLine::new(window, cx);
         let main_focus = main.focus_handle(cx);
@@ -374,6 +382,15 @@ impl Crawler {
             cx.on_blur(&input.focus_handle(cx), window, |this, _, cx| {
                 this.close_suggestions(cx)
             }),
+            cx.subscribe_in(
+                &exclude_input,
+                window,
+                |this, _, event: &InputEvent, window, cx| {
+                    if let InputEvent::PressEnter { .. } = event {
+                        this.start_search(window, cx)
+                    }
+                },
+            ),
             cx.subscribe_in(
                 &main,
                 window,
@@ -440,6 +457,8 @@ impl Crawler {
             qf,
             target: Target::Main,
             input,
+            exclude_input,
+            show_exclude: false,
             suggestions: Vec::new(),
             suggested: None,
             options: SearchOptions::default(),
@@ -758,10 +777,20 @@ impl Crawler {
         if std::mem::take(&mut self.keep_results) && self.log.is_some() {
             self.new_results(window, cx);
         }
-        self.results[self.current_results].title = tr!("Find \"{text}\"", text = text).to_string();
+        let without = self.exclusion(cx);
+        self.results[self.current_results].title = if without.is_empty() {
+            tr!("Find \"{text}\"", text = text).to_string()
+        } else {
+            tr!(
+                "Find \"{text}\" without \"{without}\"",
+                text = text,
+                without = without
+            )
+            .to_string()
+        };
         // klogg: `savedSearches_->addRecent`.
         SavedSearches::update(cx, |s| s.add_recent(&text));
-        self.run(self.options.pattern(&text), cx);
+        self.run(self.options.pattern(&text).without(without), cx);
         // Options > Search: the arrow keys then go through the results
         // (klogg issue #171; klogg keeps the focus in the search box).
         if Preferences::get(cx).search.focus_results {
@@ -1168,6 +1197,31 @@ impl Crawler {
         self.set_search_pattern(search, window, cx);
     }
 
+    /// The text of the Exclude field, if it is shown.
+    pub(crate) fn exclusion(&self, cx: &gpui::App) -> String {
+        if self.show_exclude {
+            self.exclude_input.read(cx).value().trim().to_owned()
+        } else {
+            String::new()
+        }
+    }
+
+    /// Shows or hides the Exclude field. Hidden, it excludes nothing; its
+    /// text stays for when it is shown again.
+    pub(crate) fn set_show_exclude(
+        &mut self,
+        on: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.show_exclude = on;
+        if on {
+            let focus = self.exclude_input.focus_handle(cx);
+            window.focus(&focus, cx);
+        }
+        cx.notify();
+    }
+
     fn toggle(&mut self, f: impl FnOnce(&mut SearchOptions), cx: &mut Context<Self>) {
         f(&mut self.options);
         cx.notify();
@@ -1314,6 +1368,19 @@ impl Crawler {
             .child(self.filters_button(cx))
             .child(
                 option(
+                    "show-exclude",
+                    Lucide::FunnelX,
+                    tr!("Exclude: leave out the lines matching a second pattern"),
+                    self.show_exclude,
+                )
+                .on_click(
+                    cx.listener(|this, on: &bool, window, cx| {
+                        this.set_show_exclude(*on, window, cx)
+                    }),
+                ),
+            )
+            .child(
+                option(
                     "match-case",
                     Lucide::CaseSensitive,
                     tr!("Match case (Alt+4)"),
@@ -1343,7 +1410,7 @@ impl Crawler {
                 option(
                     "boolean",
                     Lucide::Ampersands,
-                    tr!("Combine quoted patterns with and, or, not (Alt+7)"),
+                    tr!("Combine patterns with and, or, not (Alt+7)"),
                     o.boolean,
                 )
                 .on_click(
@@ -1391,6 +1458,33 @@ impl Crawler {
 }
 
 impl Crawler {
+    /// The Exclude field under the search box, while it is shown.
+    fn render_exclude_row(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+        self.show_exclude.then(|| {
+            div()
+                .id("exclude-row")
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap_1()
+                .pl_1()
+                .pr_2()
+                .pb_1()
+                .debug_selector(|| "exclude-row".into())
+                .child(
+                    div()
+                        .text_sm()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(tr!("Exclude")),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .child(Input::new(&self.exclude_input).small()),
+                )
+        })
+    }
+
     /// The tabs of kept results; hidden while there is one (klogg:
     /// `setTabBarAutoHide`).
     fn render_results_tabs(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
@@ -1458,6 +1552,7 @@ impl Render for Crawler {
             .border_t_1()
             .border_color(border)
             .child(self.render_search_bar(cx))
+            .children(self.render_exclude_row(cx))
             .children(info)
             .children(self.render_results_tabs(cx))
             .child(div().flex_1().min_h_0().child(self.filtered.clone()));
@@ -1962,9 +2057,10 @@ mod tests {
         );
         cx.simulate_keystrokes("backspace backspace backspace backspace backspace l i n e enter");
         cx.run_until_parked();
-        // Boolean mode is on (Alt+7), so the pattern must be quoted.
+        // Boolean mode is on (Alt+7): a word needs no quotes (#19).
         let info = info(&crawler, cx);
-        assert!(info.error && info.text.contains("quotes"), "{info:?}");
+        assert!(!info.error, "{info:?}");
+        assert!(crawler.read_with(cx, |c, _| c.options().boolean));
     }
 
     #[gpui::test]
@@ -2248,6 +2344,45 @@ mod tests {
     }
 
     #[gpui::test]
+    fn exclude_field(cx: &mut TestAppContext) {
+        let log = TempLog::new("exclude", 9);
+        let (crawler, cx) = crawler(cx, &log);
+        let set_exclude = |cx: &mut VisualTestContext, text: &str| {
+            crawler.update_in(cx, |c, window, cx| {
+                c.exclude_input
+                    .update(cx, |i, cx| i.set_value(text.to_owned(), window, cx))
+            });
+        };
+        set_exclude(cx, "line [36]");
+        // Hidden, the field excludes nothing.
+        assert_eq!(
+            search(&crawler, cx, "ERROR", SearchOptions::default()),
+            [0, 3, 6]
+        );
+        assert!(cx.debug_bounds("exclude-row").is_none());
+        crawler.update_in(cx, |c, window, cx| c.set_show_exclude(true, window, cx));
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("exclude-row").is_some());
+        assert_eq!(search(&crawler, cx, "ERROR", SearchOptions::default()), [0]);
+        let title = crawler.read_with(cx, |c, _| c.results[0].title.clone());
+        assert_eq!(title, "Find \"ERROR\" without \"line [36]\"");
+        // With the boolean option and bare words (#19).
+        set_exclude(cx, "line 8");
+        let boolean = SearchOptions {
+            boolean: true,
+            ..SearchOptions::default()
+        };
+        assert_eq!(
+            search(&crawler, cx, "line and not ERROR", boolean),
+            [1, 2, 4, 5, 7]
+        );
+        // A bad exclusion shows as an error.
+        set_exclude(cx, "(");
+        assert!(search(&crawler, cx, "ERROR", SearchOptions::default()).is_empty());
+        assert!(info(&crawler, cx).error);
+    }
+
+    #[gpui::test]
     fn keep_results_opens_a_tab_per_search(cx: &mut TestAppContext) {
         let log = TempLog::new("keep", 9);
         let (crawler, cx) = crawler(cx, &log);
@@ -2263,7 +2398,8 @@ mod tests {
         );
         crawler.update(cx, |c, cx| c.toggle_marks_for_test(1, cx));
 
-        // Alt+9, then a search: a new tab, with its own matches and marks.
+        // Alt+9, then a search: a new tab with its own matches, and the
+        // same marks (they are the file's, unlike klogg's).
         cx.simulate_keystrokes("alt-9");
         assert!(crawler.read_with(cx, |c, _| c.keep_results));
         assert_eq!(
@@ -2274,7 +2410,12 @@ mod tests {
             tabs(cx),
             (vec!["Find \"ERROR\"".into(), "Find \"a.b\"".into()], 1)
         );
-        assert!(crawler.read_with(cx, |c, cx| c.filter().read(cx).marks().is_empty()));
+        let marks = |cx: &mut VisualTestContext| -> Vec<usize> {
+            crawler.read_with(cx, |c, cx| c.filter().read(cx).marks().iter().collect())
+        };
+        assert_eq!(marks(cx), [1]);
+        // A mark set in the second tab shows in the first one too.
+        crawler.update(cx, |c, cx| c.toggle_marks_for_test(4, cx));
         // Keep Results applies to one search.
         assert!(crawler.read_with(cx, |c, _| !c.keep_results));
         let ignore_case = SearchOptions {
@@ -2292,12 +2433,12 @@ mod tests {
         crawler.update_in(cx, |c, window, cx| c.show_results(0, window, cx));
         assert_eq!(bar(cx), ("ERROR".into(), true));
         assert_eq!(matches(&crawler, cx), [0, 3, 6]);
-        let (marks, pattern) = crawler.read_with(cx, |c, cx| {
-            let marks: Vec<usize> = c.filter().read(cx).marks().iter().collect();
-            (marks, c.last_pattern.as_ref().map(|p| p.text.clone()))
-        });
-        assert_eq!((marks, pattern.as_deref()), (vec![1], Some("ERROR")));
+        let pattern = crawler.read_with(cx, |c, _| c.last_pattern.as_ref().map(|p| p.text.clone()));
+        assert_eq!((marks(cx), pattern.as_deref()), (vec![1, 4], Some("ERROR")));
+        // Unmarking in the first tab unmarks in the second.
+        crawler.update(cx, |c, cx| c.toggle_marks_for_test(1, cx));
         crawler.update_in(cx, |c, window, cx| c.show_results(1, window, cx));
+        assert_eq!(marks(cx), [4]);
         assert_eq!(bar(cx), ("line 1".into(), false));
         crawler.update_in(cx, |c, window, cx| c.show_results(0, window, cx));
 
