@@ -5,7 +5,7 @@
 //! `excludeFromSearch`; GPLv3, Copyright (C) 2016 Anton Filimonov and other
 //! contributors).
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
@@ -25,6 +25,90 @@ pub struct PredefinedFilter {
     /// A regular expression, or plain text.
     #[serde(default = "yes")]
     pub regex: bool,
+    /// The pattern file the pattern was read from (not in klogg; #17): the
+    /// dialog's *Reload from file* reads it again. The search uses only
+    /// `pattern`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file: Option<PatternFile>,
+}
+
+/// A text file of patterns, one per line, like `grep -f` (#17).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PatternFile {
+    pub path: PathBuf,
+    /// The lines are regular expressions; else plain text.
+    pub regex: bool,
+}
+
+/// Why a pattern file can't be used.
+#[derive(Debug, thiserror::Error)]
+pub enum PatternFileError {
+    #[error("{0}")]
+    Io(#[from] std::io::Error),
+    #[error("no patterns in the file")]
+    Empty,
+}
+
+impl PatternFile {
+    /// Reads the file as one regular expression matching any of its lines
+    /// ([`any_of`]).
+    pub fn read(&self) -> Result<String, PatternFileError> {
+        let text = std::fs::read_to_string(&self.path)?;
+        let lines = pattern_lines(&text);
+        if lines.is_empty() {
+            return Err(PatternFileError::Empty);
+        }
+        Ok(any_of(&lines, self.regex))
+    }
+}
+
+/// The patterns of a pattern file: one per line, without the line end;
+/// blank lines and lines starting with `#` (comments) are skipped. grep
+/// keeps both, and an empty pattern would match every line.
+pub fn pattern_lines(text: &str) -> Vec<&str> {
+    text.lines()
+        .map(|l| l.strip_suffix('\r').unwrap_or(l))
+        .filter(|l| !l.trim().is_empty() && !l.starts_with('#'))
+        .collect()
+}
+
+/// One regular expression that matches any of `patterns`: plain text is
+/// escaped; regular expressions are put in groups so that each one's `|`
+/// stays its own. Empty for no patterns.
+pub fn any_of(patterns: &[&str], regex: bool) -> String {
+    match patterns {
+        [one] if regex => (*one).to_owned(),
+        _ => patterns
+            .iter()
+            .map(|p| {
+                if regex {
+                    format!("(?:{p})")
+                } else {
+                    regex::escape(p)
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("|"),
+    }
+}
+
+/// A predefined filter made from the pattern file `path`, named after it
+/// (the dialog's *Add from file…*). Its pattern is a regular expression
+/// whatever `regex` says about the lines.
+pub fn filter_from_file(path: &Path, regex: bool) -> Result<PredefinedFilter, PatternFileError> {
+    let file = PatternFile {
+        path: path.to_owned(),
+        regex,
+    };
+    Ok(PredefinedFilter {
+        name: path.file_stem().map_or_else(
+            || path.display().to_string(),
+            |s| s.to_string_lossy().into_owned(),
+        ),
+        pattern: file.read()?,
+        regex: true,
+        file: Some(file),
+    })
 }
 
 fn yes() -> bool {
@@ -51,6 +135,7 @@ pub fn import_klogg_filters(text: &str) -> Option<Vec<PredefinedFilter>> {
                 name: ini.string(&format!("{prefix}/name")).unwrap_or_default(),
                 pattern: ini.string(&format!("{prefix}/filter")).unwrap_or_default(),
                 regex: ini.bool(&format!("{prefix}/regex"), true),
+                file: None,
             })
             .collect(),
     )
@@ -328,12 +413,14 @@ mod tests {
                 PredefinedFilter {
                     name: "Errors".into(),
                     pattern: "ERROR|FATAL".into(),
-                    regex: true
+                    regex: true,
+                    file: None,
                 },
                 PredefinedFilter {
                     name: "Comma text".into(),
                     pattern: "a, b".into(),
-                    regex: false
+                    regex: false,
+                    file: None,
                 },
             ]
         );
@@ -343,6 +430,7 @@ mod tests {
             name: "semi;colon \"quoted\" caf\u{e9}".into(),
             pattern: r"\d+\s=\[x\]".into(),
             regex: true,
+            file: None,
         });
         assert_eq!(
             import_klogg_filters(&export_klogg_filters(&odd)).unwrap(),
@@ -387,6 +475,7 @@ mod tests {
             name: name.into(),
             pattern: pattern.into(),
             regex,
+            file: None,
         }
     }
 
@@ -509,5 +598,46 @@ mod tests {
         assert_eq!(s.history, ["a"]);
         assert!(s.filters[0].regex);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn pattern_files() {
+        let text = "# watch list\r\nC-1042\r\n\r\n  \nC-2210\n#x\n10.0.0.7\n";
+        assert_eq!(pattern_lines(text), ["C-1042", "C-2210", "10.0.0.7"]);
+        let lines = pattern_lines(text);
+        assert_eq!(any_of(&lines, false), r"C\-1042|C\-2210|10\.0\.0\.7");
+        assert_eq!(any_of(&["a|b", "c"], true), "(?:a|b)|(?:c)");
+        assert_eq!(any_of(&["a|b"], true), "a|b");
+        assert_eq!(any_of(&[], true), "");
+        let regex = regex::Regex::new(&any_of(&lines, false)).unwrap();
+        assert!(regex.is_match("from 10.0.0.70 ok") && !regex.is_match("10a0b0c7"));
+
+        let dir = std::env::temp_dir().join(format!("kloggr-patterns-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("ids.txt");
+        std::fs::write(&path, text).unwrap();
+        let f = filter_from_file(&path, false).unwrap();
+        assert_eq!(f.name, "ids");
+        assert!(f.regex);
+        assert_eq!(f.pattern, any_of(&lines, false));
+        assert_eq!(f.file.as_ref().unwrap().read().unwrap(), f.pattern);
+        // Saved with the file; klogg's export doesn't know it.
+        let saved = toml::to_string(&f).unwrap();
+        assert!(saved.contains("ids.txt"), "{saved}");
+        assert_eq!(toml::from_str::<PredefinedFilter>(&saved).unwrap(), f);
+        assert!(!export_klogg_filters(std::slice::from_ref(&f)).contains("ids.txt"));
+        let old: PredefinedFilter = toml::from_str("name = \"a\"\npattern = \"b\"").unwrap();
+        assert_eq!(old.file, None);
+
+        std::fs::write(&path, "# only comments\n\n").unwrap();
+        assert!(matches!(
+            filter_from_file(&path, true),
+            Err(PatternFileError::Empty)
+        ));
+        assert!(matches!(
+            filter_from_file(&dir.join("missing.txt"), true),
+            Err(PatternFileError::Io(_))
+        ));
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

@@ -16,10 +16,12 @@ use std::time::Instant;
 use kloggr_core::encoding::Encoding;
 use kloggr_core::file::{LogFile, OpenOptions};
 use kloggr_core::search::{self, Matcher, Pattern};
+use kloggr_core::searches;
 
 const USAGE: &str = "\
 Usage: kloggr-grep [OPTIONS] PATTERN FILE...
        kloggr-grep [OPTIONS] -e PATTERN FILE...
+       kloggr-grep [OPTIONS] -f PATTERN_FILE FILE...
 
 Prints the lines of FILE that match PATTERN, a regular expression unless
 -F is given. Files are indexed and searched as kloggr does: the encoding is
@@ -27,6 +29,10 @@ detected (UTF-8, UTF-16, legacy encodings) and lines are printed in UTF-8.
 
 Options:
   -e, --pattern PATTERN  the pattern (needed when it starts with '-')
+  -f, --file PATTERN_FILE
+                         the patterns, one per line: a line matches if it
+                         matches any of them (with -e, that one too); blank
+                         lines and lines starting with '#' are skipped
   -F, --fixed-strings    PATTERN is plain text, not a regular expression
   -i, --ignore-case      ignore case
   -v, --invert-match     print the lines that don't match
@@ -47,6 +53,8 @@ Exit status: 0 if a line was printed or counted, 1 if none, 2 on an error.";
 #[derive(Debug, Default, PartialEq)]
 struct Args {
     pattern: String,
+    /// `-f`: patterns, one per line (with `pattern`, if given by `-e`).
+    pattern_file: Option<PathBuf>,
     files: Vec<PathBuf>,
     fixed: bool,
     ignore_case: bool,
@@ -96,6 +104,7 @@ impl Args {
             {
                 match name {
                     "--pattern" => pattern = Some(v.to_owned()),
+                    "--file" => out.pattern_file = Some(v.into()),
                     "--encoding" => out.encoding = Some(encoding(v)?),
                     _ => return Err(format!("unknown option {name}")),
                 }
@@ -105,6 +114,7 @@ impl Args {
                 "--help" => return Ok(Parsed::Help),
                 "-V" | "--version" => return Ok(Parsed::Version),
                 "-e" | "--pattern" => pattern = Some(value(&text)?),
+                "--file" => out.pattern_file = Some(value(&text)?.into()),
                 "--encoding" => out.encoding = Some(encoding(&value(&text)?)?),
                 "--fixed-strings" => out.fixed = true,
                 "--ignore-case" => out.ignore_case = true,
@@ -132,9 +142,15 @@ impl Args {
                             'H' => out.with_filename = Some(true),
                             'h' => out.with_filename = Some(false),
                             'V' => return Ok(Parsed::Version),
-                            'e' => {
+                            'e' | 'f' => {
                                 let rest: String = flags[k + 1..].iter().collect();
-                                pattern = Some(if rest.is_empty() { value("-e")? } else { rest });
+                                let name = format!("-{flag}");
+                                let v = if rest.is_empty() { value(&name)? } else { rest };
+                                if *flag == 'e' {
+                                    pattern = Some(v);
+                                } else {
+                                    out.pattern_file = Some(v.into());
+                                }
                                 break;
                             }
                             _ => return Err(format!("unknown option -{flag}")),
@@ -146,6 +162,8 @@ impl Args {
         let mut positional = positional.into_iter();
         out.pattern = match pattern {
             Some(p) => p,
+            // With -f, the first argument is a file.
+            None if out.pattern_file.is_some() => String::new(),
             None => positional
                 .next()
                 .map(|p| p.to_string_lossy().into_owned())
@@ -158,8 +176,21 @@ impl Args {
         Ok(Parsed::Run(out))
     }
 
-    fn pattern(&self) -> Pattern {
-        let mut p = if self.fixed {
+    fn pattern(&self) -> Result<Pattern, String> {
+        let mut p = if let Some(file) = &self.pattern_file {
+            if self.boolean {
+                return Err("-f can't be used with -b".into());
+            }
+            let text =
+                std::fs::read_to_string(file).map_err(|e| format!("{}: {e}", file.display()))?;
+            let mut lines = searches::pattern_lines(&text);
+            if !self.pattern.is_empty() {
+                lines.push(&self.pattern);
+            }
+            let any = searches::any_of(&lines, !self.fixed);
+            // No patterns match no line.
+            Pattern::regex(if any.is_empty() { r"[^\s\S]" } else { &any })
+        } else if self.fixed {
             Pattern::plain(&self.pattern)
         } else {
             Pattern::regex(&self.pattern)
@@ -173,7 +204,7 @@ impl Args {
         if self.boolean {
             p = p.boolean();
         }
-        p
+        Ok(p)
     }
 }
 
@@ -197,7 +228,10 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    let matcher = match Matcher::new(&args.pattern()) {
+    let matcher = match args
+        .pattern()
+        .and_then(|p| Matcher::new(&p).map_err(|e| e.to_string()))
+    {
         Ok(m) => m,
         Err(e) => {
             eprintln!("kloggr-grep: {e}");
@@ -441,7 +475,7 @@ mod tests {
     #[test]
     fn pattern_options() {
         let line = |a: &Args, text: &str| {
-            Matcher::new(&a.pattern())
+            Matcher::new(&a.pattern().unwrap())
                 .unwrap()
                 .is_match(text.as_bytes())
         };
@@ -455,6 +489,49 @@ mod tests {
         assert!(line(&a, "a") && !line(&a, "ab"));
     }
 
+    /// `-f`, like grep's (#17).
+    #[test]
+    fn pattern_file() {
+        let dir = std::env::temp_dir().join(format!("kloggr-grep-f-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let ids = dir.join("ids.txt");
+        std::fs::write(&ids, "# watch list\nC-1042\n\nC-2210\n10.0.0.7\n").unwrap();
+        let ids = ids.to_str().unwrap();
+        let a = run(&["-n", "-f", ids, "app.log"]);
+        assert_eq!(a.pattern_file.as_deref(), Some(std::path::Path::new(ids)));
+        assert_eq!((a.pattern.as_str(), a.files.len()), ("", 1));
+        assert_eq!(
+            run(&[&format!("-Ff{ids}"), "x"]).pattern_file,
+            a.pattern_file
+        );
+        assert_eq!(
+            run(&[&format!("--file={ids}"), "x"]).pattern_file,
+            a.pattern_file
+        );
+        let line = |a: &Args, text: &str| {
+            Matcher::new(&a.pattern().unwrap())
+                .unwrap()
+                .is_match(text.as_bytes())
+        };
+        let a = run(&["-F", "-f", ids, "x"]);
+        assert!(line(&a, "order C-2210 paid") && line(&a, "from 10.0.0.70"));
+        assert!(!line(&a, "from 10a0b0c7") && !line(&a, "order C-3001"));
+        // Regular expressions without -F; -e adds one; -i applies.
+        let a = run(&["-i", "-f", ids, "-e", "warn", "x"]);
+        assert!(line(&a, "from 10a0b0c7") && line(&a, "WARN") && line(&a, "c-1042"));
+        // Comments only: nothing matches.
+        let empty = dir.join("empty.txt");
+        std::fs::write(&empty, "# none\n").unwrap();
+        assert!(!line(
+            &run(&["-f", empty.to_str().unwrap(), "x"]),
+            "anything"
+        ));
+        assert!(run(&["-b", "-f", ids, "x"]).pattern().is_err());
+        assert!(run(&["-f", "/no/such/file", "x"]).pattern().is_err());
+        assert!(parse(&["-f"]).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn greps_a_utf16_file() {
         let dir = std::env::temp_dir().join(format!("kloggr-grep-{}", std::process::id()));
@@ -466,7 +543,7 @@ mod tests {
         std::fs::write(&path, bytes).unwrap();
 
         let args = run(&["-n", "error", path.to_str().unwrap()]);
-        let matcher = Matcher::new(&args.pattern()).unwrap();
+        let matcher = Matcher::new(&args.pattern().unwrap()).unwrap();
         let mut out = Vec::new();
         assert_eq!(grep(&args, &matcher, &path, &mut out).unwrap(), 2);
         assert_eq!(
@@ -478,7 +555,7 @@ mod tests {
         let mut out = Vec::new();
         grep(
             &args,
-            &Matcher::new(&args.pattern()).unwrap(),
+            &Matcher::new(&args.pattern().unwrap()).unwrap(),
             &path,
             &mut out,
         )

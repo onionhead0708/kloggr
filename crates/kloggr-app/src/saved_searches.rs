@@ -16,7 +16,7 @@ use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::checkbox::Checkbox;
 use gpui_component::input::{Input, InputState, Textarea, TextareaState};
 use gpui_component::{ActiveTheme, Disableable, Sizable, WindowExt, h_flex, v_flex};
-use kloggr_core::searches::{PredefinedFilter, Searches};
+use kloggr_core::searches::{PatternFile, PredefinedFilter, Searches};
 
 pub struct SavedSearches {
     pub searches: Searches,
@@ -126,6 +126,7 @@ pub fn save_as_filter(pattern: String, regex: bool, window: &mut Window, cx: &mu
                     name,
                     pattern: pattern.clone(),
                     regex,
+                    file: None,
                 };
                 SavedSearches::update(cx, |s| s.filters.push(filter));
             }))
@@ -160,6 +161,8 @@ struct FilterRow {
     name: Entity<InputState>,
     pattern: Entity<InputState>,
     regex: bool,
+    /// The pattern file it was made from, for *Reload from file* (#17).
+    file: Option<PatternFile>,
 }
 
 /// How [`FiltersEditor::import_file`] treats the rows already there.
@@ -210,6 +213,7 @@ impl FiltersEditor {
             name: input(f.name, tr!("Name"), window, cx),
             pattern: input(f.pattern, tr!("Pattern"), window, cx),
             regex: f.regex,
+            file: f.file,
         });
     }
 
@@ -221,6 +225,7 @@ impl FiltersEditor {
                 name: r.name.read(cx).value().trim().to_owned(),
                 pattern: r.pattern.read(cx).value().to_string(),
                 regex: r.regex,
+                file: r.file.clone(),
             })
             .filter(|f| !f.name.is_empty() && !f.pattern.is_empty())
             .collect()
@@ -232,6 +237,7 @@ impl FiltersEditor {
                 name: String::new(),
                 pattern: String::new(),
                 regex: true,
+                file: None,
             },
             window,
             cx,
@@ -240,6 +246,95 @@ impl FiltersEditor {
         if let Some(row) = self.rows.last() {
             row.name.focus_handle(cx).focus(window, cx);
         }
+        cx.notify();
+    }
+
+    /// *Add from file…*: a pattern file, one pattern per line (#17), read
+    /// as plain text or regular expressions as the user answers.
+    fn ask_add_from_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let paths = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some(tr!("Add from file")),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(Ok(Some(paths))) = paths.await else {
+                return;
+            };
+            let Some(path) = paths.into_iter().next() else {
+                return;
+            };
+            let answer = this.update_in(cx, |_, window, cx| {
+                let (plain, regex, cancel) =
+                    (tr!("Plain text"), tr!("Regular expressions"), tr!("Cancel"));
+                window.prompt(
+                    PromptLevel::Info,
+                    &tr!("Patterns from {file}", file = path.display()),
+                    Some(&tr!(
+                        "Read each line as plain text or as a regular expression? Blank lines \
+                         and lines starting with # are skipped."
+                    )),
+                    &[plain.as_ref(), regex.as_ref(), cancel.as_ref()],
+                    cx,
+                )
+            });
+            let Ok(answer) = answer else {
+                return;
+            };
+            let regex = match answer.await {
+                Ok(0) => false,
+                Ok(1) => true,
+                _ => return,
+            };
+            this.update_in(cx, |this, window, cx| {
+                this.add_from_file(&path, regex, window, cx)
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Adds a filter made from the pattern file `path`: its lines, copied
+    /// once into the pattern (option A of #17).
+    pub fn add_from_file(
+        &mut self,
+        path: &Path,
+        regex: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.message = Some(match kloggr_core::searches::filter_from_file(path, regex) {
+            Ok(f) => {
+                let name = f.name.clone();
+                self.push(f, window, cx);
+                tr!(
+                    "Added the filter \"{name}\" from {file}",
+                    name = name,
+                    file = path.display()
+                )
+                .to_string()
+            }
+            Err(e) => format!("{}: {e}", path.display()),
+        });
+        cx.notify();
+    }
+
+    /// *Reload from file*: reads row `index`'s pattern file again.
+    pub fn reload(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(file) = self.rows.get(index).and_then(|r| r.file.clone()) else {
+            return;
+        };
+        self.message = Some(match file.read() {
+            Ok(pattern) => {
+                let row = &mut self.rows[index];
+                row.regex = true;
+                row.pattern
+                    .update(cx, |input, cx| input.set_value(pattern, window, cx));
+                tr!("Reloaded from {file}", file = file.path.display()).to_string()
+            }
+            Err(e) => format!("{}: {e}", file.path.display()),
+        });
         cx.notify();
     }
 
@@ -394,9 +489,31 @@ impl Render for FiltersEditor {
         let n = self.rows.len();
         let rows = self.rows.iter().enumerate().map(|(i, row)| {
             let id = |what: &str| SharedString::from(format!("filter-{what}-{i}"));
-            h_flex()
+            let source = row.file.as_ref().map(|file| {
+                h_flex()
+                    .debug_selector(move || format!("filter-source-{i}"))
+                    .gap_2()
+                    .pl(px(188.))
+                    .text_xs()
+                    .text_color(muted)
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .child(tr!("from {file}", file = file.path.display())),
+                    )
+                    .child(
+                        Button::new(id("reload"))
+                            .label(tr!("Reload from file"))
+                            .xsmall()
+                            .outline()
+                            .on_click(
+                                cx.listener(move |this, _, window, cx| this.reload(i, window, cx)),
+                            ),
+                    )
+            });
+            let fields = h_flex()
                 .gap_2()
-                .py_0p5()
                 .child(div().w(px(180.)).child(Input::new(&row.name).small()))
                 .child(div().flex_1().child(Input::new(&row.pattern).small()))
                 .child(
@@ -446,7 +563,8 @@ impl Render for FiltersEditor {
                             this.rows.remove(i);
                             cx.notify();
                         })),
-                )
+                );
+            v_flex().py_0p5().child(fields).children(source)
         });
         v_flex()
             .gap_2()
@@ -490,6 +608,17 @@ impl Render for FiltersEditor {
                             .label(tr!("Add"))
                             .small()
                             .on_click(cx.listener(|this, _, window, cx| this.add(window, cx))),
+                    )
+                    .child(
+                        Button::new("filter-add-file")
+                            .label(tr!("Add from file…"))
+                            .small()
+                            .tooltip(tr!(
+                                "A filter made from a text file of patterns, one per line"
+                            ))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.ask_add_from_file(window, cx)
+                            })),
                     )
                     .child(
                         Button::new("filter-import")
@@ -562,6 +691,7 @@ mod tests {
                     name: "Errors".into(),
                     pattern: "ERROR|FATAL".into(),
                     regex: true,
+                    file: None,
                 }]
             });
         });
@@ -593,7 +723,8 @@ mod tests {
             [PredefinedFilter {
                 name: "Warn".into(),
                 pattern: "WARN".into(),
-                regex: false
+                regex: false,
+                file: None,
             }]
         );
         assert!(cx.update(|_, cx| SavedSearches::get(cx).filters[0].name == "Errors"));
@@ -621,6 +752,64 @@ mod tests {
         assert_eq!(editor.read_with(cx, |e, cx| e.filters(cx)).len(), 1);
         let message = editor.read_with(cx, |e, _| e.message.clone().unwrap());
         assert!(message.contains("mine.txt"), "{message}");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// *Add from file…* copies a pattern file's lines into a filter once;
+    /// *Reload from file* reads it again (#17).
+    #[gpui::test]
+    fn filter_from_a_pattern_file(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            SavedSearches::init(None, cx);
+        });
+        let (editor, cx): (Entity<FiltersEditor>, &mut VisualTestContext) =
+            cx.add_window_view(FiltersEditor::new);
+        let dir = std::env::temp_dir().join(format!("kloggr-pattern-file-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("ids.txt");
+        std::fs::write(&path, "# watch list\nC-1042\n\n10.0.0.7\n").unwrap();
+        editor.update_in(cx, |e, window, cx| {
+            e.add_from_file(&path, false, window, cx)
+        });
+        cx.run_until_parked();
+        let filters = editor.read_with(cx, |e, cx| e.filters(cx));
+        assert_eq!(filters.len(), 1);
+        let f = &filters[0];
+        assert_eq!(
+            (f.name.as_str(), f.pattern.as_str()),
+            ("ids", r"C\-1042|10\.0\.0\.7")
+        );
+        assert!(f.regex && f.file.as_ref().is_some_and(|p| p.path == path && !p.regex));
+        assert!(cx.debug_bounds("filter-source-0").is_some());
+
+        // Nothing changes until Reload.
+        std::fs::write(&path, "C-2210\n").unwrap();
+        let pattern = |cx: &mut VisualTestContext| {
+            editor.read_with(cx, |e, cx| e.filters(cx)[0].pattern.clone())
+        };
+        assert_eq!(pattern(cx), r"C\-1042|10\.0\.0\.7");
+        editor.update_in(cx, |e, window, cx| e.reload(0, window, cx));
+        assert_eq!(pattern(cx), r"C\-2210");
+        // OK keeps the file with the filter.
+        editor.update(cx, |e, cx| e.apply(cx));
+        let saved = cx.update(|_, cx| SavedSearches::get(cx).filters);
+        assert_eq!(saved[0].file.as_ref().unwrap().path, path);
+
+        // A file gone or without patterns: the filter stays as it was.
+        std::fs::remove_file(&path).unwrap();
+        editor.update_in(cx, |e, window, cx| e.reload(0, window, cx));
+        assert_eq!(pattern(cx), r"C\-2210");
+        let message = editor.read_with(cx, |e, _| e.message.clone().unwrap());
+        assert!(message.contains("ids.txt"), "{message}");
+        let empty = dir.join("empty.txt");
+        std::fs::write(&empty, "# nothing\n").unwrap();
+        editor.update_in(cx, |e, window, cx| {
+            e.add_from_file(&empty, true, window, cx)
+        });
+        assert_eq!(editor.read_with(cx, |e, cx| e.filters(cx)).len(), 1);
+        let message = editor.read_with(cx, |e, _| e.message.clone().unwrap());
+        assert!(message.contains("no patterns"), "{message}");
         let _ = std::fs::remove_dir_all(dir);
     }
 

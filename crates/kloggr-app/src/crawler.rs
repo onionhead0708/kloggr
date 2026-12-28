@@ -2585,11 +2585,13 @@ mod tests {
                         name: "Errors".into(),
                         pattern: "ERROR".into(),
                         regex: true,
+                        file: None,
                     },
                     PredefinedFilter {
                         name: "Dots".into(),
                         pattern: "a.b".into(),
                         regex: false,
+                        file: None,
                     },
                 ]
             })

@@ -218,6 +218,17 @@ filters are combined with "or". With **Boolean** on, a filter whose pattern is
 itself a boolean combination, such as `"error" and not("timeout")`, is used as
 it is, in parentheses; other filters are put in quotes.
 
+**Add from file…** makes a filter from a text file of patterns, one per
+line (a list of IDs, hosts, keywords). Blank lines and lines starting with
+`#` are skipped. kloggr asks whether the lines are plain text or regular
+expressions, then copies them once into a new filter named after the file:
+plain lines are escaped and all are joined with `|`, so a line matches if it
+matches any of them. The filter is an ordinary one from then on: edit it,
+check it in the Filters drop-down, search with it. The file's path is shown
+under it; when the file changes, **Reload from file** reads it again (until
+then, the filter keeps the old patterns). On the command line,
+`kloggr-grep -f FILE` (with `-F` for plain text) does the same search.
+
 ## Moving around
 
 The keys follow *vi* and *less*. All shortcuts can be changed in
