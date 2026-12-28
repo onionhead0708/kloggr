@@ -15,8 +15,6 @@ gpui_kit_assets::icon_assets!(
         Regex,
         Ampersands,
         Pin,
-        ArrowDownToLine,
-        ArrowUpToLine,
         BetweenHorizontalEnd,
         SquareStop,
         Trash,
@@ -39,16 +37,22 @@ pub enum KloggrIcon {
     Regex,
     Inverse,
     AutoRefresh,
+    /// Previous and next separator (#48): a rule with a chevron, unlike
+    /// Follow's arrow.
+    SeparatorPrevious,
+    SeparatorNext,
 }
 
 impl KloggrIcon {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 8] = [
         Self::Search,
         Self::Follow,
         Self::MatchCase,
         Self::Regex,
         Self::Inverse,
         Self::AutoRefresh,
+        Self::SeparatorPrevious,
+        Self::SeparatorNext,
     ];
 
     fn file(self) -> (&'static str, &'static [u8]) {
@@ -67,6 +71,8 @@ impl KloggrIcon {
             Self::Regex => svg!("regex"),
             Self::Inverse => svg!("inverse"),
             Self::AutoRefresh => svg!("auto-refresh"),
+            Self::SeparatorPrevious => svg!("separator-previous"),
+            Self::SeparatorNext => svg!("separator-next"),
         }
     }
 }
@@ -154,8 +160,6 @@ mod tests {
             Lucide::Regex,
             Lucide::Ampersands,
             Lucide::Pin,
-            Lucide::ArrowDownToLine,
-            Lucide::ArrowUpToLine,
             Lucide::BetweenHorizontalEnd,
             Lucide::SquareStop,
             Lucide::Trash,
