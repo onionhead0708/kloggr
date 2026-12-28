@@ -2,7 +2,8 @@
 //! `tabbedFilteredView_`).
 //!
 //! With Keep Results checked, the next search opens a new tab with its own
-//! matches and marks, and the earlier results stay in theirs. The main view
+//! matches, and the earlier results stay in theirs. The marks are the
+//! file's: every tab shows the same ones (klogg keeps them per tab). The main view
 //! shows the bullets of the current tab. Switching tabs stops the running
 //! search (klogg: `changeFilteredView`). The tab bar is hidden while there is
 //! one tab (klogg: `setTabBarAutoHide`).
@@ -85,10 +86,15 @@ impl Crawler {
     /// visibility and frozen columns (klogg: `startNewSearch` with Keep
     /// Results checked).
     pub(crate) fn new_results(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let visibility = self.filter.read(cx).visibility();
+        let (visibility, marks) = {
+            let f = self.filter.read(cx);
+            (f.visibility(), f.marks().clone())
+        };
+        // Marks belong to the file, so every tab shows the same ones.
         let filter = cx.new(|_| {
             let mut f = FilteredLines::new();
             f.set_visibility(visibility);
+            f.set_marks(&marks);
             f
         });
         let freeze = self.filtered.read(cx).freeze();
@@ -118,6 +124,13 @@ impl Crawler {
             return;
         }
         self.stop_search();
+        // Only the current tab's marks can change (it is the one shown):
+        // the next tab gets them.
+        let marks = self.filter.read(cx).marks().clone();
+        self.results[index].filter.update(cx, |f, cx| {
+            f.set_marks(&marks);
+            cx.notify();
+        });
         let current = &mut self.results[self.current_results];
         current.pattern = self.last_pattern.take();
         current.searched = self.searched.take();
@@ -136,9 +149,16 @@ impl Crawler {
             self.options.inverse = p.exclude;
             self.options.boolean = p.boolean;
             let text = p.text.clone();
+            let without = p.without.clone();
             self.close_suggestions(cx);
             self.input
                 .update(cx, |input, cx| input.set_value(text, window, cx));
+            // The tab's exclusion, shown if it had one.
+            self.show_exclude |= !without.is_empty();
+            if self.show_exclude {
+                self.exclude_input
+                    .update(cx, |input, cx| input.set_value(without, window, cx));
+            }
         }
 
         let filter = self.filter.clone();

@@ -1,4 +1,5 @@
-//! Boolean combinations of quoted sub-patterns, e.g. `"error" and not("timeout")`.
+//! Boolean combinations of sub-patterns, e.g. `"error" and not("timeout")`,
+//! or without quotes, `error and not timeout`.
 //!
 //! klogg (`src/regex/src/regularexpression.cpp`, `booleanevaluator.cpp`, GPLv3)
 //! replaces each quoted sub-pattern with a variable and hands the expression to
@@ -12,6 +13,11 @@
 //!
 //! Keywords are case-insensitive. Inside a sub-pattern, `\"` stands for a
 //! quote; other backslashes are left for the regex.
+//!
+//! Unlike klogg, a sub-pattern without spaces needs no quotes (variar/klogg
+//! #397): a *bare word* is a run of characters other than whitespace and
+//! `" ( ) & | !` that is not a keyword, and stands for the same text in
+//! quotes. So `error and not \d+s` is `"error" and not "\d+s"`.
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Op {
@@ -105,15 +111,30 @@ enum Token {
 }
 
 /// Parses `input` into an expression and its sub-patterns (unescaped).
+/// Sub-patterns can be bare words (see the module documentation).
 pub(crate) fn parse(input: &str) -> Result<(Expr, Vec<String>), BooleanError> {
+    parse_with(input, true)
+}
+
+/// As [`parse`], but every sub-pattern must be quoted, as in klogg: the
+/// test for a predefined filter that is a boolean expression, where a bare
+/// `a|b` must stay a regex (or plain text).
+pub(crate) fn parse_quoted(input: &str) -> Result<(Expr, Vec<String>), BooleanError> {
+    if !input.contains('"') {
+        return Err(BooleanError {
+            message: "patterns must be enclosed in quotes".to_owned(),
+            column: 1,
+        });
+    }
+    parse_with(input, false)
+}
+
+fn parse_with(input: &str, bare_words: bool) -> Result<(Expr, Vec<String>), BooleanError> {
     let err = |message: &str, column: usize| BooleanError {
         message: message.to_owned(),
         column,
     };
-    if !input.contains('"') {
-        return Err(err("patterns must be enclosed in quotes", 1));
-    }
-    let (tokens, patterns) = tokenize(input)?;
+    let (tokens, patterns) = tokenize(input, bare_words)?;
     let end = input.chars().count() + 1;
     let mut parser = Parser {
         tokens: &tokens,
@@ -130,7 +151,25 @@ pub(crate) fn parse(input: &str) -> Result<(Expr, Vec<String>), BooleanError> {
 /// Tokens with their 1-based column, and the sub-patterns they refer to.
 type Tokens = (Vec<(Token, usize)>, Vec<String>);
 
-fn tokenize(input: &str) -> Result<Tokens, BooleanError> {
+/// The characters that end a bare word: the quote and the operators.
+fn ends_word(c: char) -> bool {
+    c.is_whitespace() || matches!(c, '"' | '(' | ')' | '&' | '|' | '!')
+}
+
+fn keyword(word: &str) -> Option<Token> {
+    Some(match word.to_ascii_lowercase().as_str() {
+        "and" => Token::Op(Op::And),
+        "nand" => Token::Op(Op::Nand),
+        "or" => Token::Op(Op::Or),
+        "nor" => Token::Op(Op::Nor),
+        "xor" => Token::Op(Op::Xor),
+        "xnor" => Token::Op(Op::Xnor),
+        "not" => Token::Not,
+        _ => return None,
+    })
+}
+
+fn tokenize(input: &str, bare_words: bool) -> Result<Tokens, BooleanError> {
     let err = |message: &str, column: usize| BooleanError {
         message: message.to_owned(),
         column,
@@ -167,6 +206,17 @@ fn tokenize(input: &str) -> Result<Tokens, BooleanError> {
                 }
                 Token::Op(if c == '&' { Op::And } else { Op::Or })
             }
+            _ if bare_words => {
+                let len = chars[i..].iter().take_while(|&&c| !ends_word(c)).count();
+                let word: String = chars[i..i + len].iter().collect();
+                i += len;
+                let token = keyword(&word).unwrap_or_else(|| {
+                    patterns.push(word);
+                    Token::Pattern(patterns.len() - 1)
+                });
+                tokens.push((token, column));
+                continue;
+            }
             c if c.is_ascii_alphabetic() => {
                 let len = chars[i..]
                     .iter()
@@ -174,16 +224,8 @@ fn tokenize(input: &str) -> Result<Tokens, BooleanError> {
                     .count();
                 let word: String = chars[i..i + len].iter().collect();
                 i += len;
-                let token = match word.to_ascii_lowercase().as_str() {
-                    "and" => Token::Op(Op::And),
-                    "nand" => Token::Op(Op::Nand),
-                    "or" => Token::Op(Op::Or),
-                    "nor" => Token::Op(Op::Nor),
-                    "xor" => Token::Op(Op::Xor),
-                    "xnor" => Token::Op(Op::Xnor),
-                    "not" => Token::Not,
-                    _ => return Err(err("sub-patterns must be enclosed in quotes", column)),
-                };
+                let token = keyword(&word)
+                    .ok_or_else(|| err("sub-patterns must be enclosed in quotes", column))?;
                 tokens.push((token, column));
                 continue;
             }
@@ -262,7 +304,7 @@ impl Parser<'_> {
                     _ => self.error("expected ')'"),
                 }
             }
-            _ => self.error("expected a quoted pattern"),
+            _ => self.error("expected a pattern"),
         }
     }
 }
@@ -364,9 +406,89 @@ mod tests {
         assert!(eval(r#""not_match" | "match""#, &[false, true]));
     }
 
+    fn quoted_error(input: &str) -> BooleanError {
+        parse_quoted(input).unwrap_err()
+    }
+
+    fn patterns(input: &str) -> Vec<String> {
+        parse(input).unwrap().1
+    }
+
+    #[test]
+    fn bare_words() {
+        assert_eq!(patterns("error and not timeout"), ["error", "timeout"]);
+        assert!(eval("error and not timeout", &[true, false]));
+        assert!(!eval("error and not timeout", &[true, true]));
+        // Regex pieces without spaces or operators.
+        assert_eq!(patterns(r"ERROR and \d+s"), ["ERROR", r"\d+s"]);
+        assert_eq!(
+            patterns("db: or ^WARN or [a-z]+.*"),
+            ["db:", "^WARN", "[a-z]+.*"]
+        );
+        // A single word is an expression.
+        assert_eq!(patterns("error"), ["error"]);
+        // Operators and brackets end a word.
+        assert_eq!(patterns("a|b&&c"), ["a", "b", "c"]);
+        assert!(eval("ERROR|WARN", &[false, true]));
+        assert_eq!(patterns("not(timeout)"), ["timeout"]);
+        assert_eq!(patterns(r#"a or"b""#), ["a", "b"]);
+        assert!(eval(
+            "ERROR and not (timeout or token)",
+            &[true, false, false]
+        ));
+        // Mixed with quoted pieces; keywords in any case.
+        assert_eq!(
+            patterns(r#""connection refused" AND NOT retry"#),
+            ["connection refused", "retry"]
+        );
+        // Words that start like keywords are words.
+        assert_eq!(patterns("nota or order"), ["nota", "order"]);
+        // Non-ASCII words.
+        assert_eq!(patterns("ошибка and not 超时"), ["ошибка", "超时"]);
+    }
+
+    #[test]
+    fn bare_word_errors() {
+        // A space splits a phrase into two words: an operator is missing.
+        assert_eq!(
+            error("connection refused and not retry"),
+            BooleanError {
+                message: "expected an operator".into(),
+                column: 12
+            }
+        );
+        // A quote ends a word: two patterns need an operator between them.
+        assert_eq!(error(r#"a"b""#).column, 2);
+        // `!` is `not`, so it can't end a word.
+        assert_eq!(error("token!").message, "expected an operator");
+        // A keyword alone is not a pattern.
+        assert_eq!(error("not").message, "expected a pattern");
+        assert_eq!(error("a and or b").message, "expected a pattern");
+        assert_eq!(error("").column, 1);
+        // Brackets group, they are not part of a word.
+        assert_eq!(error(r"\(retry 1\)").message, "expected an operator");
+    }
+
+    #[test]
+    fn quoted_only() {
+        assert_eq!(
+            quoted_error("abc").message,
+            "patterns must be enclosed in quotes"
+        );
+        assert_eq!(
+            quoted_error(r#""a" and b"#).message,
+            "sub-patterns must be enclosed in quotes"
+        );
+        assert_eq!(
+            quoted_error(r#""a" and foo"#).message,
+            "sub-patterns must be enclosed in quotes"
+        );
+        assert!(parse_quoted(r#""a" and not("b")"#).is_ok());
+        assert!(parse_quoted("a|b").is_err());
+    }
+
     #[test]
     fn errors() {
-        assert_eq!(error("abc").message, "patterns must be enclosed in quotes");
         // klogg: "Using pattern with not matched quotes".
         assert_eq!(
             error(r#""not_match" | "match"#),
@@ -375,26 +497,18 @@ mod tests {
                 column: 15
             }
         );
-        assert_eq!(
-            error(r#""a" and b"#).message,
-            "sub-patterns must be enclosed in quotes"
-        );
-        assert_eq!(
-            error(r#""a" and foo"#).message,
-            "sub-patterns must be enclosed in quotes"
-        );
         assert_eq!(error(r#""a" "b""#).message, "expected an operator");
         assert_eq!(error(r#""a" and"#).column, 8);
         assert_eq!(error(r#"("a""#).message, "expected ')'");
-        assert_eq!(error(r#"() or "a""#).message, "expected a quoted pattern");
-        assert_eq!(error(r#""a" or )"#).message, "expected a quoted pattern");
+        assert_eq!(error(r#"() or "a""#).message, "expected a pattern");
+        assert_eq!(error(r#""a" or )"#).message, "expected a pattern");
     }
 
     #[test]
     fn error_display() {
         assert_eq!(
             error(r#""a" and"#).to_string(),
-            "expected a quoted pattern at column 8"
+            "expected a pattern at column 8"
         );
     }
 }
