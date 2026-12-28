@@ -18,6 +18,7 @@ gpui_kit_assets::icon_assets!(
         Trash,
         Pencil,
         X,
+        FunnelX,
         CopyPlus,
         Copy,
         ClipboardPaste
@@ -101,6 +102,7 @@ mod tests {
             Lucide::ArrowDown,
             Lucide::Pencil,
             Lucide::X,
+            Lucide::FunnelX,
             Lucide::CopyPlus,
             Lucide::Copy,
             Lucide::ClipboardPaste,
