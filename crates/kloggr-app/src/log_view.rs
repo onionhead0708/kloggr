@@ -2131,7 +2131,13 @@ struct Row {
     /// visible column.
     colored: Vec<(usize, usize, Hsla)>,
     kind: LineKind,
+    /// With context lines, the line isn't the one after the previous row's
+    /// (grep's `--`): a line is drawn above it.
+    gap: bool,
 }
+
+/// How visible the text of context lines is (#14).
+const CONTEXT_OPACITY: f32 = 0.55;
 
 pub struct Frame {
     hitbox: Hitbox,
@@ -2433,9 +2439,21 @@ impl Element for LogElement {
                     };
                     let line_fg = if outside {
                         muted
+                    } else if kind.context {
+                        // Context lines are dimmed; highlighters still show.
+                        line_colors
+                            .and_then(|c| c.fore)
+                            .map_or(fg, hsla)
+                            .opacity(CONTEXT_OPACITY)
                     } else {
                         line_colors.and_then(|c| c.fore).map_or(fg, hsla)
                     };
+                    let gap = view.filtered
+                        && part == 0
+                        && row > 0
+                        && filter.is_some_and(|f| {
+                            f.has_context() && f.line_at(row - 1).is_some_and(|l| l + 1 != line)
+                        });
                     let runs = text_runs(&shown_text, line_fg, &spans);
                     // Right-to-left text in visual order; the column ranges
                     // above are logical (variar/klogg#839).
@@ -2490,6 +2508,7 @@ impl Element for LogElement {
                         } else {
                             LineKind::default()
                         },
+                        gap,
                     });
                 }
             }
@@ -2681,6 +2700,15 @@ impl Element for LogElement {
                             .paint_quad(fill(Bounds::new(point(x, row.y), size(w, lh)), highlight));
                     }
                     paint_bullet(window, &layout, row, &bullet_colors);
+                    if row.gap {
+                        window.paint_quad(fill(
+                            Bounds::new(
+                                point(bounds.left(), row.y),
+                                size(layout.text.right() - bounds.left(), px(1.)),
+                            ),
+                            border,
+                        ));
+                    }
                     if let Some(number) = &row.number {
                         let x = frame.gutter.right() - GUTTER_PAD - number.width;
                         number

@@ -72,6 +72,8 @@ pub struct OptionsEditor {
     history_size: Entity<InputState>,
     /// Quick find counts up to this many occurrences (issue #96).
     count_limit: Entity<InputState>,
+    context_before: Entity<InputState>,
+    context_after: Entity<InputState>,
     search_color: Entity<ColorPickerState>,
     quickfind_color: Entity<ColorPickerState>,
     mark_color: Entity<ColorPickerState>,
@@ -160,6 +162,10 @@ impl OptionsEditor {
             window,
             cx,
         );
+        // Empty is 0, no context.
+        let context = |n: usize| if n == 0 { String::new() } else { n.to_string() };
+        let context_before = input(context(options.search.context_before), "0", window, cx);
+        let context_after = input(context(options.search.context_after), "0", window, cx);
         let history_size = input(
             SavedSearches::get(cx).history_size.to_string(),
             "",
@@ -255,6 +261,8 @@ impl OptionsEditor {
             editor,
             history_size,
             count_limit,
+            context_before,
+            context_after,
             search_color,
             quickfind_color,
             mark_color,
@@ -325,6 +333,31 @@ impl OptionsEditor {
                 .to_string());
             }
         };
+        for (input, field, name) in [
+            (
+                &self.context_before,
+                &mut o.search.context_before,
+                tr!("Lines before"),
+            ),
+            (
+                &self.context_after,
+                &mut o.search.context_after,
+                tr!("Lines after"),
+            ),
+        ] {
+            let value = text(input);
+            *field = kloggr_core::options::parse_context_lines(&value).ok_or_else(|| {
+                let range = kloggr_core::options::CONTEXT_LINES;
+                tr!(
+                    "{name}: \"{value}\" is not a number from {min} to {max}",
+                    name = name,
+                    value = value,
+                    min = range.start(),
+                    max = range.end(),
+                )
+                .to_string()
+            })?;
+        }
         let interval = text(&self.poll_interval);
         o.file.poll_interval_ms = match interval.parse::<u32>() {
             Ok(ms) if kloggr_core::options::POLL_INTERVAL_MS.contains(&ms) => ms,
@@ -653,6 +686,23 @@ impl OptionsEditor {
                         div()
                             .w(px(64.))
                             .child(Input::new(&self.history_size).small()),
+                    ),
+            )
+            .child(
+                h_flex()
+                    .gap_2()
+                    .child(div().w(px(160.)).text_sm().child(tr!("Context lines")))
+                    .child(div().text_sm().child(tr!("before")))
+                    .child(
+                        div()
+                            .w(px(64.))
+                            .child(Input::new(&self.context_before).small()),
+                    )
+                    .child(div().text_sm().child(tr!("after")))
+                    .child(
+                        div()
+                            .w(px(64.))
+                            .child(Input::new(&self.context_after).small()),
                     ),
             )
             .child(heading(tr!("Quick find")))
@@ -1619,6 +1669,12 @@ mod tests {
             assert!(e.error.as_ref().unwrap().contains("Quick find count"));
             e.count_limit
                 .update(cx, |s, cx| s.set_value("500", window, cx));
+            e.context_after
+                .update(cx, |s, cx| s.set_value("x", window, cx));
+            assert!(!e.apply(window, cx));
+            assert!(e.error.as_ref().unwrap().contains("Lines after"));
+            e.context_after
+                .update(cx, |s, cx| s.set_value("3", window, cx));
             e.options_mut().search.match_case = false;
             e.options_mut().view.line_numbers_main = false;
             assert!(e.apply(window, cx));
@@ -1626,6 +1682,10 @@ mod tests {
         let options = cx.update(|_, cx| Preferences::get(cx).clone());
         assert!(!options.search.match_case && !options.view.line_numbers_main);
         assert_eq!(options.search.quickfind_count_limit, 500);
+        assert_eq!(
+            (options.search.context_before, options.search.context_after),
+            (0, 3)
+        );
         assert!(!options.new_file_context().match_case);
     }
 }

@@ -170,6 +170,25 @@ pub struct Search {
     /// Quick find counts the occurrences up to this many ("3 of 10000+");
     /// a search shows them all. Not in klogg, which doesn't count.
     pub quickfind_count_limit: u64,
+    /// Lines shown before each match in the filtered view, like `grep -B`
+    /// (klogg issue #266; not in klogg); the search bar changes it for the
+    /// current search.
+    pub context_before: usize,
+    /// Lines shown after each match, like `grep -A`.
+    pub context_after: usize,
+}
+
+/// The context lines a search can show before or after each match.
+pub const CONTEXT_LINES: std::ops::RangeInclusive<usize> = 0..=1000;
+
+/// Reads a number of context lines: empty is 0; `None` if it is not a
+/// number in [`CONTEXT_LINES`].
+pub fn parse_context_lines(text: &str) -> Option<usize> {
+    let text = text.trim();
+    if text.is_empty() {
+        return Some(0);
+    }
+    text.parse().ok().filter(|n| CONTEXT_LINES.contains(n))
 }
 
 impl Default for Search {
@@ -188,6 +207,8 @@ impl Default for Search {
             quickfind_wrap: false,
             quickfind_color: None,
             quickfind_count_limit: QUICKFIND_COUNT_LIMIT,
+            context_before: 0,
+            context_after: 0,
         }
     }
 }
@@ -472,6 +493,8 @@ mod tests {
         o.search.highlight_color = Color::parse("#80c0c0c0");
         o.view.mark_color = Color::parse("#ff8000");
         o.view.selection_color = Color::parse("#ff4060c0");
+        o.search.context_before = 2;
+        o.search.context_after = 5;
         o.view.view_background = Color::parse("#1e1e1e");
         o.view.view_foreground = Color::parse("#d4d4d4");
         o.view.mark_lines = true;
@@ -497,5 +520,17 @@ mod tests {
         std::fs::write(dir.join(OPTIONS_FILE), "version = 3\n").unwrap();
         assert_eq!(Options::load(&dir), Options::default());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn context_lines() {
+        assert_eq!(parse_context_lines(""), Some(0));
+        assert_eq!(parse_context_lines(" 3 "), Some(3));
+        assert_eq!(parse_context_lines("1000"), Some(1000));
+        assert_eq!(parse_context_lines("1001"), None);
+        assert_eq!(parse_context_lines("-1"), None);
+        assert_eq!(parse_context_lines("x"), None);
+        let o = Options::default();
+        assert_eq!((o.search.context_before, o.search.context_after), (0, 0));
     }
 }
