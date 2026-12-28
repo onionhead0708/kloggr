@@ -355,6 +355,34 @@ matching strings slightly different colours. Highlighters lower in a set win
 over the ones above. Sets can be exported to and imported from klogg's
 `.conf` files.
 
+The buttons under each list also **duplicate** the selected set or
+highlighter, and **copy** and **paste** it. A copy is text on the clipboard,
+so it can be pasted into another set, another window, or sent to someone
+else; pasting highlighters into the highlighters list adds them to the
+selected set, pasting a set into the sets list adds a new set. Click a list
+to use its keys: Insert adds, Delete removes, Ctrl+D duplicates, Alt+Up and
+Alt+Down move, Ctrl+C and Ctrl+V copy and paste, Up and Down select.
+
+**Add built-in set** adds a copy of one of the sets that come with kloggr:
+*Log levels* (levels, timestamps, ids and quoted text, in the spirit of VS
+Code's log colouring), *syslog*, *HTTP access log* and *Stack traces* (Java
+and Python). The copy is yours to change. **Import from URL…** downloads a
+file of sets (a klogg `.conf` export, kloggr's `highlighters.toml`, or copied
+sets) and adds the sets it holds; **Import…** reads the same formats from a
+file.
+
+A set can also be chosen **by file name**: its **Files** field takes glob
+patterns on the file's full path, separated by `;`, such as
+`**/nginx/*.log; /var/log/syslog*`. A file whose path matches gets the set's
+colours even when the set is off in the menu, on top of the active sets;
+other files are not affected. `*` and `?` stay within a folder and `**`
+crosses folders, so a pattern on the name alone starts with `**/`. The
+built-in *syslog* and *HTTP access log* sets come with such patterns. In
+**Tools > Highlighters**, these sets are marked "(and by file name)". Files
+extracted from an archive are matched by their path in the temporary folder,
+so only `**/`-patterns match them. klogg's `.conf` files have no file
+patterns: export leaves them out.
+
 *Color labels* are quick highlights of selected text, for this tab only:
 Ctrl+Shift+1 to Ctrl+Shift+9 apply a label, Ctrl+D the next one, and
 Ctrl+Shift+0 removes them all. Their colours are set in the highlighters

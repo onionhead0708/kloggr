@@ -6,8 +6,9 @@
 //! set colours every open file. Color labels belong to one tab (see
 //! [`Crawler`](crate::crawler::Crawler)) and are not saved, as in klogg.
 
-use std::path::PathBuf;
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 
 use gpui::{Action, App, Global, Hsla, Menu, MenuItem, Rgba, actions};
 use kloggr_core::highlight::{COLOR_LABELS, Color, CompiledSet, HighlighterSets};
@@ -112,6 +113,10 @@ pub struct Highlighters {
     pub sets: HighlighterSets,
     /// The active sets' highlighters, compiled.
     active: Arc<CompiledSet>,
+    /// The highlighters of other combinations of sets (the active ones
+    /// plus those chosen by file name), by set indexes; emptied when the
+    /// sets change.
+    by_file: Mutex<HashMap<Vec<usize>, Arc<CompiledSet>>>,
     config_dir: Option<PathBuf>,
 }
 
@@ -127,6 +132,7 @@ impl Highlighters {
         let mut this = Self {
             sets,
             active: Arc::default(),
+            by_file: Mutex::default(),
             config_dir,
         };
         this.recompile();
@@ -138,6 +144,27 @@ impl Highlighters {
         cx.try_global::<Self>()
             .map(|h| h.active.clone())
             .unwrap_or_default()
+    }
+
+    /// The highlighters for the file at `path`: the active sets' and those
+    /// of the sets whose file patterns match it (not in klogg). Files that
+    /// no pattern matches share [`active`](Self::active).
+    pub fn for_path(path: &Path, cx: &App) -> Arc<CompiledSet> {
+        let Some(this) = cx.try_global::<Self>() else {
+            return Arc::default();
+        };
+        if !this.sets.has_file_patterns() {
+            return this.active.clone();
+        }
+        let indexes = this.sets.sets_for(Some(path));
+        if indexes == this.sets.sets_for(None) {
+            return this.active.clone();
+        }
+        let mut cache = this.by_file.lock().unwrap_or_else(|e| e.into_inner());
+        cache
+            .entry(indexes)
+            .or_insert_with_key(|indexes| Arc::new(this.sets.compile_sets(indexes).0))
+            .clone()
     }
 
     /// Changes the sets, then recompiles, saves and redraws.
@@ -162,6 +189,10 @@ impl Highlighters {
             tracing::warn!("highlighter {pattern:?} skipped: {e}");
         }
         self.active = Arc::new(set);
+        self.by_file
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
     }
 
     /// The Tools > Highlighters menu (klogg: `HighlightersMenu`): "None",
@@ -173,11 +204,15 @@ impl Highlighters {
                 items.push(MenuItem::separator());
             }
             items.extend(this.sets.sets.iter().map(|set| {
-                MenuItem::action(
-                    set.name.clone(),
-                    ToggleHighlighterSet { id: set.id.clone() },
-                )
-                .checked(this.sets.is_active(&set.id))
+                // A set chosen by file name also colours matching files
+                // while unchecked.
+                let name = if set.file_patterns.is_empty() {
+                    set.name.clone()
+                } else {
+                    tr!("{name} (and by file name)", name = set.name).to_string()
+                };
+                MenuItem::action(name, ToggleHighlighterSet { id: set.id.clone() })
+                    .checked(this.sets.is_active(&set.id))
             }));
         }
         Menu::new(tr!("Highlighters")).items(items)

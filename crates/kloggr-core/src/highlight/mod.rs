@@ -22,6 +22,9 @@
 pub(crate) mod color;
 pub mod klogg_conf;
 mod ranges;
+mod sharing;
+
+pub use sharing::{Clip, builtin_sets, import_text};
 
 use std::hash::{BuildHasher, Hasher};
 use std::path::Path;
@@ -285,10 +288,17 @@ impl CompiledSet {
 /// A named list of highlighters (klogg: `HighlighterSet`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HighlighterSet {
+    #[serde(default)]
     pub id: String,
     pub name: String,
     #[serde(default)]
     pub highlighters: Vec<Highlighter>,
+    /// Glob patterns on a file's full path (`**/nginx/*.log`): the set also
+    /// colours matching files when it isn't active (not in klogg, whose
+    /// `.conf` files don't keep them). `*` and `?` stay within a folder,
+    /// `**` crosses folders.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub file_patterns: Vec<String>,
 }
 
 impl HighlighterSet {
@@ -298,8 +308,64 @@ impl HighlighterSet {
             id: new_id(),
             name: name.into(),
             highlighters: Vec::new(),
+            file_patterns: Vec::new(),
         }
     }
+
+    /// Whether `path` matches one of [`file_patterns`](Self::file_patterns).
+    pub fn applies_to(&self, path: &Path) -> bool {
+        let path = path_text(path);
+        self.file_patterns.iter().any(|p| glob_matches(p, &path))
+    }
+}
+
+/// `path` with `/` separators, as file patterns are written.
+fn path_text(path: &Path) -> String {
+    let text = path.to_string_lossy();
+    if cfg!(windows) {
+        text.replace('\\', "/")
+    } else {
+        text.into_owned()
+    }
+}
+
+/// Whether the glob `pattern` matches all of `path`: `**` is any text,
+/// `*` any text without `/`, `?` one character but `/`. Case-insensitive
+/// on Windows and macOS, whose file systems usually are.
+pub fn glob_matches(pattern: &str, path: &str) -> bool {
+    let pattern = pattern.trim();
+    if pattern.is_empty() {
+        return false;
+    }
+    let pattern = if cfg!(windows) {
+        pattern.replace('\\', "/")
+    } else {
+        pattern.to_owned()
+    };
+    let mut source = String::from("^");
+    let mut chars = pattern.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '*' if chars.peek() == Some(&'*') => {
+                chars.next();
+                // `**/` also matches no folder at all.
+                if chars.peek() == Some(&'/') {
+                    chars.next();
+                    source.push_str("(?:.*/)?");
+                } else {
+                    source.push_str(".*");
+                }
+            }
+            '*' => source.push_str("[^/]*"),
+            '?' => source.push_str("[^/]"),
+            c => source.push_str(&regex::escape(&c.to_string())),
+        }
+    }
+    source.push('$');
+    RegexBuilder::new(&source)
+        .case_insensitive(cfg!(any(windows, target_os = "macos")))
+        .build()
+        .is_ok_and(|re| re.is_match(path))
 }
 
 /// A random id in UUID form (klogg: `generateIdFromUuid`).
@@ -425,10 +491,31 @@ impl HighlighterSets {
     /// The highlighters of the active sets, in collection order (klogg:
     /// `updateCombinedSet`), compiled.
     pub fn compile_active(&self) -> (CompiledSet, Vec<(String, regex::Error)>) {
+        self.compile_sets(&self.sets_for(None))
+    }
+
+    /// The indexes of the sets that colour the file at `path`: the active
+    /// ones, and those whose file patterns match it, in collection order.
+    pub fn sets_for(&self, path: Option<&Path>) -> Vec<usize> {
+        self.sets
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| self.is_active(&s.id) || path.is_some_and(|p| s.applies_to(p)))
+            .map(|(i, _)| i)
+            .collect()
+    }
+
+    /// Whether some set has file patterns, so files may differ.
+    pub fn has_file_patterns(&self) -> bool {
+        self.sets.iter().any(|s| !s.file_patterns.is_empty())
+    }
+
+    /// The highlighters of the sets at `indexes`, compiled.
+    pub fn compile_sets(&self, indexes: &[usize]) -> (CompiledSet, Vec<(String, regex::Error)>) {
         CompiledSet::compile(
-            self.sets
+            indexes
                 .iter()
-                .filter(|s| self.is_active(&s.id))
+                .filter_map(|&i| self.sets.get(i))
                 .flat_map(|s| &s.highlighters),
         )
     }
@@ -580,6 +667,63 @@ impl ColorLabels {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn globs() {
+        let m = glob_matches;
+        assert!(m("/var/log/syslog*", "/var/log/syslog.1"));
+        assert!(!m("/var/log/syslog*", "/var/log/old/syslog"));
+        assert!(m("**/*access*.log", "/srv/nginx/site-access.log"));
+        assert!(m("**/*access*.log", "access.log"));
+        assert!(!m("**/*access*.log", "/srv/access.log.gz"));
+        assert!(m("**/nginx/**", "/var/log/nginx/a/b.log"));
+        assert!(m("/var/log/nginx/*.log", "/var/log/nginx/error.log"));
+        assert!(!m("/var/log/nginx/*.log", "/var/log/nginx/old/error.log"));
+        assert!(m("**/app-?.log", "/x/app-1.log"));
+        assert!(!m("**/app-?.log", "/x/app-10.log"));
+        // Regex characters are literal; blanks are no pattern.
+        assert!(m("**/a+b(1).log", "/x/a+b(1).log"));
+        assert!(!m("**/a.log", "/x/aXlog"));
+        assert!(!m("  ", "/x"));
+    }
+
+    #[test]
+    fn sets_by_file_name_add_to_the_active_ones() {
+        let mut sets = HighlighterSets::default();
+        for name in ["active", "nginx", "other"] {
+            let mut set = HighlighterSet::new(name);
+            set.highlighters.push(Highlighter {
+                pattern: name.into(),
+                ..Highlighter::default()
+            });
+            sets.sets.push(set);
+        }
+        sets.sets[1].file_patterns = vec!["**/nginx/*.log".into()];
+        sets.sets[2].file_patterns = vec!["/never/*".into()];
+        let id = sets.sets[0].id.clone();
+        sets.activate(&id);
+        assert!(sets.has_file_patterns());
+        assert_eq!(sets.sets_for(None), [0]);
+        assert_eq!(sets.sets_for(Some(Path::new("/var/log/app.log"))), [0]);
+        assert_eq!(
+            sets.sets_for(Some(Path::new("/var/log/nginx/error.log"))),
+            [0, 1]
+        );
+        let (compiled, _) = sets.compile_sets(&[0, 1]);
+        assert!(compiled.match_line("nginx").line.is_some());
+        // An active set that also matches is listed once.
+        let id = sets.sets[1].id.clone();
+        sets.activate(&id);
+        assert_eq!(
+            sets.sets_for(Some(Path::new("/var/log/nginx/error.log"))),
+            [0, 1]
+        );
+        // Saved only when set, and loaded back.
+        let text = toml::to_string(&sets).unwrap();
+        assert_eq!(text.matches("file_patterns").count(), 2, "{text}");
+        let back: HighlighterSets = toml::from_str(&text).unwrap();
+        assert_eq!(back.sets[1].file_patterns, ["**/nginx/*.log"]);
+    }
 
     fn colors(n: u8) -> Colors {
         Colors {
