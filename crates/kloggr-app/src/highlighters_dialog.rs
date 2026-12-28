@@ -1532,7 +1532,7 @@ mod tests {
             window.focus(&e.highlighters_focus, cx);
         });
         cx.run_until_parked();
-        cx.simulate_keystrokes("ctrl-d");
+        cx.simulate_keystrokes("secondary-d");
         editor.update(cx, |e, cx| {
             e.edit_highlighter(|h| h.pattern = "b".into(), cx)
         });
@@ -1540,13 +1540,13 @@ mod tests {
         assert_eq!(editor.read_with(cx, |e, _| patterns(e)), ["b", "a"]);
         cx.simulate_keystrokes("down");
         assert_eq!(editor.read_with(cx, |e, _| e.highlighter), Some(1));
-        cx.simulate_keystrokes("ctrl-c ctrl-v");
+        cx.simulate_keystrokes("secondary-c secondary-v");
         assert_eq!(editor.read_with(cx, |e, _| patterns(e)), ["b", "a", "a"]);
         cx.simulate_keystrokes("delete");
         assert_eq!(editor.read_with(cx, |e, _| patterns(e)), ["b", "a"]);
         // In the sets list.
         editor.update_in(cx, |e, window, cx| window.focus(&e.sets_focus, cx));
-        cx.simulate_keystrokes("ctrl-d");
+        cx.simulate_keystrokes("secondary-d");
         assert_eq!(editor.read_with(cx, |e, _| e.sets.sets.len()), 2);
         cx.simulate_keystrokes("up");
         assert_eq!(editor.read_with(cx, |e, _| e.set), Some(0));
