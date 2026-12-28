@@ -254,6 +254,11 @@ pub fn rebind(
 /// The key context of gpui-component's text inputs.
 const INPUT_CONTEXT: &str = "Input";
 
+/// Contexts whose own keys must stay ahead of the shortcuts (see [`bind`]):
+/// the text inputs, and the highlighters dialog's lists (Ctrl+V pastes a
+/// highlighter there, not the clipboard into a tab).
+const OWN_KEYS: [&str; 2] = [INPUT_CONTEXT, crate::highlighters_dialog::LIST_CONTEXT];
+
 /// Adds `bindings`, keeping the text inputs' own keys (Ctrl+V, Ctrl+X…)
 /// ahead of them. GPUI gives a binding without a context the same rank as
 /// one of the focused element, and the last one added wins: without this,
@@ -263,9 +268,10 @@ const INPUT_CONTEXT: &str = "Input";
 fn bind(bindings: Vec<KeyBinding>, cx: &mut App) {
     let mut inputs: Vec<KeyBinding> = Vec::new();
     for b in cx.key_bindings().borrow().bindings() {
-        let of_input = b.predicate().is_some_and(
-            |p| matches!(&*p, KeyBindingContextPredicate::Identifier(name) if name == INPUT_CONTEXT),
-        );
+        let of_input = b.predicate().is_some_and(|p| {
+            matches!(&*p, KeyBindingContextPredicate::Identifier(name)
+                if OWN_KEYS.iter().any(|own| name == own))
+        });
         let same_key = |other: &KeyBinding| b.match_keystrokes(other.keystrokes()) == Some(false);
         // Earlier calls added copies: keep one of each.
         if of_input

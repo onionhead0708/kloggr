@@ -1,0 +1,28 @@
+# Built-in highlighter set: Java and Python stack traces.
+# An empty colour ("") leaves the text's own colour.
+name = "Stack traces"
+
+[[highlighters]]
+pattern = '^(Exception in thread .*|Caused by: .*|Traceback \(most recent call last\):)$'
+fore_color = "#000000"
+back_color = "#ff9e9e"
+
+[[highlighters]]
+pattern = '^[\w$]+(\.[\w$]+)*(Exception|Error)(: .*)?$'
+fore_color = "#000000"
+back_color = "#ffc9c9"
+
+[[highlighters]]
+pattern = '^\s+at [\w$.<>/]+\(.*\)$'
+fore_color = "#808080"
+back_color = ""
+
+[[highlighters]]
+pattern = '^\s+\.\.\. \d+ more$'
+fore_color = "#808080"
+back_color = ""
+
+[[highlighters]]
+pattern = '^  File ".*", line \d+'
+fore_color = "#808080"
+back_color = ""

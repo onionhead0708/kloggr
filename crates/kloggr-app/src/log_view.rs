@@ -2371,7 +2371,11 @@ impl Element for LogElement {
                     Vec::new()
                 };
                 let filter = view.filter.as_ref().map(|f| f.read(cx));
-                let highlighters = Highlighters::active(cx);
+                // Sets chosen by file name join the active ones.
+                let highlighters = match &view.log {
+                    Some(log) => Highlighters::for_path(log.path(), cx),
+                    None => Highlighters::active(cx),
+                };
                 let labels = view.labels_compiled.clone();
                 let colouring = !highlighters.is_empty() || !labels.is_empty();
                 for ScreenRow {

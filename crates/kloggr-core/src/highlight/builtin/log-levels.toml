@@ -1,0 +1,53 @@
+# Built-in highlighter set: log levels, timestamps, ids and quoted text,
+# coloured only where they match (in the spirit of VS Code's log colouring).
+# Colours are "#RRGGBB" (or "#AARRGGBB", alpha first).
+name = "Log levels"
+
+[[highlighters]]
+pattern = '\b(FATAL|CRITICAL|PANIC|EMERG|ALERT)\b'
+match_only = true
+fore_color = "#ffffff"
+back_color = "#b00020"
+
+[[highlighters]]
+pattern = '\b(ERROR|ERR|SEVERE|FAIL|FAILED)\b'
+match_only = true
+fore_color = "#000000"
+back_color = "#ff9e9e"
+
+[[highlighters]]
+pattern = '\b(WARN|WARNING)\b'
+match_only = true
+fore_color = "#000000"
+back_color = "#ffd88a"
+
+[[highlighters]]
+pattern = '\b(INFO|NOTICE)\b'
+match_only = true
+fore_color = "#000000"
+back_color = "#a8e0ff"
+
+[[highlighters]]
+pattern = '\b(DEBUG|TRACE|VERBOSE|FINE|FINER|FINEST)\b'
+match_only = true
+fore_color = "#000000"
+back_color = "#d8d8d8"
+
+[[highlighters]]
+pattern = '\b\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}([.,]\d+)?(Z|[+-]\d{2}:?\d{2})?\b'
+match_only = true
+capture_groups = false
+fore_color = "#000000"
+back_color = "#cfe8cf"
+
+[[highlighters]]
+pattern = '\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\b'
+match_only = true
+fore_color = "#000000"
+back_color = "#e6d5ff"
+
+[[highlighters]]
+pattern = '"[^"]*"'
+match_only = true
+fore_color = "#000000"
+back_color = "#f3e3c3"
