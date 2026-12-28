@@ -1640,7 +1640,7 @@ impl Crawler {
             )
             .child(
                 Button::new("previous-separator")
-                    .icon(Lucide::ArrowUpToLine)
+                    .icon(KloggrIcon::SeparatorPrevious)
                     .tooltip(tr!("Previous separator ({key})", key = "{"))
                     .small()
                     .ghost()
@@ -1651,7 +1651,7 @@ impl Crawler {
             )
             .child(
                 Button::new("next-separator")
-                    .icon(Lucide::ArrowDownToLine)
+                    .icon(KloggrIcon::SeparatorNext)
                     .tooltip(tr!("Next separator ({key})", key = "}"))
                     .small()
                     .ghost()
