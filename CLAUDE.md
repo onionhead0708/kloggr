@@ -173,6 +173,13 @@ check new shortcuts in the real app too (see `docs/decisions/20261110-070215-col
     with `gh api repos/OWNER/REPO/milestones --jq '.[]|[.number,.title]|@tsv'` and set it with
     `-X PATCH .../issues/N -F milestone=2` (PRs are issues too). After a release, close its
     milestone, move its open issues to a new one for the next version, and update this line.
+    - **Low- and medium-effort** work goes in the lowest open milestone: now v0.6.0, and after
+      the v0.6.0 release, whichever is then the lowest open one.
+    - **High-effort** issues target **v0.7.0 (number 3)** (`gh api repos/OWNER/REPO/milestones/3`).
+      A high-effort issue and its PR go in it only once the issue is closed, never when it's
+      planned or started.
+    - **#83** (screenshots in the README and user guide) waits until the high-effort work is
+      done, since the screens will change. It has no milestone until then.
   - Open a PR with `gh api repos/OWNER/REPO/pulls -f title=… -f head=… -f base=master
     -F body=@file.md`; close as not planned with `-f state=closed -f state_reason=not_planned`.
 - **CI**: the `other (macos-15)` job sometimes never gets a runner (queued 15 min, then
