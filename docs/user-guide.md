@@ -407,6 +407,43 @@ Turns the overview, line numbers in each view, and text wrap on or off.
 horizontally; drag the separator to choose how many columns. Text wrap
 shows long lines over several rows (at most one screen per line).
 
+## Notes
+
+A note is a text you attach to lines of a file, or to part of a line.
+
+**View > Notes** turns on notes mode: a panel on the right of the views lists
+the notes of the current file (drag its edge to resize it). In notes mode:
+
+- Select text with the mouse to make a note on it. The note appears in the
+  panel, ready for typing. A note left empty is dropped, so a selection made
+  only to copy leaves nothing.
+- The panel's **+** button, or **Add note** in a log view's right-click menu
+  (which also turns notes mode on), makes a note on the selected lines with
+  the keyboard's selection.
+- Click noted text to select its note; click a note in the panel to show
+  its lines. **×** deletes a note.
+
+Noted text has a yellow background in both views, in notes mode or not.
+Outside notes mode, hovering it shows the note in a tooltip.
+
+Notes stay on their lines while the file grows, and with **Open Last** and
+**Clear before this line**: a note above the part shown is listed as *Before
+the part shown*. When the file is rewritten and a note's line is gone, the
+note is greyed with *Line not found*; it can still be read, exported or
+deleted.
+
+Notes are saved in the configuration folder (`notes/`) a moment after each
+change, so they are there the next time the file is opened. Two kloggr
+running at once (`kloggr -m`) keep each other's notes. The notes of files
+not opened for 30 days are deleted; set the number of days, or 0 to keep
+them, in **Options > File**. On temporary tabs (from the clipboard, a URL, an
+archive, or Open selection in new tab), notes are not saved: the panel says
+so. Use **Export…**.
+
+**Export…** writes the notes as JSON: for each note, its line number and
+the byte offset of its line in the file, the columns for part of a line,
+the noted text and the note.
+
 ## Highlighters, color labels and color lines
 
 *Highlighters* colour lines that match a pattern, to draw attention to errors

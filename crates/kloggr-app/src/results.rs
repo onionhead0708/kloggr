@@ -67,6 +67,10 @@ impl Results {
                     }
                     &LogViewEvent::ClearBefore(line) => this.clear_before(line, cx),
                     LogViewEvent::ShowWholeFile => this.show_whole_file(cx),
+                    LogViewEvent::AddNote { first, count, cols } => {
+                        this.add_note(*first, *count, cols.clone(), window, cx)
+                    }
+                    LogViewEvent::NoteClicked(id) => this.select_note(id, cx),
                 },
             ),
             cx.observe(&filter, |_, _, cx| cx.notify()),
@@ -106,6 +110,7 @@ impl Crawler {
         let lines = Arc::new(self.color_lines.clone());
         let separators = self.separators.clone();
         let header = self.part_header().map(Into::into);
+        let (notes, mode) = (self.notes.read(cx).spans(), crate::notes::mode(cx));
         let view = cx.new(|cx| {
             let mut v = LogView::filtered(cx);
             v.set_filter(filter.clone(), cx);
@@ -115,6 +120,7 @@ impl Crawler {
             v.set_color_lines(lines, cx);
             v.set_separators(separators, cx);
             v.set_part_header(header, cx);
+            v.set_notes(notes, mode, cx);
             v
         });
         let results = Results::new(filter, view, window, cx);
