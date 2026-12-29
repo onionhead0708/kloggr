@@ -363,7 +363,16 @@ pub struct File {
     /// placeholders (`kloggr_core::editor`); `None`: the system's default
     /// application, as in klogg.
     pub editor: Option<String>,
+    /// The sizes of File > Open Last, in MB (#57).
+    pub open_last_mb: Vec<u32>,
 }
+
+/// The sizes of File > Open Last by default, in MB.
+pub const OPEN_LAST_MB: [u32; 3] = [10, 100, 1024];
+
+/// The sizes allowed in [`File::open_last_mb`], in MB, and how many.
+pub const OPEN_LAST_MB_RANGE: std::ops::RangeInclusive<u32> = 1..=1_048_576;
+pub const OPEN_LAST_MB_MAX: usize = 5;
 
 /// The default of [`Search::quickfind_count_limit`].
 pub const QUICKFIND_COUNT_LIMIT: u64 = 10_000;
@@ -392,6 +401,7 @@ impl Default for File {
             poll_interval_ms: DEFAULT_POLL_INTERVAL_MS,
             default_encoding: None,
             editor: None,
+            open_last_mb: OPEN_LAST_MB.to_vec(),
         }
     }
 }
@@ -464,6 +474,14 @@ impl Options {
             .file
             .recent_files
             .clamp(1, settings::MAX_RECENT_FILES);
+        let sizes = &mut options.file.open_last_mb;
+        sizes.retain(|n| OPEN_LAST_MB_RANGE.contains(n));
+        sizes.sort_unstable();
+        sizes.dedup();
+        sizes.truncate(OPEN_LAST_MB_MAX);
+        if sizes.is_empty() {
+            *sizes = OPEN_LAST_MB.to_vec();
+        }
         options
     }
 

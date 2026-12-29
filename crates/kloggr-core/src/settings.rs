@@ -120,6 +120,24 @@ pub struct FileContext {
     /// Lines given a line colour, 0-based, with the colour (Color Lines,
     /// #42).
     pub color_lines: Vec<ColoredLine>,
+    /// The part of the file shown (Open Last #57, Clear Before #61);
+    /// `None`: the whole file.
+    pub part: Option<SavedPart>,
+}
+
+/// The part of a file shown, as kept in the session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SavedPart {
+    /// Open Last: the last this many bytes, applied again on opening.
+    pub last_bytes: Option<u64>,
+    /// Otherwise from this byte, if the bytes before it still hash to
+    /// `check` (see `file::Start::At`).
+    pub offset: u64,
+    pub check: u64,
+    /// The lines before the part, when known (after Clear Before on the
+    /// whole file), for "from line N".
+    pub hidden_lines: Option<u64>,
 }
 
 /// A line given a line colour (Color Lines, #42).
@@ -144,6 +162,7 @@ impl Default for FileContext {
             filtered_height: None,
             highlighter_sets: None,
             color_lines: Vec::new(),
+            part: None,
         }
     }
 }

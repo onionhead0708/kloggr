@@ -360,6 +360,8 @@ pub struct Crawler {
     /// The highlighter sets chosen for this file in the Highlighters menus
     /// (#39); `None`: the default. Saved in the session.
     highlighter_sets: Option<Vec<String>>,
+    /// The part of the file shown (#57, #61).
+    pub(crate) part: crate::part::PartState,
     cancel: Arc<AtomicBool>,
     _search: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
@@ -452,6 +454,8 @@ impl Crawler {
                         this.saving = p;
                         cx.emit(CrawlerEvent::Status);
                     }
+                    &LogViewEvent::ClearBefore(line) => this.clear_before(line, cx),
+                    LogViewEvent::ShowWholeFile => this.show_whole_file(cx),
                 },
             ),
             // Color label styles may change in the highlighters dialog.
@@ -529,6 +533,7 @@ impl Crawler {
             search_covers: (0, 0),
             updating: false,
             pending_marks: Vec::new(),
+            part: Default::default(),
             color_labels: ColorLabels::new(),
             color_lines: ColorLines::new(),
             highlighter_sets: None,
@@ -550,6 +555,20 @@ impl Crawler {
             cx.notify();
         });
         self.log = log.clone();
+        if let Some(log) = &self.log {
+            // A part kept in the session that no longer matches: the marks
+            // and colours were on its lines, and are dropped.
+            let fits = self.part.pending.is_none_or(|p| {
+                p.offset == log.index().origin() && log.start() != kloggr_core::Start::Whole
+            });
+            if !fits {
+                self.pending_marks.clear();
+                self.color_lines.clear();
+            }
+            self.part.first_snapshot(log);
+        } else {
+            self.part = Default::default();
+        }
         self.apply_context(cx);
         self.current_line = 0;
         self.main.update(cx, |v, cx| v.set_log(log.clone(), cx));
@@ -578,6 +597,7 @@ impl Crawler {
         if let (Some(pattern), Some(_)) = (self.last_pattern.clone(), &self.log) {
             self.run(pattern, cx);
         }
+        self.show_part_header(cx);
         self.start_watching(cx);
         // The encoding was chosen while the file was first indexed.
         if let Some(log) = &self.log
@@ -738,6 +758,7 @@ impl Crawler {
                 .into_iter()
                 .map(|(line, color)| ColoredLine { line, color })
                 .collect(),
+            part: self.saved_part(),
         }
     }
 
@@ -752,6 +773,7 @@ impl Crawler {
             auto_refresh: context.auto_refresh,
         };
         self.pending_marks = context.marks;
+        self.part.pending = context.part;
         self.encoding = context.encoding.as_deref().and_then(Encoding::for_label);
         if let Some(height) = context.filtered_height {
             self.filtered_height = height as f32;
@@ -3099,6 +3121,144 @@ mod tests {
         std::fs::write(&log.0, "ERROR\nERROR\nx\n").unwrap();
         file_changed(&crawler, cx);
         assert_eq!(matches(&crawler, cx), [0, 1]);
+    }
+
+    /// Clear Before and Show Whole File (#61): marks, colours, limits,
+    /// separators and matches move with their lines and come back.
+    #[gpui::test]
+    fn clear_before_and_show_whole_file(cx: &mut TestAppContext) {
+        let log = TempLog::new("clear-before", 12);
+        let (crawler, cx) = crawler(cx, &log);
+        search(&crawler, cx, "ERROR", SearchOptions::default());
+        crawler.update(cx, |c, cx| {
+            c.toggle_marks_for_test(1, cx);
+            c.toggle_marks_for_test(7, cx);
+            c.color_lines_op(LineOp::Set(2), &[8], cx);
+            c.set_separators(Arc::from([2, 9]), cx);
+            c.set_search_limits(4..11, cx);
+        });
+        let state = |cx: &mut VisualTestContext| {
+            crawler.read_with(cx, |c, cx| {
+                let marks: Vec<usize> = c.filter().read(cx).marks().iter().collect();
+                let colors: Vec<_> = c.color_lines.iter().collect();
+                (
+                    marks,
+                    colors,
+                    c.separators.to_vec(),
+                    c.search_limits.clone(),
+                )
+            })
+        };
+
+        // From line 7 (1-based) on.
+        cx.simulate_keystrokes("7 g");
+        cx.dispatch_action(log_view::ClearBefore);
+        cx.run_until_parked();
+        assert_eq!(line_count(&crawler, cx), 6);
+        let first = crawler.read_with(cx, |c, _| {
+            c.log().unwrap().line_text(0).unwrap().into_owned()
+        });
+        assert_eq!(first, "line 6 ERROR");
+        assert_eq!(state(cx), (vec![1], vec![(2, 2)], vec![3], 0..5));
+        assert_eq!(matches(&crawler, cx), [0, 3]);
+        let labels = crawler.read_with(cx, |c, _| (c.part_label(), c.part_header(), c.is_part()));
+        assert_eq!(
+            labels,
+            (
+                Some("from line 7".into()),
+                Some("6 lines hidden".into()),
+                true
+            )
+        );
+        // Drawn above the lines of both views.
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("part-header").is_some());
+        let saved = crawler.read_with(cx, |c, cx| c.context(cx).part).unwrap();
+        assert_eq!((saved.last_bytes, saved.hidden_lines), (None, Some(6)));
+
+        // Again, from the part's line 3: the hidden lines add up.
+        cx.simulate_keystrokes("3 g");
+        cx.dispatch_action(log_view::ClearBefore);
+        cx.run_until_parked();
+        assert_eq!(line_count(&crawler, cx), 4);
+        assert_eq!(state(cx), (vec![], vec![(0, 2)], vec![1], 0..3));
+        assert_eq!(
+            crawler.read_with(cx, |c, _| c.part_label()),
+            Some("from line 9".into())
+        );
+
+        // Show Whole File puts every mark and colour back on its line.
+        crawler.update(cx, |c, cx| c.show_whole_file(cx));
+        cx.run_until_parked();
+        assert_eq!(line_count(&crawler, cx), 12);
+        let (marks, colors, ..) = state(cx);
+        assert_eq!((marks, colors), (vec![1, 7], vec![(8, 2)]));
+        assert!(!crawler.read_with(cx, |c, _| c.is_part()));
+        assert!(crawler.read_with(cx, |c, cx| c.context(cx).part.is_none()));
+
+        // Clear All Lines So Far: only what comes next shows.
+        crawler.update(cx, |c, cx| c.clear_all_lines(cx));
+        cx.run_until_parked();
+        assert_eq!(line_count(&crawler, cx), 0);
+        assert_eq!(
+            crawler.read_with(cx, |c, _| c.part_header()),
+            Some("12 lines hidden".into())
+        );
+        use std::io::Write as _;
+        std::fs::OpenOptions::new()
+            .append(true)
+            .open(&log.0)
+            .unwrap()
+            .write_all(b"new ERROR\n")
+            .unwrap();
+        file_changed(&crawler, cx);
+        assert_eq!(line_count(&crawler, cx), 1);
+
+        // A rewritten file: the cut no longer fits, the file shows whole.
+        std::fs::write(&log.0, "x\ny\n").unwrap();
+        file_changed(&crawler, cx);
+        assert_eq!(line_count(&crawler, cx), 2);
+        assert!(!crawler.read_with(cx, |c, _| c.is_part()));
+    }
+
+    /// Open Last (#57) on an open file, and a session part that no longer
+    /// matches.
+    #[gpui::test]
+    fn open_last_and_saved_parts(cx: &mut TestAppContext) {
+        let log = TempLog::new("open-last", 12);
+        let (crawler, cx) = crawler(cx, &log);
+        // "line 9 ERROR\nline 10 error\nline 11 a.b\n" is 39 bytes.
+        crawler.update(cx, |c, cx| {
+            c.open_part(kloggr_core::Start::LastBytes(40), cx)
+        });
+        cx.run_until_parked();
+        assert_eq!(line_count(&crawler, cx), 3);
+        let labels = crawler.read_with(cx, |c, _| (c.part_label(), c.part_header()));
+        assert_eq!(labels.0, Some("last 0.0 MB".into()));
+        assert!(labels.1.unwrap().ends_with("skipped"));
+        let saved = crawler.read_with(cx, |c, cx| c.context(cx).part).unwrap();
+        assert_eq!(saved.last_bytes, Some(40));
+
+        // A Clear Before part from the session that no longer matches: the
+        // whole file, without the part's marks, and the status says so.
+        let mut context = crawler.read_with(cx, |c, cx| c.context(cx));
+        context.part = Some(kloggr_core::settings::SavedPart {
+            offset: 5,
+            check: 1,
+            ..Default::default()
+        });
+        context.marks = vec![0];
+        crawler.update(cx, |c, cx| {
+            c.set_context(context, cx);
+            c.set_log(Some(Arc::new(LogFile::open(&log.0).unwrap())), cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(line_count(&crawler, cx), 12);
+        let (marks, status) = crawler.read_with(cx, |c, cx| {
+            (c.filter().read(cx).marks().len(), c.part_status())
+        });
+        assert_eq!(marks, 0);
+        assert!(status.unwrap().contains("no longer matches"));
     }
 
     #[gpui::test]
