@@ -115,6 +115,13 @@ PR description as held or rejected.
 - If master moved (e.g. the previous batch's PR merged), merge or rebase on it and keep both
   sides in the template and the `docs/decisions.md` index (regenerate both; decision
   files themselves don't conflict).
+- A batch built as several PRs: one worktree per PR (`git worktree add`), one shared
+  `CARGO_TARGET_DIR`. A PR that needs another's code targets that PR's branch and says it
+  is stacked. After each merge, merge master into the batch's other open PRs (see
+  "Stacked and sibling PRs" in `CLAUDE.md`).
+- Screenshots: before (master) and after, cropped, committed to the orphan branch
+  `claude/batch3-screenshots` (or a new one per batch) in a folder per PR, and linked from
+  the PR body as `https://github.com/OWNER/REPO/blob/BRANCH/DIR/NAME.png?raw=true`.
 - Put the PR and each issue it implements in the next release's milestone: the open one with
   the lowest version, now v0.6.0 (`-F milestone=2`; see "Milestone" in `CLAUDE.md`, and check
   the list if a release has happened since).
@@ -123,4 +130,7 @@ PR description as held or rejected.
 - Comment on each implemented issue (see "Closing an issue" in `CLAUDE.md`): what was
   implemented, where it is in the app and its default, the klogg difference, and the PR;
   say it closes when the PR merges. `Closes #N` alone leaves no explanation on the issue.
-- Report which issues were done, held or rejected, with the PR link.
+- Set each implemented issue to "In review", subscribe to the PR, and report which issues
+  were done, held or rejected, with the PR link.
+- Before the session ends: add what it learned to `CLAUDE.md` (Lessons) or this skill,
+  and commit it on its own branch (see "Sessions" in `CLAUDE.md`).

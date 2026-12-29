@@ -128,6 +128,11 @@ check new shortcuts in the real app too (see `docs/decisions/20261110-070215-col
   workspace root sees them wherever the focus is inside it. `Hsla::opacity(f)` multiplies
   the alpha (it doesn't set it). Reading another entity in `render` is enough to redraw
   when it notifies.
+- **GPUI overlays**: a tooltip or popup drawn by an element (e.g. the note tooltip in
+  `log_view.rs`) goes in `gpui::deferred(anchored().position(p).child(..))`, so it paints
+  above the other views. gpui-component's `Button` has no `.disabled()` method in 0.8.0
+  (it is a field); `Entity<T>::focus_handle` and `cx.new` need `Focusable` and
+  `AppContext` in scope. `Preferences::set` takes `Option<&mut Window>`.
 - **Colours** in kloggr's options and highlighters parse as `#RRGGBB` or `#AARRGGBB`
   (alpha first, as in Qt), not CSS `#RRGGBBAA`.
 - **Options dialog**: the View tab has two columns (appearance, then tabs/marks); the left
@@ -135,6 +140,13 @@ check new shortcuts in the real app too (see `docs/decisions/20261110-070215-col
 - **cargo**: `cargo test --workspace` stops at the first crate that fails, so run the
   other crates (`--exclude kloggr-app`) too when one test fails. Clippy's
   `single_range_in_vec_init` rejects `[0..3]` in asserts: write `vec![0..3]`.
+  `serde_json` is a dependency of `kloggr-core` only: app tests check JSON output as text.
+- **Several worktrees, one `CARGO_TARGET_DIR`** (to share the build): building another
+  worktree can leave `target/debug/kloggr` linked from the wrong sources. Before a visual
+  check, `touch` the changed crates' `lib.rs`/`main.rs`, rebuild, copy the binary to the
+  scratchpad under its own name, and `grep -c "<a new string>"` it.
+- **Xvfb**: a GPUI menu takes up to 2 s to open after a click; wait before the screenshot.
+  `Escape` doesn't close a GPUI prompt: click its Cancel button.
 - **GitHub from a cloud session** (only `gh api` REST, repository-scoped):
   - Issue status (Draft, Backlog, Todo, In progress, In review): read `.status`, set with
     `gh api -X PATCH repos/OWNER/REPO/issues/N -f status="In progress"`. Projects v2 and
@@ -146,6 +158,18 @@ check new shortcuts in the real app too (see `docs/decisions/20261110-070215-col
     milestone, move its open issues to a new one for the next version, and update this line.
   - Open a PR with `gh api repos/OWNER/REPO/pulls -f title=… -f head=… -f base=master
     -F body=@file.md`; close as not planned with `-f state=closed -f state_reason=not_planned`.
+- **CI**: the `other (macos-15)` job sometimes never gets a runner (queued 15 min, then
+  cancelled with 0 steps; it happens on master too). That isn't the PR's failure: re-run it
+  once (`gh api -X POST .../actions/runs/RUN/rerun-failed-jobs`), and if it is cancelled
+  again, say so once on the PR.
+- **Stacked and sibling PRs**: a PR may target another PR's branch (say so in its body).
+  When the lower PR merges and its branch is deleted, GitHub retargets the upper one to
+  master by itself; update its body. Each merge can leave the other open PRs of the batch
+  in conflict: merge master into each (no rebase), keep both sides, regenerate the template
+  and the decisions index, and run fmt, clippy and the tests before pushing.
+- **Owner decisions relayed by another session**: auto mode may refuse to record them on
+  GitHub (e.g. editing a triage comment to add a `**Decision (owner, …)**` line). Ask the
+  owner in this session, or give the coordinator the exact text to add.
 - **Closing an issue**: always leave a comment first, so its reader knows what was done
   without reading the PR. For an implemented issue: what changed, where to find it in the
   app (menu, Options tab, shortcut) and its default, how it differs from klogg, and the PR
@@ -156,6 +180,13 @@ check new shortcuts in the real app too (see `docs/decisions/20261110-070215-col
 - Triaging issues (labels, plus a triage comment on each issue with the reasons, Now, Change,
   Pros, Cons, klogg, Estimate and Recommendation) and implementing a batch: follow
   `.claude/skills/issue-batch/SKILL.md`. Don't add to `docs/enhancement-triage.md` (frozen).
+
+## Sessions
+
+- Before a session is closed or archived (by the owner or by a coordinating session),
+  ask it to wrap up first: add what it learned (pitfalls, commands, conventions) to the
+  Lessons above or to the skill it followed, commit that on a branch, push it, and report.
+  A session's experience is lost with its container otherwise.
 
 ## Environment (Ubuntu 26.04, Linux first)
 
