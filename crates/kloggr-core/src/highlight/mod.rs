@@ -612,7 +612,7 @@ impl HighlighterSets {
     /// Restores invariants after loading: nine color labels (klogg pads
     /// with the defaults and drops extras), no duplicate set ids, and only
     /// existing sets active.
-    fn sanitize(&mut self) {
+    pub(crate) fn sanitize(&mut self) {
         let defaults = ColorLabelStyle::defaults();
         self.color_labels.truncate(COLOR_LABELS);
         let have = self.color_labels.len();
@@ -650,6 +650,11 @@ impl HighlighterSets {
             .unwrap_or_default();
         sets.sanitize();
         sets
+    }
+
+    /// Whether this is the format this kloggr reads.
+    pub(crate) fn known_version(&self) -> bool {
+        self.version == HIGHLIGHTERS_VERSION
     }
 
     pub fn save(&self, dir: &Path) -> Result<(), SettingsError> {

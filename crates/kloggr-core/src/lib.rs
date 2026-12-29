@@ -31,6 +31,7 @@ pub const REPOSITORY: &str = "https://github.com/onionhead0708/kloggr";
 
 pub mod ansi;
 pub mod archive;
+pub mod bundle;
 pub mod crash;
 pub mod digits;
 pub mod download;

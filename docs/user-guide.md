@@ -388,6 +388,12 @@ clicked line first; inside the selection it is kept.
   the search pattern with the selected text.
 - **Send to scratchpad** and **Replace scratchpad** copy the selection to the
   scratchpad.
+- **Open selection in new tab** opens the selected lines in a new,
+  temporary tab, without the clipboard's size limit. The tab is named after
+  the lines (`app lines 1200-1203.log`, or `app 12 filtered lines.log` from
+  the filtered view), its lines are numbered from 1, and it isn't reopened
+  at the next start. It has no default key; one can be set in
+  Options > Shortcuts.
 - **Selection > Set selection start** and **Set selection end** select a range
   of lines that is too long to drag.
 
@@ -604,8 +610,27 @@ the configuration folder's `translations` folder and chosen under
 **Options > General > Language** (see `docs/translating.md` in the source).
 
 Settings are kept in `settings.toml` in kloggr's configuration folder
-(`~/.config/kloggr` on Linux), next to the session, highlighters and
-searches.
+(`~/.config/kloggr` on Linux, `%APPDATA%\kloggr\config` on Windows,
+`~/Library/Application Support/kloggr` on macOS, or the folder named by the
+`KLOGGR_CONFIG_DIR` environment variable), next to `highlighters.toml`
+(highlighters and color labels), `searches.toml` (predefined filters and the
+search history) and `session.toml` (open and recent files, favorites,
+windows).
+
+### Moving settings to another computer
+
+**Tools > Export Settings…** saves the options with the shortcuts, the
+highlighters with the color label and Color Lines styles, and the
+predefined filters in one file (`kloggr-settings.toml`). Uncheck the parts
+to leave out; the search history can be added, and is left out unless
+checked. The session is never included: it names this computer's files.
+
+**Tools > Import Settings…** reads such a file and shows what it holds, with
+a check box per part (the search history is unchecked unless you check it).
+The options and shortcuts are replaced. For
+highlighters, filters and the history, choose **Add the new ones** (a set
+whose name or id is already there, or a filter with the same pattern, is
+skipped) or **Replace them**. The settings take effect at once.
 
 ## When something goes wrong
 

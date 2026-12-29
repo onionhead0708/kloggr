@@ -71,6 +71,7 @@ impl Results {
                         this.saving = p;
                         cx.emit(CrawlerEvent::Status);
                     }
+                    LogViewEvent::OpenFile(path) => cx.emit(CrawlerEvent::OpenFile(path.clone())),
                     &LogViewEvent::ClearBefore(line) => this.clear_before(line, cx),
                     LogViewEvent::ShowWholeFile => this.show_whole_file(cx),
                     LogViewEvent::AddNote { first, count, cols } => {
