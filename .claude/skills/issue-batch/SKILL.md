@@ -46,7 +46,20 @@ before then, but don't add to it.
    To revise it, edit that comment (`gh api -X PATCH
    repos/onionhead0708/kloggr/issues/comments/ID -F body=@triage.md`) and add a
    `**Revised YYYY-MM-DD:** what changed and why` line, rather than posting a second one.
-   When the owner settles an open question, add it as a `**Decision (owner):**` line.
+   When the owner settles an open question, add it as a `**Decision (owner, YYYY-MM-DD):**`
+   line.
+
+   What the owner expects of the analysis (batches 1–3):
+   - Trace the upstream klogg issue **and** any issue it was split from: #17 was rejected
+     once klogg#336 and #243 showed that one filter set per file was the agreed need, which
+     Import/Export already covered.
+   - Every triage comment has a text mockup of the change and a before/after example with
+     real log lines; the owner can't decide without them. Each question to the owner comes
+     with a proposed answer.
+   - Check what kloggr already does. The owner rejects requests that existing features
+     cover, that misuse a feature (highlighters used to search, #41), that are outside a log
+     viewer's job or a security concern (#55, #59), or UI that makes the layout messy (#67).
+   - Analysis only until the owner approves: no code, no status or label changes.
 3. Changing a label later (e.g. the effort turned out higher): update the label and the
    comment's **Category** and **Estimate** lines together.
 
@@ -94,6 +107,11 @@ owner before that part is built; record the answer on the issue.
   from klogg, `docs/decisions/yyyyMMdd-hhmmss-topic.md` (UTC time; grouped small ones are
   fine), then `KLOGGR_UPDATE_DECISIONS=1 cargo test -p kloggr-core --test decisions_index`
   to regenerate the `docs/decisions.md` index (how-to at the top of that file).
+- New shortcuts: check clashes in `shortcuts.rs` and klogg's defaults (Ctrl+L is Go to
+  Line), and the platform traps in `CLAUDE.md` (Lessons, Shortcuts).
+- New search bar icons are SVGs in `icons.rs` (`ExtraIcons`). Compare them with the
+  neighbouring buttons: the Follow and Next separator icons looked alike and were redrawn
+  in #131.
 - Check visible behaviour and shortcuts in the real app under Xvfb (`CLAUDE.md`, Visual
   check), including `xdotool windowfocus` before testing modifier keys.
 
@@ -115,6 +133,15 @@ PR description as held or rejected.
 - If master moved (e.g. the previous batch's PR merged), merge or rebase on it and keep both
   sides in the template and the `docs/decisions.md` index (regenerate both; decision
   files themselves don't conflict).
+- A batch built as several PRs: one worktree per PR (`git worktree add`), one shared
+  `CARGO_TARGET_DIR`. A PR that needs another's code targets that PR's branch and says it
+  is stacked. After each merge, merge master into the batch's other open PRs (see
+  "Stacked and sibling PRs" in `CLAUDE.md`).
+- Screenshots: before (master) and after, cropped, committed to the orphan branch
+  `claude/batch3-screenshots` (or a new one per batch) in a folder per PR, and linked from
+  the PR body as `https://github.com/OWNER/REPO/blob/BRANCH/DIR/NAME.png?raw=true`
+  (REST can't upload images to a PR). Delete the branch once the PRs are reviewed.
+- A change asked for after its PR merged goes in a new small PR from master.
 - Put the PR and each issue it implements in the next release's milestone: the open one with
   the lowest version, now v0.6.0 (`-F milestone=2`; see "Milestone" in `CLAUDE.md`, and check
   the list if a release has happened since).
@@ -123,4 +150,7 @@ PR description as held or rejected.
 - Comment on each implemented issue (see "Closing an issue" in `CLAUDE.md`): what was
   implemented, where it is in the app and its default, the klogg difference, and the PR;
   say it closes when the PR merges. `Closes #N` alone leaves no explanation on the issue.
-- Report which issues were done, held or rejected, with the PR link.
+- Set each implemented issue to "In review", subscribe to the PR, and report which issues
+  were done, held or rejected, with the PR link.
+- Before the session ends: add what it learned to `CLAUDE.md` (Lessons) or this skill,
+  and commit it on its own branch (see "Sessions" in `CLAUDE.md`).
