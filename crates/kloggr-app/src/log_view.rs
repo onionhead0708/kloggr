@@ -97,8 +97,28 @@ actions!(
         SetSelectionEnd,
         ExitView,
         ClearBefore,
+        AddNote,
     ]
 );
+
+/// A note drawn on its lines (#56).
+#[derive(Debug, Clone, PartialEq)]
+pub struct NoteSpan {
+    pub id: SharedString,
+    /// File lines of the snapshot shown.
+    pub lines: std::ops::Range<usize>,
+    /// Display columns `[start, end)` for part of a line.
+    pub cols: Option<std::ops::Range<usize>>,
+    pub text: SharedString,
+    /// The note selected in the notes panel.
+    pub selected: bool,
+}
+
+impl NoteSpan {
+    fn covers(&self, line: usize, col: usize) -> bool {
+        self.lines.contains(&line) && self.cols.as_ref().is_none_or(|c| c.contains(&col))
+    }
+}
 
 pub const CONTEXT: &str = "LogView";
 
@@ -369,6 +389,15 @@ pub enum LogViewEvent {
     ClearBefore(usize),
     /// The header's Show whole file (#57, #61).
     ShowWholeFile,
+    /// Make a note on `count` file lines from `first`, or on columns
+    /// `cols` of that line (#56).
+    AddNote {
+        first: usize,
+        count: usize,
+        cols: Option<std::ops::Range<usize>>,
+    },
+    /// In notes mode, noted text was clicked.
+    NoteClicked(SharedString),
 }
 
 /// What a Color Lines action does (#42).
@@ -542,6 +571,15 @@ pub struct LogView {
     /// What the part of the file shown leaves out, drawn above the lines
     /// (#57, #61); `None`: the whole file is shown.
     part_header: Option<SharedString>,
+    /// Notes on the lines (#56), sorted by first line.
+    notes: Arc<[NoteSpan]>,
+    /// Notes mode: a text selection made with the mouse makes a note, and
+    /// a click on noted text selects its note.
+    notes_mode: bool,
+    /// The mouse moved while selecting text, since the button went down.
+    dragged: bool,
+    /// The note under the mouse outside notes mode, shown as a tooltip.
+    note_tip: Option<(SharedString, Point<Pixels>)>,
     /// Digits typed before a command (klogg: `digitsBuffer_`).
     digits: DigitsBuffer,
     /// Frozen columns (klogg: `frozenColumnsEnabled_`, `frozenColumn_`).
@@ -587,6 +625,10 @@ impl LogView {
             file_following: false,
             separators: Arc::default(),
             part_header: None,
+            notes: Arc::default(),
+            notes_mode: false,
+            dragged: false,
+            note_tip: None,
             digits: DigitsBuffer::new(),
             freeze: FrozenView::default(),
             overview: None,
@@ -660,6 +702,82 @@ impl LogView {
             self.following = true;
             cx.emit(LogViewEvent::FollowChanged(true));
         }
+    }
+
+    /// The notes to draw (#56).
+    pub fn set_notes(&mut self, notes: Arc<[NoteSpan]>, mode: bool, cx: &mut Context<Self>) {
+        if self.notes != notes || self.notes_mode != mode {
+            self.notes = notes;
+            self.notes_mode = mode;
+            if mode {
+                self.note_tip = None;
+            }
+            cx.notify();
+        }
+    }
+
+    #[cfg(test)]
+    pub fn notes(&self) -> &[NoteSpan] {
+        &self.notes
+    }
+
+    /// The selection as a note's lines: the file lines from the first to
+    /// the last selected one, or the columns of a part of a line.
+    pub fn note_selection(
+        &self,
+        cx: &App,
+    ) -> Option<(usize, usize, Option<std::ops::Range<usize>>)> {
+        match self.selection {
+            Selection::None => None,
+            Selection::Line(row) => Some((self.line_of(row, cx)?, 1, None)),
+            Selection::Range { start, end, .. } => {
+                let (first, last) = (self.line_of(start, cx)?, self.line_of(end, cx)?);
+                Some((first, last.saturating_sub(first) + 1, None))
+            }
+            Selection::Portion { line, start, end } => {
+                Some((self.line_of(line, cx)?, 1, Some(start..end + 1)))
+            }
+        }
+    }
+
+    /// The note at a point of the text, if any.
+    fn note_at(&self, at: Point<Pixels>, cx: &App) -> Option<&NoteSpan> {
+        if self.notes.is_empty() {
+            return None;
+        }
+        let layout = self.layout?;
+        if !layout.text.contains(&at) {
+            return None;
+        }
+        let pos = self.position_at(at, &layout, cx)?;
+        let line = self.line_of(pos.line, cx)?;
+        self.notes.iter().find(|n| n.covers(line, pos.col))
+    }
+
+    /// The tooltip of the note under the mouse (outside notes mode).
+    fn render_note_tip(&self, cx: &App) -> Option<impl IntoElement + use<>> {
+        let (text, at) = self.note_tip.clone()?;
+        let theme = cx.theme();
+        Some(gpui::deferred(
+            gpui::anchored()
+                .position(at + point(px(12.), px(18.)))
+                .snap_to_window_with_margin(px(8.))
+                .child(
+                    div()
+                        .debug_selector(|| "note-tip".into())
+                        .max_w(px(420.))
+                        .px_2()
+                        .py_1()
+                        .rounded_md()
+                        .border_1()
+                        .border_color(theme.border)
+                        .bg(theme.popover)
+                        .text_color(theme.popover_foreground)
+                        .text_sm()
+                        .shadow_md()
+                        .child(text),
+                ),
+        ))
     }
 
     /// The header above the lines when only part of the file is shown.
@@ -1674,6 +1792,7 @@ impl LogView {
                 self.update_primary(cx);
             } else {
                 let (drag, selection) = Drag::start(pos);
+                self.dragged = false;
                 self.grab = Some(MouseGrab::Text(drag));
                 self.clicked = Some(pos);
                 self.select(selection, cx);
@@ -1765,6 +1884,23 @@ impl LogView {
         if self.filtered && event.pressed_button.is_none() {
             self.hover_margin(event.position, cx);
         }
+        // Outside notes mode, hovering noted text shows its note (#56).
+        if event.pressed_button.is_none() {
+            let tip = (!self.notes_mode)
+                .then(|| self.note_at(event.position, cx))
+                .flatten()
+                .filter(|n| !n.text.is_empty())
+                .map(|n| (n.text.clone(), event.position));
+            let changed = match (&tip, &self.note_tip) {
+                (Some((a, _)), Some((b, _))) => a != b,
+                (None, None) => false,
+                _ => true,
+            };
+            if changed {
+                self.note_tip = tip;
+                cx.notify();
+            }
+        }
         let (Some(layout), Some(grab)) = (self.layout, self.grab.as_mut()) else {
             return;
         };
@@ -1838,6 +1974,7 @@ impl LogView {
                 if let Some(pos) = self.position_at(clamped, &layout, cx) {
                     self.cursor = pos.line;
                     if let Some(selection) = drag.update(pos) {
+                        self.dragged |= selection != self.selection;
                         self.selection = selection;
                     }
                 }
@@ -1875,9 +2012,23 @@ impl LogView {
         }
     }
 
-    fn on_mouse_up(&mut self, _: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
+    fn on_mouse_up(&mut self, event: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
         match self.grab.take() {
-            Some(MouseGrab::Text(_)) => self.update_primary(cx),
+            Some(MouseGrab::Text(_)) => {
+                self.update_primary(cx);
+                // Notes mode (#56): a selection made by dragging makes a
+                // note; a click on noted text selects its note.
+                if self.notes_mode {
+                    if std::mem::take(&mut self.dragged) {
+                        if let Some((first, count, cols)) = self.note_selection(cx) {
+                            cx.emit(LogViewEvent::AddNote { first, count, cols });
+                        }
+                    } else if let Some(id) = self.note_at(event.position, cx).map(|n| n.id.clone())
+                    {
+                        cx.emit(LogViewEvent::NoteClicked(id));
+                    }
+                }
+            }
             Some(MouseGrab::Separator) => cx.emit(LogViewEvent::FreezeChanged(self.freeze)),
             _ => {}
         }
@@ -2091,6 +2242,11 @@ impl Render for LogView {
             .on_action(cx.listener(|v, _: &ClearAllColorLines, w, cx| {
                 v.color_lines_op(LineOp::ClearAll, w, cx)
             }))
+            .on_action(cx.listener(|v, _: &AddNote, _, cx| {
+                if let Some((first, count, cols)) = v.note_selection(cx) {
+                    cx.emit(LogViewEvent::AddNote { first, count, cols });
+                }
+            }))
             .on_action(cx.listener(|v, _: &ClearBefore, _, cx| {
                 if let Some(line) = v.selected_line(false, cx) {
                     cx.emit(LogViewEvent::ClearBefore(line));
@@ -2100,6 +2256,7 @@ impl Render for LogView {
             .flex()
             .flex_col()
             .children(self.render_part_header(cx))
+            .children(self.render_note_tip(cx))
             .child(
                 div()
                     .flex_1()
@@ -2196,6 +2353,8 @@ impl LogView {
                         !limited,
                     )
             })
+            // #56: a note on the selection.
+            .menu_with_disabled(tr!("Add note"), Box::new(AddNote), nothing_selected)
             // #61: the file from the selected line on.
             .menu_with_disabled(
                 tr!("Clear before this line"),
@@ -2519,6 +2678,8 @@ impl Element for LogElement {
             let colors = Preferences::view_colors(cx);
             (colors.text, colors.muted)
         };
+        // Notes (#56): a light yellow, darker when selected.
+        let note_bg = gpui::hsla(48. / 360., 0.95, 0.55, 0.28);
         let hitbox = window.insert_hitbox(bounds, HitboxBehavior::Normal);
         let focused = self.view.read(cx).focus.is_focused(window);
 
@@ -2850,6 +3011,7 @@ impl Element for LogElement {
                         colored: spans
                             .iter()
                             .filter_map(|(from, to, c)| Some((*from, *to, hsla(c.back?))))
+                            .chain(note_ranges(&view.notes, line, &vp, note_bg))
                             .flat_map(|(from, to, c)| {
                                 visual
                                     .visual_ranges(from, to)
@@ -3191,6 +3353,28 @@ impl Element for LogElement {
 /// Highlighter and color-label colours of `line`: the whole line's colours,
 /// and the visible coloured parts as screen columns (klogg: the
 /// `highlighterMatches` of `drawTextArea`).
+/// The screen columns of the notes on `line`, with their background (a
+/// stronger one for the selected note).
+fn note_ranges(
+    notes: &[NoteSpan],
+    line: usize,
+    vp: &Viewport,
+    back: Hsla,
+) -> Vec<(usize, usize, Hsla)> {
+    notes
+        .iter()
+        .filter(|n| n.lines.contains(&line))
+        .flat_map(|n| {
+            let back = if n.selected { back.opacity(2.) } else { back };
+            let ranges = match &n.cols {
+                Some(c) => vp.screen_ranges(c.clone()),
+                None => vec![(0, vp.cols() + 1)],
+            };
+            ranges.into_iter().map(move |(from, to)| (from, to, back))
+        })
+        .collect()
+}
+
 fn colored_columns(
     log: &LogFile,
     line: usize,

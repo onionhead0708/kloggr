@@ -254,6 +254,7 @@ impl Crawler {
                     view.update(cx, |v, cx| v.update_log(log, cx));
                 }
                 self.refresh_search(cx);
+                self.update_notes(cx);
             }
             Change::Replaced => self.reindex(cx),
         }
@@ -408,6 +409,7 @@ impl Crawler {
         let separators = self.part.carry_separators.take().unwrap_or_default();
         self.set_separators(separators, cx);
         self.show_part_header(cx);
+        self.update_notes(cx);
         self.info = SearchInfo::default();
         match self.last_pattern.clone() {
             Some(pattern) if keep || self.options.auto_refresh => self.run(pattern, cx),

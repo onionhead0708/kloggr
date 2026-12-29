@@ -707,6 +707,8 @@ impl Workspace {
                 .checked(view.line_numbers_filtered),
                 MenuItem::separator(),
                 MenuItem::action(tr!("Text Wrap"), ToggleTextWrap).checked(view.text_wrap),
+                // #56.
+                MenuItem::action(tr!("Notes"), crate::notes::ToggleNotes).checked(view.notes),
                 // klogg: no frozen columns with text wrap.
                 MenuItem::action(tr!("Freeze Columns in Main View"), ToggleFreezeMain)
                     .checked(frozen.0.enabled)
@@ -1123,7 +1125,7 @@ impl Workspace {
     /// Paths are compared resolved too: opened files are canonical, and the
     /// temporary directory may not be (`/var` is `/private/var` on macOS,
     /// Windows has short names and the `\\?\` prefix).
-    fn is_temporary(path: &Path) -> bool {
+    pub(crate) fn is_temporary(path: &Path) -> bool {
         let root = Self::temp_root();
         let resolved = |p: &Path| std::fs::canonicalize(p).ok();
         path.starts_with(&root)
@@ -2552,6 +2554,10 @@ impl Render for Workspace {
             .on_action(
                 cx.listener(|this, a: &OpenLast, window, cx| this.open_last(a.mb, window, cx)),
             )
+            .on_action(cx.listener(|_, _: &crate::notes::ToggleNotes, window, cx| {
+                let on = crate::notes::mode(cx);
+                crate::notes::set_mode(!on, window, cx);
+            }))
             .on_action(cx.listener(|this, _: &part::ClearAllLines, _, cx| {
                 if let Some(c) = this.crawler().cloned() {
                     c.update(cx, |c, cx| c.clear_all_lines(cx));
