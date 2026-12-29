@@ -13,8 +13,11 @@ use std::sync::Arc;
 use gpui::{AppContext, Context, Entity, Focusable, Subscription, Window};
 use kloggr_core::search::{FilteredLines, Matcher, Pattern};
 
-use crate::crawler::{Crawler, CrawlerEvent, SearchInfo};
+use kloggr_core::settings::SavedSearch;
+
+use crate::crawler::{Crawler, CrawlerEvent, SearchInfo, SearchOptions, results_title};
 use crate::log_view::{LogView, LogViewEvent};
+use crate::preferences::Preferences;
 use crate::quick_find::Target;
 
 /// One tab of search results.
@@ -27,6 +30,9 @@ pub(crate) struct Results {
     pattern: Option<Pattern>,
     searched: Option<(usize, usize)>,
     info: SearchInfo,
+    /// Restored from the session and not searched yet: its search runs when
+    /// the tab is first shown (issue #63).
+    unrun: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -84,6 +90,7 @@ impl Results {
             pattern: None,
             searched: None,
             info: SearchInfo::default(),
+            unrun: false,
             _subscriptions: subscriptions,
         }
     }
@@ -94,6 +101,13 @@ impl Crawler {
     /// visibility and frozen columns (klogg: `startNewSearch` with Keep
     /// Results checked).
     pub(crate) fn new_results(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let results = self.make_results(window, cx);
+        self.results.push(results);
+        self.show_results(self.results.len() - 1, window, cx);
+    }
+
+    /// A new results tab, not shown yet.
+    fn make_results(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Results {
         let (visibility, marks) = {
             let f = self.filter.read(cx);
             (f.visibility(), f.marks().clone())
@@ -124,9 +138,78 @@ impl Crawler {
             v.set_notes(notes, mode, cx);
             v
         });
-        let results = Results::new(filter, view, window, cx);
-        self.results.push(results);
-        self.show_results(self.results.len() - 1, window, cx);
+        Results::new(filter, view, window, cx)
+    }
+
+    /// The searches of the results tabs, for the session (issue #63): the
+    /// tabs that have a pattern, and where the current tab is among them.
+    pub(crate) fn saved_searches(&self) -> (Vec<SavedSearch>, usize) {
+        let mut searches = Vec::new();
+        let mut current = 0;
+        for (i, r) in self.results.iter().enumerate() {
+            let pattern = if i == self.current_results {
+                current = searches.len();
+                self.last_pattern.as_ref()
+            } else {
+                r.pattern.as_ref()
+            };
+            if let Some(p) = pattern {
+                searches.push(SavedSearch {
+                    text: p.text.clone(),
+                    without: p.without.clone(),
+                    match_case: p.case_sensitive,
+                    regex: !p.plain_text,
+                    inverse: p.exclude,
+                    boolean: p.boolean,
+                });
+            }
+        }
+        let current = current.min(searches.len().saturating_sub(1));
+        (searches, current)
+    }
+
+    /// Once the file of a restored session is indexed: its search limits,
+    /// and its results tabs with their patterns (issue #63). The current
+    /// tab's search runs now and the others' when first shown, unless
+    /// Options > General > Run the restored searches is off.
+    pub(crate) fn restore_searches(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.log.is_none() {
+            return;
+        }
+        if let Some(limits) = self.pending_limits.take() {
+            self.set_search_limits(limits, cx);
+        }
+        let Some((searches, current)) = self.pending_searches.take() else {
+            return;
+        };
+        if searches.is_empty() {
+            return;
+        }
+        for _ in 1..searches.len() {
+            let results = self.make_results(window, cx);
+            self.results.push(results);
+        }
+        for (i, search) in searches.into_iter().enumerate() {
+            let pattern = SearchOptions {
+                match_case: search.match_case,
+                regex: search.regex,
+                inverse: search.inverse,
+                boolean: search.boolean,
+                auto_refresh: false,
+            }
+            .pattern(&search.text)
+            .without(search.without.clone());
+            let tab = &mut self.results[i];
+            tab.title = results_title(&search.text, &search.without);
+            tab.unrun = true;
+            if i == self.current_results {
+                self.last_pattern = Some(pattern);
+            } else {
+                tab.pattern = Some(pattern);
+            }
+        }
+        // Puts the tab's pattern in the search bar, and runs it.
+        self.show_results(current, window, cx);
     }
 
     /// Makes tab `index` current (klogg: `changeFilteredView`). Unlike klogg,
@@ -179,6 +262,8 @@ impl Crawler {
             }
         }
 
+        let unrun = std::mem::take(&mut self.results[index].unrun);
+
         let filter = self.filter.clone();
         self.main.update(cx, |v, cx| v.set_filter(filter, cx));
         // The context lines are the search bar's, whichever tab is shown.
@@ -198,6 +283,12 @@ impl Crawler {
             .and_then(|p| Matcher::new(p).ok())
             .map(Arc::new);
         self.set_search_highlight(highlight, cx);
+        if unrun
+            && Preferences::get(cx).general.run_restored_searches
+            && let Some(pattern) = self.last_pattern.clone()
+        {
+            self.run(pattern, cx);
+        }
         cx.notify();
     }
 

@@ -23,7 +23,7 @@ use gpui_component::tab::{Tab, TabBar};
 use gpui_component::tooltip::Tooltip;
 use gpui_component::{ActiveTheme, Disableable, Icon, IconName, Sizable};
 use kloggr_core::search::{self, FilteredLines, Matcher, Pattern, SearchProgress, Visibility};
-use kloggr_core::settings::{ColoredLine, FileContext, FrozenView};
+use kloggr_core::settings::{ColoredLine, FileContext, FrozenView, SavedSearch, SearchLimits};
 use kloggr_core::{Cancelled, Encoding, LogFile};
 
 use crate::background;
@@ -243,7 +243,7 @@ impl Default for SearchOptions {
 }
 
 impl SearchOptions {
-    fn pattern(&self, text: &str) -> Pattern {
+    pub(crate) fn pattern(&self, text: &str) -> Pattern {
         Pattern {
             text: text.to_owned(),
             case_sensitive: self.match_case,
@@ -355,6 +355,11 @@ pub struct Crawler {
     /// Marks from the session, set once the file is loaded (klogg:
     /// `savedMarkedLines_`).
     pending_marks: Vec<u64>,
+    /// The session's results tabs and the current one, restored once the
+    /// file is indexed (issue #63; `restore_searches`).
+    pub(crate) pending_searches: Option<(Vec<SavedSearch>, usize)>,
+    /// The session's search limits, set with the searches.
+    pub(crate) pending_limits: Option<std::ops::Range<usize>>,
     /// Strings marked with a color label in this tab (klogg:
     /// `colorLabelsManager_`).
     pub(crate) color_labels: ColorLabels,
@@ -555,6 +560,8 @@ impl Crawler {
             search_covers: (0, 0),
             updating: false,
             pending_marks: Vec::new(),
+            pending_searches: None,
+            pending_limits: None,
             part: Default::default(),
             color_labels: ColorLabels::new(),
             color_lines: ColorLines::new(),
@@ -758,6 +765,16 @@ impl Crawler {
     /// The per-file state saved in the session (klogg: `doGetViewContext`).
     pub fn context(&self, cx: &gpui::App) -> FileContext {
         let o = self.options;
+        // Until the file is indexed, the session's state is still pending:
+        // keep it, or saving the session then would lose it.
+        let (searches, current_search) = match &self.pending_searches {
+            Some(pending) => pending.clone(),
+            None => self.saved_searches(),
+        };
+        let search_limits = self
+            .pending_limits
+            .clone()
+            .unwrap_or(self.search_limits.clone());
         FileContext {
             match_case: o.match_case,
             regex: o.regex,
@@ -767,13 +784,22 @@ impl Crawler {
             follow: self.following,
             encoding: self.encoding.map(|e| e.name().to_owned()),
             filtered_height: Some(self.filtered_height(cx) as u32),
-            marks: self
-                .filter
-                .read(cx)
-                .marks()
-                .iter()
-                .map(|m| m as u64)
-                .collect(),
+            searches,
+            current_search,
+            search_limits: (search_limits != (0..usize::MAX)).then(|| SearchLimits {
+                start: search_limits.start as u64,
+                end: (search_limits.end != usize::MAX).then_some(search_limits.end as u64),
+            }),
+            marks: if self.log.is_none() && !self.pending_marks.is_empty() {
+                self.pending_marks.clone()
+            } else {
+                self.filter
+                    .read(cx)
+                    .marks()
+                    .iter()
+                    .map(|m| m as u64)
+                    .collect()
+            },
             highlighter_sets: self.highlighter_sets.clone(),
             color_lines: self
                 .color_lines
@@ -796,6 +822,10 @@ impl Crawler {
             auto_refresh: context.auto_refresh,
         };
         self.pending_marks = context.marks;
+        self.pending_searches = Some((context.searches, context.current_search));
+        self.pending_limits = context
+            .search_limits
+            .map(|l| l.start as usize..l.end.map_or(usize::MAX, |e| e as usize));
         self.part.pending = context.part;
         self.encoding = context.encoding.as_deref().and_then(Encoding::for_label);
         if let Some(height) = context.filtered_height {
@@ -892,16 +922,7 @@ impl Crawler {
             self.new_results(window, cx);
         }
         let without = self.exclusion(cx);
-        self.results[self.current_results].title = if without.is_empty() {
-            tr!("Find \"{text}\"", text = text).to_string()
-        } else {
-            tr!(
-                "Find \"{text}\" without \"{without}\"",
-                text = text,
-                without = without
-            )
-            .to_string()
-        };
+        self.results[self.current_results].title = results_title(&text, &without);
         // klogg: `savedSearches_->addRecent`.
         SavedSearches::update(cx, |s| s.add_recent(&text));
         self.run(self.options.pattern(&text).without(without), cx);
@@ -1871,6 +1892,21 @@ impl Crawler {
 impl Drop for Crawler {
     fn drop(&mut self) {
         self.cancel.store(true, Ordering::Relaxed);
+    }
+}
+
+/// A results tab's text: `Find "pattern"` (klogg's), with the Exclude
+/// field's text when there is one.
+pub(crate) fn results_title(text: &str, without: &str) -> String {
+    if without.is_empty() {
+        tr!("Find \"{text}\"", text = text).to_string()
+    } else {
+        tr!(
+            "Find \"{text}\" without \"{without}\"",
+            text = text,
+            without = without
+        )
+        .to_string()
     }
 }
 

@@ -22,10 +22,24 @@ new launch exits; `kloggr -m` (`--multi`) starts a separate kloggr.
 `kloggr --help` lists the options.
 
 Started without files, kloggr reopens the files that were open when it was
-last closed, with their marks, search and view settings. Files given on the
+last closed, with their marks, search and view settings, search limits and
+results tabs. Each results tab gets its search back: the current tab's search
+runs once the file is indexed, and another tab's when it is first shown (turn
+off **Options > General > Run the restored searches** to only bring back the
+tabs and their patterns, for very large files). Files given on the
 command line start a new session instead; `-s` reopens the last one as well,
 and `-n` never does. With no file open, the window has an **Open File…**
 button and lists the recent files and the favorites: click one to open it.
+
+**File > Sessions** keeps sets of files under a name, for the logs of one
+project or one system. **Save Session As…** saves the window's tabs, with
+the same state as the last session (marks, searches, results tabs, search
+limits), under a name; a name already used asks before replacing it. Each
+saved session is listed in the menu with its number of files: choosing it
+opens its files in a new window. **Remove Session…** deletes one.
+`kloggr --session NAME` opens a saved session at startup instead of the last
+one, or in a new window of the kloggr already running. The sessions are files
+in the `sessions` folder of the settings folder.
 
 **Help > Documentation** shows this guide, with its contents on the left
 (click a heading to show it at the top) and Ctrl+F to find text in it (Enter and
@@ -545,7 +559,7 @@ it. Ctrl+N adds a tab; the text of the current tab has the keyboard focus.
 
 **Tools > Options…** has four tabs:
 
-- **General**: reopen the last session, follow new files, the language (from
+- **General**: reopen the last session and run its searches, follow new files, the language (from
   the next start; see below), check for new
   versions once a week, write a log file (and how detailed), the default search options, match highlighting and
   its colour, search history size, the context lines before and after each

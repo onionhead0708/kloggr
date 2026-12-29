@@ -634,6 +634,13 @@ impl OptionsEditor {
                 cx,
             ))
             .child(self.check(
+                "run-restored-searches",
+                tr!("Run the restored searches"),
+                o.general.run_restored_searches,
+                |o, v| o.general.run_restored_searches = v,
+                cx,
+            ))
+            .child(self.check(
                 "follow-on-load",
                 tr!("Follow file on load"),
                 o.general.follow_on_load,

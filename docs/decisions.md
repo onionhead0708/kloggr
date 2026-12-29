@@ -28,7 +28,9 @@ changes, and say in the new one which entry it replaces.
 
 - [20261229-050000](decisions/20261229-050000-notes-on-lines.md) Notes on lines
 - [20261229-040000](decisions/20261229-040000-showing-part-of-a-file-open-last-and-clear-before.md) Showing part of a file: Open Last and Clear Before
+- [20261229-030000](decisions/20261229-030000-named-sessions-open-in-a-new-window.md) Named sessions, each opening in a new window
 - [20261229-020000](decisions/20261229-020000-settings-exported-and-imported-in-one-file.md) Settings exported and imported in one file
+- [20261229-010612](decisions/20261229-010612-the-session-keeps-results-tabs-and-their-searches.md) The session keeps the results tabs and their searches
 - [20261229-004348](decisions/20261229-004348-open-selection-in-new-tab.md) Open selection in new tab
 - [20261228-150001](decisions/20261228-150001-control-characters-drawn-as-pictures-caret-or-bar.md) Control characters drawn as pictures, in caret notation or as a bar
 - [20261228-150000](decisions/20261228-150000-ansi-colours-shown-as-text-hidden-or-drawn.md) ANSI colours: shown as text, hidden, or drawn

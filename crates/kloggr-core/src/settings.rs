@@ -120,6 +120,14 @@ pub struct FileContext {
     /// Lines given a line colour, 0-based, with the colour (Color Lines,
     /// #42).
     pub color_lines: Vec<ColoredLine>,
+    /// The searches of the results tabs, in order (not in klogg; issue
+    /// #63). Restored with the tabs; the current one runs when the file is
+    /// opened, the others when their tab is first shown.
+    pub searches: Vec<SavedSearch>,
+    /// The results tab shown, an index in `searches`.
+    pub current_search: usize,
+    /// Lines searched (Set search start / end); `None`: the whole file.
+    pub search_limits: Option<SearchLimits>,
     /// The part of the file shown (Open Last #57, Clear Before #61);
     /// `None`: the whole file.
     pub part: Option<SavedPart>,
@@ -147,6 +155,43 @@ pub struct ColoredLine {
     pub color: u8,
 }
 
+/// The lines a search covers, as kept in the session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SearchLimits {
+    /// First line searched, 0-based.
+    pub start: u64,
+    /// The line after the last one searched; `None`: to the end of the
+    /// file, however long it grows. (TOML integers are signed, so this
+    /// isn't `u64::MAX`.)
+    pub end: Option<u64>,
+}
+
+/// The search of one results tab, as kept in the session.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SavedSearch {
+    pub text: String,
+    /// The Exclude field (lines matching it are left out); empty: none.
+    pub without: String,
+    pub match_case: bool,
+    pub regex: bool,
+    pub inverse: bool,
+    pub boolean: bool,
+}
+
+impl Default for SavedSearch {
+    fn default() -> Self {
+        Self {
+            text: String::new(),
+            without: String::new(),
+            match_case: true,
+            regex: true,
+            inverse: false,
+            boolean: false,
+        }
+    }
+}
+
 impl Default for FileContext {
     /// klogg's defaults for a new file.
     fn default() -> Self {
@@ -162,6 +207,9 @@ impl Default for FileContext {
             filtered_height: None,
             highlighter_sets: None,
             color_lines: Vec::new(),
+            searches: Vec::new(),
+            current_search: 0,
+            search_limits: None,
             part: None,
         }
     }
@@ -573,6 +621,35 @@ mod tests {
                         marks: vec![3, 7],
                         highlighter_sets: Some(vec!["a".into()]),
                         color_lines: vec![ColoredLine { line: 4, color: 2 }],
+                        searches: vec![
+                            SavedSearch {
+                                text: "ERROR".into(),
+                                ..SavedSearch::default()
+                            },
+                            SavedSearch {
+                                text: "user=alice".into(),
+                                without: "debug".into(),
+                                match_case: false,
+                                regex: false,
+                                inverse: true,
+                                boolean: true,
+                            },
+                        ],
+                        current_search: 1,
+                        search_limits: Some(SearchLimits {
+                            start: 10,
+                            end: None,
+                        }),
+                        ..FileContext::default()
+                    },
+                },
+                OpenFile {
+                    path: "/var/log/c.log".into(),
+                    context: FileContext {
+                        search_limits: Some(SearchLimits {
+                            start: 0,
+                            end: Some(500),
+                        }),
                         ..FileContext::default()
                     },
                 },
