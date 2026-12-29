@@ -26,6 +26,7 @@ mod quick_find;
 mod results;
 mod saved_searches;
 mod scratchpad;
+mod settings_bundle;
 mod shortcuts;
 mod switcher;
 mod update_check;

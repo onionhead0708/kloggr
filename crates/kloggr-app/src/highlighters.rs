@@ -253,6 +253,13 @@ impl Highlighters {
         }
     }
 
+    /// A copy of the sets; the defaults without the global (tests).
+    pub fn sets(cx: &App) -> HighlighterSets {
+        cx.try_global::<Self>()
+            .map(|h| h.sets.clone())
+            .unwrap_or_default()
+    }
+
     /// Changes the sets, then recompiles, saves and redraws.
     pub fn update(cx: &mut App, f: impl FnOnce(&mut HighlighterSets)) {
         if !cx.has_global::<Self>() {

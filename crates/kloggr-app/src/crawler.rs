@@ -268,7 +268,7 @@ enum SearchEvent {
 }
 
 /// Emitted for the workspace (klogg: `dataStatusChanged`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CrawlerEvent {
     /// The file changed on disk and was reloaded: its tab shows it.
     NewData,
@@ -277,6 +277,9 @@ pub enum CrawlerEvent {
     /// Indexing progress or follow mode changed: update the status line and
     /// the menus.
     Status,
+    /// Open this file in a new tab: the selection written by Open
+    /// selection in new tab (issue #69).
+    OpenFile(std::path::PathBuf),
 }
 
 impl gpui::EventEmitter<CrawlerEvent> for Crawler {}
@@ -458,6 +461,7 @@ impl Crawler {
                         this.saving = p;
                         cx.emit(CrawlerEvent::Status);
                     }
+                    LogViewEvent::OpenFile(path) => cx.emit(CrawlerEvent::OpenFile(path.clone())),
                     &LogViewEvent::ClearBefore(line) => this.clear_before(line, cx),
                     LogViewEvent::ShowWholeFile => this.show_whole_file(cx),
                     LogViewEvent::AddNote { first, count, cols } => {
@@ -2110,7 +2114,9 @@ mod tests {
     use super::*;
     use gpui::{Modifiers, TestAppContext, VisualTestContext};
     use kloggr_core::Selection;
+    use std::cell::RefCell;
     use std::path::PathBuf;
+    use std::rc::Rc;
 
     struct TempLog(PathBuf);
 
@@ -2253,6 +2259,53 @@ mod tests {
         search(&crawler, cx, "ERROR", SearchOptions::default());
         assert!(search(&crawler, cx, "", SearchOptions::default()).is_empty());
         assert_eq!(super::tests::info(&crawler, cx), SearchInfo::default());
+    }
+
+    /// Open selection in new tab from the filtered view (issue #69): the
+    /// selected matches, written to a temporary file the crawler asks to open.
+    #[gpui::test]
+    fn open_filtered_selection_in_tab(cx: &mut TestAppContext) {
+        let log = TempLog::new("open-selection", 9);
+        let (crawler, cx) = crawler(cx, &log);
+        search(&crawler, cx, "ERROR", SearchOptions::default());
+        let filtered = crawler.read_with(cx, |c, _| c.filtered_view().clone());
+        cx.update(|window, cx| {
+            let focus = filtered.focus_handle(cx);
+            window.focus(&focus, cx);
+        });
+        let opened = Rc::new(RefCell::new(None));
+        let _events = cx.update(|_, cx| {
+            let opened = opened.clone();
+            cx.subscribe(&crawler, move |_, event: &CrawlerEvent, _| {
+                if let CrawlerEvent::OpenFile(path) = event {
+                    *opened.borrow_mut() = Some(path.clone());
+                }
+            })
+        });
+        // Matches on lines 4 and 7 (rows 1 and 2).
+        cx.simulate_keystrokes("down shift-down");
+        cx.dispatch_action(crate::log_view::OpenSelectionInTab);
+        for _ in 0..500 {
+            cx.run_until_parked();
+            if opened.borrow().is_some() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let path = opened
+            .borrow()
+            .clone()
+            .expect("asked to open the selection");
+        let name = log.0.file_stem().unwrap().to_string_lossy().into_owned();
+        assert_eq!(
+            path.file_name().unwrap().to_string_lossy(),
+            format!("{name} 2 filtered lines")
+        );
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "line 3 ERROR\nline 6 ERROR\n"
+        );
+        std::fs::remove_file(path).unwrap();
     }
 
     #[gpui::test]

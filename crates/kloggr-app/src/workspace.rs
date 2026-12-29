@@ -82,6 +82,8 @@ actions!(
         NewWindow,
         AddToFavorites,
         RemoveFromFavorites,
+        ExportSettings,
+        ImportSettings,
         ToggleFullScreen,
         MaximizeWindow,
         MinimizeWindow
@@ -754,6 +756,9 @@ impl Workspace {
                         cx,
                     )
                 }),
+                MenuItem::separator(),
+                MenuItem::action(tr!("Export Settings…"), ExportSettings),
+                MenuItem::action(tr!("Import Settings…"), ImportSettings),
             ]),
             self.favorites_menu(),
             // klogg: Help > Documentation, Report Issue, About.
@@ -1110,6 +1115,17 @@ impl Workspace {
         }));
     }
 
+    /// A new file name in the temporary folder's `dir`: `{name}{ext}`, else
+    /// `{name}-2{ext}`, `-3`…
+    pub(crate) fn temp_named(dir: &str, name: &str, ext: &str) -> std::io::Result<PathBuf> {
+        let dir = Self::temp_root().join(dir);
+        std::fs::create_dir_all(&dir)?;
+        Ok(std::iter::once(dir.join(format!("{name}{ext}")))
+            .chain((2..).map(|n| dir.join(format!("{name}-{n}{ext}"))))
+            .find(|p| !p.exists())
+            .expect("a free name"))
+    }
+
     /// A new file name in the temporary folder: `{stem}-1{ext}`, `-2`…
     fn temp_file(stem: &str, ext: &str) -> std::io::Result<PathBuf> {
         let dir = Self::temp_root().join(stem);
@@ -1275,37 +1291,48 @@ impl Workspace {
             crawler.set_frozen_columns(main_frozen, filtered_frozen, cx);
             crawler
         });
-        let events = cx.subscribe(&crawler, |this, crawler, event: &CrawlerEvent, cx| {
-            match event {
-                CrawlerEvent::FrozenChanged => {
-                    // klogg: `saveFrozenColumns`.
-                    if let Some(tab) = this.tabs.iter().find(|t| t.crawler == crawler) {
-                        let (main, filtered) = crawler.read(cx).frozen_columns(cx);
-                        let path = tab.path.clone();
-                        this.update_session(cx, |s| s.set_frozen_columns(&path, main, filtered));
+        let events = cx.subscribe_in(
+            &crawler,
+            window,
+            |this, crawler, event: &CrawlerEvent, window, cx| {
+                let crawler = crawler.clone();
+                match event {
+                    CrawlerEvent::OpenFile(path) => {
+                        this.open_with(path.clone(), None, window, cx);
+                        return;
                     }
-                    this.update_menus(cx);
-                    return;
-                }
-                CrawlerEvent::Status => {
-                    if this.crawler() == Some(&crawler) {
+                    CrawlerEvent::FrozenChanged => {
+                        // klogg: `saveFrozenColumns`.
+                        if let Some(tab) = this.tabs.iter().find(|t| t.crawler == crawler) {
+                            let (main, filtered) = crawler.read(cx).frozen_columns(cx);
+                            let path = tab.path.clone();
+                            this.update_session(cx, |s| {
+                                s.set_frozen_columns(&path, main, filtered)
+                            });
+                        }
                         this.update_menus(cx);
+                        return;
+                    }
+                    CrawlerEvent::Status => {
+                        if this.crawler() == Some(&crawler) {
+                            this.update_menus(cx);
+                        }
+                    }
+                    CrawlerEvent::NewData => {
+                        let active = this.crawler().cloned();
+                        if let Some(tab) = this.tabs.iter_mut().find(|t| t.crawler == crawler)
+                            && active.as_ref() != Some(&crawler)
+                        {
+                            tab.new_data = true;
+                        }
                     }
                 }
-                CrawlerEvent::NewData => {
-                    let active = this.crawler().cloned();
-                    if let Some(tab) = this.tabs.iter_mut().find(|t| t.crawler == crawler)
-                        && active.as_ref() != Some(&crawler)
-                    {
-                        tab.new_data = true;
-                    }
+                if let Some(tab) = this.tabs.iter_mut().find(|t| t.crawler == crawler) {
+                    tab.status = status_of(&tab.path, crawler.read(cx));
                 }
-            }
-            if let Some(tab) = this.tabs.iter_mut().find(|t| t.crawler == crawler) {
-                tab.status = status_of(&tab.path, crawler.read(cx));
-            }
-            cx.notify();
-        });
+                cx.notify();
+            },
+        );
         let shown = path.display().to_string();
         // The status line names the file; its tooltip has the path (issue #100).
         let name = file_name(&path);
@@ -2439,6 +2466,12 @@ impl Render for Workspace {
                     crate::scratchpad::show(cx, |_, _, _| {})
                 }),
             )
+            .on_action(cx.listener(|_, _: &ExportSettings, window, cx| {
+                crate::settings_bundle::export(window, cx)
+            }))
+            .on_action(cx.listener(|_, _: &ImportSettings, window, cx| {
+                crate::settings_bundle::import(window, cx)
+            }))
             .on_action(cx.listener(|_, _: &EditPredefinedFilters, window, cx| {
                 crate::saved_searches::edit_filters(window, cx)
             }))
@@ -3486,6 +3519,57 @@ mod tests {
         assert!(paths[0].ends_with("clipboard-1.txt"));
         // Not remembered: the file is gone after quitting.
         assert!(recent(&ws, cx).is_empty());
+        let _ = std::fs::remove_dir_all(Workspace::temp_root());
+    }
+
+    /// Open selection in new tab (issue #69): the selected lines, in a
+    /// temporary tab named after them, numbered from 1, not remembered.
+    #[gpui::test]
+    fn open_selection_in_new_tab(cx: &mut TestAppContext) {
+        let fx = Fixture::new("open-selection");
+        let (ws, cx) = workspace(cx, fx.config());
+        let a = fx.log("a.log", 6);
+        ws.update_in(cx, |ws, window, cx| ws.open(a.clone(), window, cx));
+        assert_eq!(wait_indexed(&ws, cx), 6);
+        let main = ws.read_with(cx, |ws, cx| {
+            ws.crawler().unwrap().read(cx).main_view().clone()
+        });
+        cx.update(|window, cx| {
+            let focus = main.focus_handle(cx);
+            window.focus(&focus, cx);
+        });
+        // Lines 2–4.
+        cx.simulate_keystrokes("down down shift-down shift-down");
+        cx.dispatch_action(crate::log_view::OpenSelectionInTab);
+        wait_until(cx, |cx| {
+            ws.read_with(cx, |ws, cx| {
+                ws.tabs.len() == 2 && ws.crawler().is_some_and(|c| c.read(cx).log().is_some())
+            })
+        });
+        let (path, active) = ws.read_with(cx, |ws, _| (ws.tabs[1].path.clone(), ws.active));
+        assert_eq!(active, 1, "the new tab is shown");
+        assert!(Workspace::is_temporary(&path));
+        assert_eq!(path.file_name().unwrap(), "a lines 2-4.log");
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "a.log 1\na.log 2\na.log 3\n"
+        );
+        assert_eq!(wait_indexed(&ws, cx), 3);
+        // Not remembered: the file is gone after quitting.
+        assert_eq!(recent(&ws, cx), std::slice::from_ref(&a));
+        let saved = ws.read_with(cx, |ws, cx| ws.window_files(cx));
+        assert_eq!(saved.open_files.len(), 1);
+
+        // The same lines again: a second tab, with its own file.
+        ws.update_in(cx, |ws, window, cx| ws.activate(0, window, cx));
+        cx.update(|window, cx| {
+            let focus = main.focus_handle(cx);
+            window.focus(&focus, cx);
+        });
+        cx.dispatch_action(crate::log_view::OpenSelectionInTab);
+        wait_until(cx, |cx| ws.read_with(cx, |ws, _| ws.tabs.len() == 3));
+        let path = ws.read_with(cx, |ws, _| ws.tabs[2].path.clone());
+        assert_eq!(path.file_name().unwrap(), "a lines 2-4-2.log");
         let _ = std::fs::remove_dir_all(Workspace::temp_root());
     }
 
