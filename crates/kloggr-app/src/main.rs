@@ -94,7 +94,7 @@ fn main() {
     // -m/--multi.
     let single = !args.multi;
     if let Some(dir) = kloggr_core::settings::config_dir().filter(|_| single) {
-        match kloggr_core::instance::send_to_running(&dir, &args.files) {
+        match kloggr_core::instance::send_message(&dir, &args.files, args.session.as_deref()) {
             Ok(true) => return,
             Ok(false) => {}
             Err(e) => tracing::warn!("cannot reach the running kloggr: {e}"),
@@ -134,7 +134,19 @@ fn main() {
         // the first one. Files given start a new session (unless -s).
         let load_last = preferences::Preferences::get(cx).general.load_last_session;
         let reopen = cli.reopen_session(!paths.is_empty(), load_last);
-        let mut windows = if reopen {
+        // --session NAME: that session's windows instead of the last one.
+        let named = cli.session.as_deref().and_then(|name| {
+            let found = config_dir
+                .as_deref()
+                .and_then(|dir| kloggr_core::named_sessions::load(dir, name));
+            if found.is_none() {
+                eprintln!("kloggr: no session called {name:?}");
+            }
+            found
+        });
+        let mut windows = if let Some(named) = named {
+            named.windows
+        } else if reopen {
             config_dir
                 .as_deref()
                 .map(|dir| kloggr_core::settings::Session::load(dir).all_windows())
@@ -211,6 +223,8 @@ struct Args {
     log: bool,
     /// -d, --debug, once per level above warnings.
     debug: usize,
+    /// --session NAME: open a saved session (issue #62).
+    session: Option<String>,
 }
 
 impl Args {
@@ -222,6 +236,8 @@ Options:
   -f, --follow       follow the files given
   -s, --load-session reopen the last session (the default without files)
   -n, --new-session  don't reopen the last session (the default with files)
+      --session NAME open the session saved as NAME (File > Sessions), in a
+                     new window if kloggr is running
   -l, --log          write a log file in the temporary folder
   -d, --debug        log more: -d info, -dd debug, -ddd trace
   -m, --multi        allow several kloggr to run, instead of opening the files
@@ -234,7 +250,8 @@ Options:
     fn parse(args: impl IntoIterator<Item = std::ffi::OsString>) -> Result<Self, String> {
         let mut out = Self::default();
         let mut only_files = false;
-        for arg in args {
+        let mut args = args.into_iter();
+        while let Some(arg) = args.next() {
             let text = arg.to_str();
             let flags: Vec<String> = match text {
                 _ if only_files => {
@@ -248,6 +265,24 @@ Options:
                 // Older macOS passes a process serial number to apps
                 // started from Finder.
                 Some(a) if a.starts_with("-psn_") => continue,
+                Some("--session") => {
+                    let name = args.next().and_then(|n| n.into_string().ok());
+                    match name
+                        .as_deref()
+                        .and_then(kloggr_core::named_sessions::valid_name)
+                    {
+                        Some(name) => out.session = Some(name.to_owned()),
+                        None => return Err(format!("--session needs a name\n\n{}", Self::HELP)),
+                    }
+                    continue;
+                }
+                Some(a) if a.starts_with("--session=") => {
+                    match kloggr_core::named_sessions::valid_name(&a["--session=".len()..]) {
+                        Some(name) => out.session = Some(name.to_owned()),
+                        None => return Err(format!("--session needs a name\n\n{}", Self::HELP)),
+                    }
+                    continue;
+                }
                 Some(a) if a.starts_with("--") => vec![a.to_owned()],
                 Some(a) if a.starts_with('-') && a.len() > 1 => {
                     a[1..].chars().map(|c| format!("-{c}")).collect()
@@ -339,7 +374,8 @@ fn init_logging(args: &Args, options: Option<&kloggr_core::options::Options>) ->
 }
 
 /// Files sent by later launches open in the last active window (klogg:
-/// `MessageReceiver`, `loadFileNonInteractive`).
+/// `MessageReceiver`, `loadFileNonInteractive`); a session sent by
+/// `--session` opens in new windows.
 fn receive_files(config_dir: PathBuf, cx: &mut App) {
     let server = match kloggr_core::instance::Server::start(&config_dir) {
         Ok(server) => Arc::new(server),
@@ -353,8 +389,8 @@ fn receive_files(config_dir: PathBuf, cx: &mut App) {
     std::thread::Builder::new()
         .name("kloggr-instance".into())
         .spawn(move || {
-            serving.serve(|files| {
-                tx.send_blocking(files).ok();
+            serving.serve(|message| {
+                tx.send_blocking(message).ok();
             })
         })
         .expect("failed to spawn a thread");
@@ -364,9 +400,18 @@ fn receive_files(config_dir: PathBuf, cx: &mut App) {
     })
     .detach();
     cx.spawn(async move |cx| {
-        while let Ok(files) = rx.recv().await {
+        while let Ok(kloggr_core::instance::Message { files, session }) = rx.recv().await {
             let dir = config_dir.clone();
-            cx.update(|cx| workspace::open_from_another_launch(files, Some(dir), cx));
+            cx.update(|cx| {
+                // A session opens in new windows; files given with it go in
+                // the window active last, as without.
+                if let Some(name) = session {
+                    workspace::open_named_session(&dir, &name, cx);
+                }
+                if !files.is_empty() {
+                    workspace::open_from_another_launch(files, Some(dir), cx);
+                }
+            });
         }
     })
     .detach();
@@ -578,5 +623,19 @@ mod tests {
         let args = parse(&["-l", "-dd"]).unwrap();
         assert!(args.log);
         assert_eq!(args.debug, 2);
+        // --session NAME (issue #62), or --session=NAME.
+        let args = parse(&["--session", " work ", "a.log"]).unwrap();
+        assert_eq!(args.session.as_deref(), Some("work"));
+        assert_eq!(args.files, [PathBuf::from("a.log")]);
+        assert_eq!(
+            parse(&["--session=two words"]).unwrap().session.as_deref(),
+            Some("two words")
+        );
+        assert!(
+            parse(&["--session"])
+                .unwrap_err()
+                .starts_with("--session needs")
+        );
+        assert!(parse(&["--session", " "]).is_err());
     }
 }

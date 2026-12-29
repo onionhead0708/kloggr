@@ -29,7 +29,7 @@ use gpui_component::{h_flex, v_flex};
 use kloggr_core::file::OpenError;
 use kloggr_core::settings::{FileContext, OpenFile, Session, WindowFiles, WindowGeometry};
 use kloggr_core::{Encoding, IndexProgress, LogFile, OpenOptions, encoding};
-use kloggr_core::{archive, download};
+use kloggr_core::{archive, download, named_sessions};
 
 use crate::archives;
 use crate::background;
@@ -82,6 +82,8 @@ actions!(
         NewWindow,
         AddToFavorites,
         RemoveFromFavorites,
+        SaveSessionAs,
+        RemoveSession,
         ToggleFullScreen,
         MaximizeWindow,
         MinimizeWindow
@@ -108,6 +110,13 @@ pub struct OpenRecent {
 #[action(namespace = workspace, no_json)]
 pub struct OpenFavorite {
     pub path: PathBuf,
+}
+
+/// Opens a saved session from File > Sessions, by name.
+#[derive(Clone, PartialEq, Debug, Action)]
+#[action(namespace = workspace, no_json)]
+pub struct OpenSession {
+    pub name: String,
 }
 
 /// Tab actions, from the keyboard (Ctrl+1…8) and the tab context menu.
@@ -446,6 +455,36 @@ impl MainWindows {
     }
 }
 
+/// Reads the saved sessions again in every main window, for their File >
+/// Sessions menus.
+fn refresh_session_menus(cx: &mut App) {
+    for ws in MainWindows::live(cx) {
+        ws.update(cx, |ws, cx| {
+            ws.reload_named_sessions();
+            ws.update_menus(cx);
+        });
+    }
+}
+
+/// Opens the saved session `name`, each of its windows in a new window
+/// (issue #62). Returns false, and opens nothing, without such a session.
+pub fn open_named_session(config_dir: &Path, name: &str, cx: &mut App) -> bool {
+    let Some(session) = named_sessions::load(config_dir, name) else {
+        tracing::warn!("no session called {name:?}");
+        return false;
+    };
+    for files in session.windows {
+        crate::open_main_window(
+            Some(config_dir.to_owned()),
+            Some(files),
+            Vec::new(),
+            false,
+            cx,
+        );
+    }
+    true
+}
+
 /// Files given to a later kloggr launch, or opened from macOS's Finder:
 /// they open in the main window active last, which comes to the front
 /// (klogg: `KloggApp::loadFileNonInteractive`). Without a main window, one
@@ -513,6 +552,8 @@ pub struct Workspace {
     _picker: Option<Entity<archives::ArchivePicker>>,
     /// The open file switcher (Ctrl+Shift+O).
     _switcher: Option<Entity<switcher::FileSwitcher>>,
+    /// The saved sessions' names and file counts, for File > Sessions.
+    named_sessions: Vec<(String, usize)>,
     /// The tabs' crawlers, most recently used first, for Ctrl+Tab in
     /// most-recently-used order (Options > General).
     mru: Vec<EntityId>,
@@ -587,6 +628,7 @@ impl Workspace {
             _extract: None,
             _picker: None,
             _switcher: None,
+            named_sessions: Vec::new(),
             mru: Vec::new(),
             mru_cycle: None,
             age: None,
@@ -611,6 +653,7 @@ impl Workspace {
             download_cancel: Arc::default(),
             _download: None,
         };
+        this.reload_named_sessions();
         this.update_menus(cx);
         // Set names and active sets show in the menus.
         cx.observe_global::<Highlighters>(|this, cx| this.update_menus(cx))
@@ -658,6 +701,7 @@ impl Workspace {
                         .items(recent_items)
                         .disabled(recent.is_empty()),
                 ),
+                MenuItem::submenu(self.sessions_menu()),
                 MenuItem::separator(),
                 MenuItem::action(tr!("Close"), Close),
                 MenuItem::action(tr!("Close Others"), CloseOthers),
@@ -768,6 +812,145 @@ impl Workspace {
             }),
         );
         Menu::new(tr!("Favorites")).items(items)
+    }
+
+    /// File > Sessions (issue #62): save this window's tabs under a name,
+    /// remove a saved session, then the saved sessions, which open in a new
+    /// window.
+    fn sessions_menu(&self) -> Menu {
+        let can_save =
+            self.config_dir.is_some() && self.tabs.iter().any(|t| !Self::is_temporary(&t.path));
+        let mut items = vec![
+            MenuItem::action(tr!("Save Session As…"), SaveSessionAs).disabled(!can_save),
+            MenuItem::action(tr!("Remove Session…"), RemoveSession)
+                .disabled(self.named_sessions.is_empty()),
+        ];
+        if !self.named_sessions.is_empty() {
+            items.push(MenuItem::separator());
+        }
+        items.extend(self.named_sessions.iter().map(|(name, count)| {
+            let label = if *count == 1 {
+                tr!("{name} (1 file)", name = name)
+            } else {
+                tr!("{name} ({count} files)", name = name, count = count)
+            };
+            MenuItem::action(label, OpenSession { name: name.clone() })
+        }));
+        Menu::new(tr!("Sessions")).items(items)
+    }
+
+    /// Reads the saved sessions again, for File > Sessions.
+    fn reload_named_sessions(&mut self) {
+        self.named_sessions = self
+            .config_dir
+            .as_deref()
+            .map(named_sessions::list)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|s| {
+                let count = s.file_count();
+                (s.name, count)
+            })
+            .collect();
+    }
+
+    /// File > Sessions > Save Session As…: asks for a name, then whether
+    /// to replace a session saved under it.
+    fn prompt_save_session(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.config_dir.is_none() {
+            return;
+        }
+        let prompt = Prompt {
+            title: tr!("Save session"),
+            label: tr!("Name"),
+            placeholder: None,
+            ok: tr!("Save"),
+            accept: |text| named_sessions::valid_name(text).is_some(),
+        };
+        self.prompt_text(
+            prompt,
+            String::new(),
+            |this, name, window, cx| {
+                let Some(dir) = this.config_dir.clone() else {
+                    return;
+                };
+                let Some(name) = named_sessions::valid_name(&name).map(str::to_owned) else {
+                    return;
+                };
+                if !named_sessions::exists(&dir, &name) {
+                    this.save_named_session(&name, cx);
+                    return;
+                }
+                let (yes, no) = (tr!("Replace"), tr!("Cancel"));
+                let answer = window.prompt(
+                    PromptLevel::Warning,
+                    &tr!("A session called {name} exists. Replace it?", name = name),
+                    None,
+                    &[yes.as_ref(), no.as_ref()],
+                    cx,
+                );
+                cx.spawn_in(window, async move |this, cx| {
+                    if answer.await == Ok(0) {
+                        this.update(cx, |this, cx| this.save_named_session(&name, cx))
+                            .ok();
+                    }
+                })
+                .detach();
+            },
+            window,
+            cx,
+        );
+    }
+
+    /// Saves this window's tabs as the session `name`.
+    pub(crate) fn save_named_session(&mut self, name: &str, cx: &mut Context<Self>) {
+        let Some(dir) = &self.config_dir else {
+            return;
+        };
+        let session = named_sessions::NamedSession::new(name, self.window_files(cx));
+        if let Err(e) = named_sessions::save(dir, &session) {
+            tracing::warn!("{e}");
+            return;
+        }
+        // Every window's menu, this one included once its update is over.
+        cx.defer(refresh_session_menus);
+    }
+
+    /// File > Sessions > Remove Session…: asks which one.
+    fn prompt_remove_session(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let names: Vec<String> = self.named_sessions.iter().map(|(n, _)| n.clone()).collect();
+        if names.is_empty() {
+            return;
+        }
+        let Some(dir) = self.config_dir.clone() else {
+            return;
+        };
+        let labels = switcher::Labels {
+            title: tr!("Remove session"),
+            ok: tr!("Remove"),
+        };
+        let entries = names
+            .iter()
+            .map(|name| switcher::Entry {
+                name: name.clone(),
+                path: dir
+                    .join(named_sessions::SESSIONS_DIR)
+                    .join(named_sessions::file_name(name)),
+            })
+            .collect();
+        self._switcher = Some(switcher::open(
+            labels,
+            entries,
+            0,
+            window,
+            cx,
+            move |index, _, cx| {
+                if let Err(e) = named_sessions::remove(&dir, &names[index]) {
+                    tracing::warn!("cannot remove session {:?}: {e}", names[index]);
+                }
+                cx.defer(refresh_session_menus);
+            },
+        ));
     }
 
     /// klogg: View > Opened Files: the switcher, then a tab per file.
@@ -2447,6 +2630,22 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &RemoveFromFavorites, window, cx| {
                 this.prompt_remove_favorite(window, cx)
             }))
+            .on_action(cx.listener(|this, _: &SaveSessionAs, window, cx| {
+                this.prompt_save_session(window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &RemoveSession, window, cx| {
+                this.prompt_remove_session(window, cx)
+            }))
+            .on_action(cx.listener(|this, a: &OpenSession, _, cx| {
+                let (Some(dir), name) = (this.config_dir.clone(), a.name.clone()) else {
+                    return;
+                };
+                cx.defer(move |cx| {
+                    if !open_named_session(&dir, &name, cx) {
+                        refresh_session_menus(cx);
+                    }
+                });
+            }))
             .on_action(cx.listener(|this, a: &OpenFavorite, window, cx| {
                 this.open_favorite(a.path.clone(), window, cx)
             }))
@@ -3635,6 +3834,74 @@ mod tests {
             windows.iter().map(paths).collect::<Vec<_>>(),
             [vec![a.clone()]]
         );
+    }
+
+    /// File > Sessions (issue #62): a window's tabs saved under a name open
+    /// again in a new window, with their searches.
+    #[gpui::test]
+    fn named_sessions_save_and_open(cx: &mut TestAppContext) {
+        let fx = Fixture::new("named-sessions");
+        let (a, b) = (fx.log("a.log", 5), fx.log("b.log", 3));
+        let (ws, cx) = workspace(cx, fx.config());
+        assert!(ws.read_with(cx, |ws, _| ws.named_sessions.is_empty()));
+        ws.update_in(cx, |ws, window, cx| {
+            ws.open(a.clone(), window, cx);
+            ws.open(b.clone(), window, cx);
+        });
+        wait_indexed(&ws, cx);
+        let crawler = ws.read_with(cx, |ws, _| ws.tabs[1].crawler.clone());
+        crawler.update_in(cx, |c, window, cx| {
+            c.set_search_text("b.log 2", window, cx);
+            c.start_search(window, cx);
+        });
+        cx.run_until_parked();
+        ws.update(cx, |ws, cx| ws.save_named_session(" Work ", cx));
+        cx.run_until_parked();
+        assert_eq!(
+            ws.read_with(cx, |ws, _| ws.named_sessions.clone()),
+            [("Work".to_owned(), 2)]
+        );
+        let saved = named_sessions::load(&fx.config(), "work").unwrap();
+        assert_eq!(saved.windows[0].current_file, 1);
+        assert_eq!(
+            saved.windows[0].open_files[1].context.searches[0].text,
+            "b.log 2"
+        );
+
+        // It opens in a new window, this one untouched.
+        cx.dispatch_action(OpenSession {
+            name: "Work".into(),
+        });
+        cx.run_until_parked();
+        let ws2 = cx.update(|_, cx| {
+            let live = MainWindows::live(cx);
+            assert_eq!(live.len(), 2);
+            live[1].clone()
+        });
+        wait_indexed(&ws2, cx);
+        let (paths, active) = ws2.read_with(cx, |ws, _| {
+            (
+                ws.tabs.iter().map(|t| t.path.clone()).collect::<Vec<_>>(),
+                ws.active,
+            )
+        });
+        assert_eq!((paths, active), (vec![a.clone(), b.clone()], 1));
+        let crawler = ws2.read_with(cx, |ws, _| ws.tabs[1].crawler.clone());
+        wait_until(cx, |cx| {
+            crawler.read_with(cx, |c, cx| {
+                c.filter().read(cx).matches().iter().collect::<Vec<_>>() == [2]
+            })
+        });
+        assert_eq!(ws.read_with(cx, |ws, _| ws.tabs.len()), 2);
+
+        // Removed, it is gone from both windows' menus; opening it again
+        // does nothing.
+        named_sessions::remove(&fx.config(), "Work").unwrap();
+        cx.update(|_, cx| refresh_session_menus(cx));
+        assert!(ws2.read_with(cx, |ws, _| ws.named_sessions.is_empty()));
+        assert!(!cx.update(|_, cx| open_named_session(&fx.config(), "Work", cx)));
+        cx.run_until_parked();
+        assert_eq!(cx.update(|_, cx| MainWindows::live(cx)).len(), 2);
     }
 
     #[test]

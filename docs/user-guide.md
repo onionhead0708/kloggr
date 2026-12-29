@@ -29,6 +29,16 @@ command line start a new session instead; `-s` reopens the last one as well,
 and `-n` never does. With no file open, the window has an **Open File…**
 button and lists the recent files and the favorites: click one to open it.
 
+**File > Sessions** keeps sets of files under a name, for the logs of one
+project or one system. **Save Session As…** saves the window's tabs, with
+the same state as the last session (marks, searches, results tabs, search
+limits), under a name; a name already used asks before replacing it. Each
+saved session is listed in the menu with its number of files: choosing it
+opens its files in a new window. **Remove Session…** deletes one.
+`kloggr --session NAME` opens a saved session at startup instead of the last
+one, or in a new window of the kloggr already running. The sessions are files
+in the `sessions` folder of the settings folder.
+
 **Help > Documentation** shows this guide, with its contents on the left
 (click a heading to show it at the top) and Ctrl+F to find text in it (Enter and
 Shift+Enter, or F3 and Shift+F3, go to the next and previous match).

@@ -9,7 +9,8 @@
 //! first kloggr crashed) just fails to connect: the new kloggr takes over.
 //!
 //! The message is text: the token, then one absolute path per line, then an
-//! empty line. The answer is `ok`. A path that isn't valid Unicode is sent
+//! empty line. A line `\0session NAME` (a path can't hold a NUL) asks to
+//! open a named session (`kloggr --session NAME`). The answer is `ok`. A path that isn't valid Unicode is sent
 //! in [`crate::raw_path::encode`]'s escaped form, so it arrives intact.
 
 use std::hash::{BuildHasher, Hasher};
@@ -21,9 +22,29 @@ use std::time::Duration;
 const FILE: &str = "instance";
 const TIMEOUT: Duration = Duration::from_secs(2);
 
+/// What a later launch sends.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Message {
+    pub files: Vec<PathBuf>,
+    /// A named session to open (`--session NAME`).
+    pub session: Option<String>,
+}
+
+const SESSION_LINE: &str = "\0session ";
+
 /// Sends `files` (made absolute) to the running kloggr. `Ok(true)` if one
 /// received them; `Ok(false)` if none is running.
 pub fn send_to_running(config_dir: &Path, files: &[PathBuf]) -> std::io::Result<bool> {
+    send_message(config_dir, files, None)
+}
+
+/// Like [`send_to_running`], also asking it to open the named session
+/// `session`.
+pub fn send_message(
+    config_dir: &Path,
+    files: &[PathBuf],
+    session: Option<&str>,
+) -> std::io::Result<bool> {
     let Some((port, token)) = read_instance_file(config_dir) else {
         return Ok(false);
     };
@@ -43,6 +64,11 @@ pub fn send_to_running(config_dir: &Path, files: &[PathBuf]) -> std::io::Result<
             message += &file;
             message.push('\n');
         }
+    }
+    if let Some(name) = session.filter(|n| !n.contains(['\n', '\r'])) {
+        message += SESSION_LINE;
+        message += name;
+        message.push('\n');
     }
     message.push('\n');
     stream.write_all(message.as_bytes())?;
@@ -77,7 +103,7 @@ impl Server {
 
     /// Waits for launches (blocking: run it on a thread), and hands the
     /// files of each to `received`. Returns when listening fails.
-    pub fn serve(&self, mut received: impl FnMut(Vec<PathBuf>)) {
+    pub fn serve(&self, mut received: impl FnMut(Message)) {
         for stream in self.listener.incoming() {
             let Ok(stream) = stream else { continue };
             match self.read_message(stream) {
@@ -88,7 +114,7 @@ impl Server {
         }
     }
 
-    fn read_message(&self, stream: TcpStream) -> std::io::Result<Option<Vec<PathBuf>>> {
+    fn read_message(&self, stream: TcpStream) -> std::io::Result<Option<Message>> {
         stream.set_read_timeout(Some(TIMEOUT))?;
         let mut reader = BufReader::new(stream.try_clone()?);
         let mut token = String::new();
@@ -96,7 +122,7 @@ impl Server {
         if token.trim_end() != self.token {
             return Ok(None);
         }
-        let mut files = Vec::new();
+        let mut message = Message::default();
         loop {
             let mut line = String::new();
             if reader.read_line(&mut line)? == 0 {
@@ -106,13 +132,17 @@ impl Server {
             if line.is_empty() {
                 break;
             }
+            if let Some(name) = line.strip_prefix(SESSION_LINE) {
+                message.session = Some(name.to_owned());
+                continue;
+            }
             match crate::raw_path::decode(line) {
-                Some(file) => files.push(file),
+                Some(file) => message.files.push(file),
                 None => tracing::warn!("ignored a malformed path from another kloggr: {line}"),
             }
         }
         (&stream).write_all(b"ok\n")?;
-        Ok(Some(files))
+        Ok(Some(message))
     }
 
     /// Removes the instance file, if it is still this kloggr's.
@@ -247,10 +277,19 @@ mod tests {
         let got = rx.recv_timeout(Duration::from_secs(5)).unwrap();
         // (On Windows "/var/log/syslog" gets the current drive.)
         let expected = [&relative, &absolute, &odd].map(|p| std::path::absolute(p).unwrap());
-        assert_eq!(got, expected);
+        assert_eq!(got.files, expected);
+        assert_eq!(got.session, None);
         // No files: the running kloggr is just asked to show itself.
         assert!(send_to_running(&dir.0, &[]).unwrap());
-        assert!(rx.recv_timeout(Duration::from_secs(5)).unwrap().is_empty());
+        assert_eq!(
+            rx.recv_timeout(Duration::from_secs(5)).unwrap(),
+            Message::default()
+        );
+        // A named session (`--session`), with or without files.
+        assert!(send_message(&dir.0, std::slice::from_ref(&absolute), Some("pay ments")).unwrap());
+        let got = rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert_eq!(got.session.as_deref(), Some("pay ments"));
+        assert_eq!(got.files.len(), 1);
 
         // A wrong token is refused.
         let (port, _) = read_instance_file(&dir.0).unwrap();
