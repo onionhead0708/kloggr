@@ -149,8 +149,21 @@ check new shortcuts in the real app too (see `docs/decisions/20261110-070215-col
   worktree can leave `target/debug/kloggr` linked from the wrong sources. Before a visual
   check, `touch` the changed crates' `lib.rs`/`main.rs`, rebuild, copy the binary to the
   scratchpad under its own name, and `grep -c "<a new string>"` it.
-- **Xvfb**: a GPUI menu takes up to 2 s to open after a click; wait before the screenshot.
-  `Escape` doesn't close a GPUI prompt: click its Cancel button.
+- **Xvfb**: a GPUI menu takes up to 2 s to open after a click (wait 3–4 s before the
+  screenshot); the menu bar is at y≈50, under the title bar. `Escape` doesn't close a GPUI
+  prompt: click its Cancel button. Opening an archive first asks whether to extract it
+  (a prompt, unless Options > File extracts without asking). Stop the app (`pkill -x`)
+  before copying a new binary over the one it runs ("Text file busy"). Tooltips can be
+  wider than their anchor: crop generously. A catalog to try goes in
+  `$KLOGGR_CONFIG_DIR/translations/`, with `[general] language = "zh-CN"` in `settings.toml`;
+  CJK text needs `fonts-noto-cjk`.
+- **GPUI path prompts** can't open in a given folder: to read a file at a known place
+  (e.g. klogg's settings, #133), open it directly when it exists and fall back to the picker.
+- **Qt settings on macOS** are a plist (`~/Library/Preferences/com.<org>.<app>.plist`):
+  Qt maps `/` in keys to `.`, and a literal `.` to `·` (`kloggr-core::klogg_import`).
+- **Flaky under load**: `crash::tests::hook_saves_a_report` and
+  `file::tests::saves_lines_as_they_are` can fail while another build runs at the same
+  time; re-run them alone before looking for a bug.
 - **GitHub from a cloud session** (only `gh api` REST, repository-scoped):
   - Issue status (Draft, Backlog, Todo, In progress, In review): read `.status`, set with
     `gh api -X PATCH repos/OWNER/REPO/issues/N -f status="In progress"`. Projects v2 and
