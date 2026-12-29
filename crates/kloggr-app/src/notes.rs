@@ -6,7 +6,13 @@
 //!
 //! Notes are anchored by byte offset (`kloggr_core::notes`), and saved in
 //! the configuration folder a moment after each change, except on
-//! temporary tabs, whose notes stay in memory ("Export to keep them").
+//! temporary tabs (clipboard, URL, Open selection in new tab), whose notes
+//! stay in memory: each one shows "Not saved" ("Export to keep them").
+//! Files extracted from an archive keep their notes under the archive's
+//! path and the member's (#136).
+//!
+//! Every tab showing a file, in any window, sees a note added, changed or
+//! deleted in another at once ([`NotesHub`], #136).
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -14,12 +20,13 @@ use std::time::Duration;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    App, AppContext as _, Context, Entity, EventEmitter, Focusable as _, InteractiveElement,
-    IntoElement, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled,
-    Subscription, Task, Window, actions, div, px,
+    App, AppContext as _, Context, Entity, EventEmitter, Focusable as _, Global,
+    InteractiveElement, IntoElement, ParentElement, Render, SharedString,
+    StatefulInteractiveElement, Styled, Subscription, Task, WeakEntity, Window, actions, div, px,
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::input::{InputEvent, Textarea, TextareaState};
+use gpui_component::tooltip::Tooltip;
 use gpui_component::{ActiveTheme, Sizable, h_flex, v_flex};
 use kloggr_core::LogFile;
 use kloggr_core::notes::{self, Anchor, Exported, Note, NotesStore};
@@ -77,11 +84,19 @@ struct Item {
     _subscription: Option<Subscription>,
 }
 
+/// Every tab's notes, so that a change in one shows in the others showing
+/// the same file, in any window (#136): all windows are in one process.
+#[derive(Default)]
+struct NotesHub(Vec<WeakEntity<Notes>>);
+
+impl Global for NotesHub {}
+
 /// The notes of one tab's file.
 pub struct Notes {
+    /// The file the notes are kept under: the file's path, or for a file
+    /// extracted from an archive, `archive!/member` (#136).
     path: Option<PathBuf>,
-    /// Kept in memory only (clipboard, URL, extracted or opened-selection
-    /// tabs).
+    /// Kept in memory only (clipboard, URL or opened-selection tabs).
     temporary: bool,
     store: Option<NotesStore>,
     log: Option<Arc<LogFile>>,
@@ -99,7 +114,11 @@ pub struct Notes {
 impl EventEmitter<NotesEvent> for Notes {}
 
 impl Notes {
-    pub fn new(cx: &App) -> Self {
+    pub fn new(cx: &mut Context<Self>) -> Self {
+        let me = cx.entity().downgrade();
+        let hub = cx.default_global::<NotesHub>();
+        hub.0.retain(|n| n.upgrade().is_some());
+        hub.0.push(me);
         Self {
             path: None,
             temporary: false,
@@ -115,10 +134,18 @@ impl Notes {
     }
 
     /// A new snapshot of the file: loads its notes the first time, then
-    /// places each note in it.
-    pub fn set_log(&mut self, log: Option<Arc<LogFile>>, temporary: bool, cx: &mut Context<Self>) {
-        let path = log.as_ref().map(|l| l.path().to_path_buf());
-        if path != self.path {
+    /// places each note in it. `saved_as` is the name the notes are kept
+    /// under (the file's path, or an archive member's key); `None` keeps
+    /// them in memory only.
+    pub fn set_log(
+        &mut self,
+        log: Option<Arc<LogFile>>,
+        saved_as: Option<PathBuf>,
+        cx: &mut Context<Self>,
+    ) {
+        let temporary = log.is_some() && saved_as.is_none();
+        let path = saved_as.or_else(|| log.as_ref().map(|l| l.path().to_path_buf()));
+        if path != self.path || temporary != self.temporary {
             self.items.clear();
             self.deleted.clear();
             self.selected = None;
@@ -192,6 +219,17 @@ impl Notes {
         cx.notify();
     }
 
+    /// The name the notes are kept under; `None` in memory only.
+    #[cfg(test)]
+    pub(crate) fn saved_as(&self) -> Option<&std::path::Path> {
+        self.path.as_deref().filter(|_| !self.temporary)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn texts(&self) -> Vec<String> {
+        self.items.iter().map(|i| i.note.text.clone()).collect()
+    }
+
     #[cfg(test)]
     pub(crate) fn ids(&self) -> Vec<String> {
         self.items.iter().map(|i| i.note.id.clone()).collect()
@@ -225,6 +263,7 @@ impl Notes {
                 note.modified = notes::now_ms();
                 self.deleted.push(note);
                 self.schedule_save(cx);
+                self.share(cx);
             }
             cx.emit(NotesEvent::Changed);
             cx.notify();
@@ -238,7 +277,87 @@ impl Notes {
             item.note.text = text;
             item.note.modified = notes::now_ms();
             self.schedule_save(cx);
+            self.share(cx);
             cx.emit(NotesEvent::Changed);
+        }
+    }
+
+    /// The notes worth keeping or sharing: those with text, and the
+    /// deleted ones.
+    fn kept(&self) -> Vec<Note> {
+        self.items
+            .iter()
+            .map(|i| i.note.clone())
+            .filter(|n| !n.text.trim().is_empty())
+            .chain(self.deleted.iter().cloned())
+            .collect()
+    }
+
+    /// Gives the other tabs showing the same file this tab's notes.
+    fn share(&self, cx: &mut Context<Self>) {
+        let Some(path) = self.path.clone() else {
+            return;
+        };
+        let me = cx.entity_id();
+        let others: Vec<Entity<Notes>> = cx
+            .try_global::<NotesHub>()
+            .map(|hub| hub.0.iter().filter_map(WeakEntity::upgrade).collect())
+            .unwrap_or_default();
+        let notes = self.kept();
+        for other in others.into_iter().filter(|o| o.entity_id() != me) {
+            other.update(cx, |o, cx| {
+                if o.path.as_ref() == Some(&path) && o.temporary == self.temporary {
+                    o.receive(&notes, cx);
+                }
+            });
+        }
+    }
+
+    /// Notes from another tab showing the same file: of two versions of a
+    /// note, the later change wins, as when saving.
+    fn receive(&mut self, theirs: &[Note], cx: &mut Context<Self>) {
+        let mut changed = false;
+        for note in theirs {
+            let ours = self.items.iter().position(|i| i.note.id == note.id);
+            let deleted_here = self
+                .deleted
+                .iter()
+                .any(|d| d.id == note.id && d.modified >= note.modified);
+            if note.deleted {
+                if let Some(i) = ours
+                    && self.items[i].note.modified <= note.modified
+                {
+                    self.items.remove(i);
+                    self.deleted.push(note.clone());
+                    changed = true;
+                }
+                continue;
+            }
+            match ours {
+                // Of two changes in the same millisecond, theirs.
+                Some(i)
+                    if self.items[i].note.modified <= note.modified
+                        && self.items[i].note != *note =>
+                {
+                    let item = &mut self.items[i];
+                    item.note = note.clone();
+                    // Made again with the new text when drawn.
+                    item.editor = None;
+                    item._subscription = None;
+                    changed = true;
+                }
+                Some(_) => {}
+                None if !deleted_here => {
+                    self.items.push(Item::new(note.clone()));
+                    changed = true;
+                }
+                None => {}
+            }
+        }
+        if changed {
+            self.resolve();
+            cx.emit(NotesEvent::Changed);
+            cx.notify();
         }
     }
 
@@ -260,13 +379,7 @@ impl Notes {
         let (Some(path), Some(store), false) = (&self.path, &self.store, self.temporary) else {
             return;
         };
-        let notes: Vec<Note> = self
-            .items
-            .iter()
-            .map(|i| i.note.clone())
-            .filter(|n| !n.text.trim().is_empty())
-            .chain(self.deleted.iter().cloned())
-            .collect();
+        let notes = self.kept();
         match store.save(path, &notes) {
             Ok(merged) => {
                 // Notes another kloggr added show too.
@@ -297,7 +410,13 @@ impl Notes {
         let Some(path) = self.path.clone() else {
             return;
         };
-        let dir = path.parent().map(PathBuf::from).unwrap_or_default();
+        // An archive member's key: next to the archive.
+        let shown = path.to_string_lossy();
+        let dir = match shown.split_once("!/") {
+            Some((archive, _)) => std::path::Path::new(archive).parent().map(PathBuf::from),
+            None => path.parent().map(PathBuf::from),
+        }
+        .unwrap_or_default();
         let name = format!(
             "{}.notes.json",
             path.file_name().unwrap_or_default().to_string_lossy()
@@ -410,6 +529,18 @@ impl Notes {
     }
 }
 
+/// The start of the noted line, on one line.
+fn head(item: &Item, color: gpui::Hsla) -> gpui::Div {
+    div()
+        .min_w_0()
+        .text_xs()
+        .text_color(color)
+        .overflow_hidden()
+        .whitespace_nowrap()
+        .text_ellipsis()
+        .child(item.note.head.clone())
+}
+
 impl Item {
     fn new(note: Note) -> Self {
         Self {
@@ -434,6 +565,9 @@ impl Render for Notes {
         }
         let theme = cx.theme();
         let (muted, border, accent) = (theme.muted_foreground, theme.border, theme.primary);
+        let (warning, warning_text, danger) =
+            (theme.warning, theme.warning_foreground, theme.danger);
+        let memory_only = self.temporary;
         let notes =
             self.items
                 .iter()
@@ -455,8 +589,11 @@ impl Render for Notes {
                             false,
                         ),
                         Anchor::Hidden => (tr!("Before the part shown"), true),
-                        Anchor::Orphan => (tr!("Line not found"), true),
+                        // Notes assume the log only grows at its end (owner's
+                        // decision on #136): nothing looks for the line.
+                        Anchor::Orphan => (tr!("Log changed: this note's line can't be found"), true),
                     };
+                    let orphan = matches!(item.anchor, Anchor::Orphan);
                     let select_id = id.clone();
                     let delete_id = id.clone();
                     v_flex()
@@ -467,7 +604,8 @@ impl Render for Notes {
                         .border_1()
                         .rounded_md()
                         .border_color(if selected { accent } else { border })
-                        .when(lost, |d| d.opacity(0.6))
+                        // An orphan says so in words, readable (#136).
+                        .when(lost && !orphan, |d| d.opacity(0.6))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.select(&select_id.clone(), true, cx)
                         }))
@@ -478,18 +616,30 @@ impl Render for Notes {
                                     div()
                                         .text_xs()
                                         .font_weight(gpui::FontWeight::BOLD)
+                                        .when(orphan, |d| d.flex_1().min_w_0().text_color(danger))
                                         .child(place),
                                 )
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .text_xs()
-                                        .text_color(muted)
-                                        .overflow_hidden()
-                                        .whitespace_nowrap()
-                                        .text_ellipsis()
-                                        .child(item.note.head.clone()),
-                                )
+                                .when(memory_only, |d| {
+                                    d.child(
+                                        div()
+                                            .id(("note-memory", index))
+                                            .debug_selector(move || format!("note-memory-{index}"))
+                                            .flex_shrink_0()
+                                            .px_1()
+                                            .rounded_sm()
+                                            .bg(warning)
+                                            .text_xs()
+                                            .text_color(warning_text)
+                                            .child(tr!("Not saved"))
+                                            .tooltip(|window, cx| {
+                                                Tooltip::new(tr!(
+                                                    "Kept in memory only: this note won't be here when the file is opened again. Export to keep it."
+                                                ))
+                                                .build(window, cx)
+                                            }),
+                                    )
+                                })
+                                .when(!orphan, |d| d.child(head(item, muted).flex_1()))
                                 .child(
                                     Button::new(("delete-note", index))
                                         .ghost()
@@ -501,6 +651,8 @@ impl Render for Notes {
                                         })),
                                 ),
                         )
+                        // The line it was on, under the message.
+                        .when(orphan, |d| d.child(head(item, muted)))
                         .child(Textarea::new(&editor).h(px(64.)))
                 });
         v_flex()
@@ -591,10 +743,13 @@ impl crate::crawler::Crawler {
     /// Gives the notes the snapshot shown.
     pub(crate) fn update_notes(&mut self, cx: &mut Context<Self>) {
         let log = self.log.clone();
-        let temporary = log
-            .as_ref()
-            .is_some_and(|l| crate::workspace::Workspace::is_temporary(l.path()));
-        self.notes.update(cx, |n, cx| n.set_log(log, temporary, cx));
+        let saved_as = log.as_ref().and_then(|l| {
+            let path = l.path();
+            crate::archives::ArchiveMembers::key(path, cx).or_else(|| {
+                (!crate::workspace::Workspace::is_temporary(path)).then(|| path.to_path_buf())
+            })
+        });
+        self.notes.update(cx, |n, cx| n.set_log(log, saved_as, cx));
     }
 
     /// Draws the notes in every view of the tab.
@@ -628,5 +783,94 @@ impl crate::crawler::Crawler {
 
     pub(crate) fn select_note(&mut self, id: &str, cx: &mut Context<Self>) {
         self.notes.update(cx, |n, cx| n.select(id, false, cx));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::{TestAppContext, VisualTestContext};
+
+    fn log(name: &str) -> (PathBuf, Arc<LogFile>) {
+        let path = std::env::temp_dir().join(format!("kloggr-notes-{}-{name}", std::process::id()));
+        std::fs::write(&path, "a\nb ERROR\nc\n").unwrap();
+        let log = Arc::new(LogFile::open(&path).unwrap());
+        (path, log)
+    }
+
+    /// Two tabs (or windows) on the same file: a note made, changed or
+    /// deleted in one shows in the other at once (#136); another file's
+    /// tab is left alone.
+    #[gpui::test]
+    fn notes_are_shared_between_tabs(cx: &mut TestAppContext) {
+        let (path, file) = log("shared");
+        let (_, other_file) = log("other");
+        cx.update(gpui_component::init);
+        let (a, cx) = cx.add_window_view(|_, cx| Notes::new(cx));
+        let b = cx.new(Notes::new);
+        let c = cx.new(Notes::new);
+        a.update(cx, |n, cx| {
+            n.set_log(Some(file.clone()), Some(path.clone()), cx)
+        });
+        b.update(cx, |n, cx| {
+            n.set_log(Some(file.clone()), Some(path.clone()), cx)
+        });
+        c.update(cx, |n, cx| n.set_log(Some(other_file), None, cx));
+
+        a.update(cx, |n, cx| n.add(1, 1, None, cx));
+        assert!(
+            b.read_with(cx, |n, _| n.ids().is_empty()),
+            "empty: not shared"
+        );
+        let id = a.read_with(cx, |n, _| n.ids()[0].clone());
+        a.update(cx, |n, cx| n.edited(&id, "why?".into(), cx));
+        assert_eq!(b.read_with(cx, |n, _| n.texts()), ["why?"]);
+        assert_eq!(
+            b.read_with(cx, |n, _| n.spans().len()),
+            1,
+            "drawn there too"
+        );
+        assert!(c.read_with(cx, |n, _| n.ids().is_empty()));
+
+        // A change in the second tab comes back to the first.
+        b.update(cx, |n, cx| n.edited(&id, "because".into(), cx));
+        assert_eq!(a.read_with(cx, |n, _| n.texts()), ["because"]);
+        cx.run_until_parked();
+        assert_eq!(
+            a.read_with(cx, |n, _| n.texts()),
+            ["because"],
+            "redrawn editor"
+        );
+
+        a.update(cx, |n, cx| n.delete(&id, cx));
+        assert!(b.read_with(cx, |n, _| n.ids().is_empty()));
+        std::fs::remove_file(&path).ok();
+    }
+
+    /// Notes kept in memory only are marked "Not saved" (#136); a file's
+    /// notes kept under a name aren't.
+    #[gpui::test]
+    fn memory_only_notes_are_marked(cx: &mut TestAppContext) {
+        let (path, file) = log("memory");
+        cx.update(gpui_component::init);
+        let (notes, cx) = cx.add_window_view(|_, cx| Notes::new(cx));
+        let marked = |cx: &mut VisualTestContext| {
+            cx.run_until_parked();
+            cx.update(|window, _| window.refresh());
+            cx.run_until_parked();
+            cx.debug_bounds("note-memory-0").is_some()
+        };
+        notes.update(cx, |n, cx| {
+            n.set_log(Some(file.clone()), None, cx);
+            n.add(0, 1, None, cx);
+        });
+        assert!(notes.read_with(cx, |n, _| n.saved_as().is_none()));
+        assert!(marked(cx));
+        notes.update(cx, |n, cx| {
+            n.set_log(Some(file.clone()), Some(path.clone()), cx)
+        });
+        notes.update(cx, |n, cx| n.add(0, 1, None, cx));
+        assert!(!marked(cx));
+        std::fs::remove_file(&path).ok();
     }
 }

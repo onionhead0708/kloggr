@@ -446,19 +446,28 @@ the notes of the current file (drag its edge to resize it). In notes mode:
 Noted text has a yellow background in both views, in notes mode or not.
 Outside notes mode, hovering it shows the note in a tooltip.
 
-Notes stay on their lines while the file grows, and with **Open Last** and
-**Clear before this line**: a note above the part shown is listed as *Before
-the part shown*. When the file is rewritten and a note's line is gone, the
-note is greyed with *Line not found*; it can still be read, exported or
+Notes assume a log only grows at its end: they stay on their lines while
+the file grows, and with **Open Last** and **Clear before this line** (a note
+above the part shown is listed as *Before the part shown*). When the file is
+rewritten or edited and a note's line is no longer where it was, the note is
+greyed with *Log changed: this note's line can't be found*. kloggr doesn't
+look for the line elsewhere; the note can still be read, exported or
 deleted.
 
 Notes are saved in the configuration folder (`notes/`) a moment after each
-change, so they are there the next time the file is opened. Two kloggr
-running at once (`kloggr -m`) keep each other's notes. The notes of files
-not opened for 30 days are deleted; set the number of days, or 0 to keep
-them, in **Options > File**. On temporary tabs (from the clipboard, a URL, an
-archive, or Open selection in new tab), notes are not saved: the panel says
-so. Use **Export…**.
+change, so they are there the next time the file is opened. Every tab and
+window showing the same file shows a note as soon as it is typed, changed or
+deleted in another. Two kloggr running at once (`kloggr -m`) keep each
+other's notes, and see them when the file is opened again. The notes of
+files not opened for 30 days are deleted; set the number of days, or 0 to
+keep them, in **Options > File**.
+
+The notes of a file opened from an archive (`.zip`, `.tar.gz`, `.7z`…) or a
+compressed file (`.gz`, `.xz`…) are kept with the archive and the file's
+name in it: open the same archive and pick the same file, and they are back.
+On temporary tabs (from the clipboard, a URL, or Open selection in new tab),
+notes are kept in memory only: the panel says so, and each note shows **Not
+saved** (hover it for why). Use **Export…** to keep them.
 
 **Export…** writes the notes as JSON: for each note, its line number and
 the byte offset of its line in the file, the columns for part of a line,
@@ -631,6 +640,26 @@ The options and shortcuts are replaced. For
 highlighters, filters and the history, choose **Add the new ones** (a set
 whose name or id is already there, or a filter with the same pattern, is
 skipped) or **Replace them**. The settings take effect at once.
+
+### Moving from klogg
+
+**Tools > Import from klogg…** brings klogg's highlighter sets and color
+labels, predefined filters and search history into kloggr, from klogg's own
+settings files:
+
+| system | klogg's settings |
+|---|---|
+| Windows | `%APPDATA%\klogg\klogg.ini` and `klogg_session.ini` |
+| Linux | `~/.config/klogg/klogg.conf` and `klogg_session.conf` |
+| macOS | `~/Library/Preferences/com.klogg.klogg.plist` and `com.klogg.klogg_session.plist` |
+
+When klogg's file is there, kloggr reads it at once; otherwise (a portable
+klogg keeps `klogg.conf` next to `klogg.exe`) it asks for the file. The
+session file next to it, where klogg keeps the search history, is read too.
+The dialog is the one of **Import Settings…**: tick what to import (the
+search history is unticked unless you tick it), then choose to add to what
+kloggr has or replace it. klogg's options and shortcuts are not imported:
+kloggr's are different, so set them in **Tools > Options…**.
 
 ## When something goes wrong
 

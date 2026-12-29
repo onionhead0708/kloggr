@@ -381,7 +381,7 @@ pub struct Crawler {
 impl Crawler {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let filter = cx.new(|_| FilteredLines::new());
-        let notes = cx.new(|cx| crate::notes::Notes::new(cx));
+        let notes = cx.new(crate::notes::Notes::new);
         let main = cx.new(|cx| {
             let mut v = LogView::new(cx);
             v.set_filter(filter.clone(), cx);
@@ -3397,6 +3397,31 @@ mod tests {
         ] {
             assert!(json.contains(part), "{part} in {json}");
         }
+    }
+
+    /// A file extracted from an archive keeps its notes under the
+    /// archive's path and the member's (#136), not the temporary copy's.
+    #[gpui::test]
+    fn notes_of_archive_members(cx: &mut TestAppContext) {
+        let log = TempLog::new("member", 3);
+        let dir = log.0.parent().unwrap().to_path_buf();
+        let archive = PathBuf::from("/x/logs.zip");
+        cx.update(|cx| {
+            crate::archives::ArchiveMembers::record(
+                &archive,
+                &dir,
+                std::slice::from_ref(&log.0),
+                cx,
+            )
+        });
+        let (crawler, cx) = crawler(cx, &log);
+        let name = log.0.file_name().unwrap().to_string_lossy().into_owned();
+        let saved_as =
+            crawler.read_with(cx, |c, cx| c.notes.read(cx).saved_as().map(PathBuf::from));
+        assert_eq!(
+            saved_as,
+            Some(PathBuf::from(format!("/x/logs.zip!/{name}")))
+        );
     }
 
     /// Open Last (#57) on an open file, and a session part that no longer

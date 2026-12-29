@@ -60,6 +60,8 @@ bzip2 = "0.6.1"
 lzma-rs = "0.3.0"
 sevenz-rust2 = "0.25.0"
 zip = { version = "9.5.0", default-features = false, features = ["deflate"] }
+# klogg's macOS settings (QSettings native format, a binary plist): #133.
+plist = { version = "1.11", default-features = false }
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 
 # GPUI does layout and text shaping on the CPU every frame; an unoptimized

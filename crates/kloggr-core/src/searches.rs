@@ -38,7 +38,11 @@ const KLOGG_FILTERS_VERSION: i64 = 1;
 /// importFilters`, a `QSettings` INI file, usually `*.conf`). `None` if the
 /// file has no filters collection klogg would read.
 pub fn import_klogg_filters(text: &str) -> Option<Vec<PredefinedFilter>> {
-    let ini = crate::qt_ini::Ini::parse(text);
+    klogg_filters(&crate::qt_ini::Ini::parse(text))
+}
+
+/// [`import_klogg_filters`] from settings already read (#133).
+pub(crate) fn klogg_filters(ini: &crate::qt_ini::Ini) -> Option<Vec<PredefinedFilter>> {
     let group = "PredefinedFiltersCollection";
     let version = ini.int(&format!("{group}/version"))?;
     if version > KLOGG_FILTERS_VERSION {

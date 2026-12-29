@@ -86,6 +86,7 @@ actions!(
         RemoveSession,
         ExportSettings,
         ImportSettings,
+        ImportFromKlogg,
         ToggleFullScreen,
         MaximizeWindow,
         MinimizeWindow
@@ -803,6 +804,8 @@ impl Workspace {
                 MenuItem::separator(),
                 MenuItem::action(tr!("Export Settings…"), ExportSettings),
                 MenuItem::action(tr!("Import Settings…"), ImportSettings),
+                // #133.
+                MenuItem::action(tr!("Import from klogg…"), ImportFromKlogg),
             ]),
             self.favorites_menu(),
             // klogg: Help > Documentation, Report Issue, About.
@@ -1418,6 +1421,11 @@ impl Workspace {
             }
         };
         self.add_recent(archive_path, cx);
+        // Notes on its files are kept with the archive (#136), unless the
+        // archive itself is temporary (downloaded from a URL).
+        if !Self::is_temporary(archive_path) {
+            archives::ArchiveMembers::record(archive_path, dir, &files, cx);
+        }
         match files.as_slice() {
             [] => {
                 self.error = Some(tr!("{file} is empty", file = archive_path.display()).to_string())
@@ -2658,6 +2666,9 @@ impl Render for Workspace {
             }))
             .on_action(cx.listener(|_, _: &ImportSettings, window, cx| {
                 crate::settings_bundle::import(window, cx)
+            }))
+            .on_action(cx.listener(|_, _: &ImportFromKlogg, window, cx| {
+                crate::settings_bundle::import_klogg(window, cx)
             }))
             .on_action(cx.listener(|_, _: &EditPredefinedFilters, window, cx| {
                 crate::saved_searches::edit_filters(window, cx)
