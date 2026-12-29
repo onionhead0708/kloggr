@@ -218,6 +218,7 @@ pub fn all() -> Vec<Shortcut> {
     all.extend(crate::quick_find::shortcuts());
     all.extend(crate::go_to_line::shortcuts());
     all.extend(crate::follow::shortcuts());
+    all.extend(crate::part::shortcuts());
     all.extend(crate::log_view::shortcuts());
     all.extend(crate::highlighters::shortcuts());
     all

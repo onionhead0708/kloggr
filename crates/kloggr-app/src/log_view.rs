@@ -37,7 +37,7 @@ use gpui::{
     ShapedLine, SharedString, StatefulInteractiveElement, Style, Styled, Subscription, TextAlign,
     TextRun, Window, actions, div, fill, point, px, relative, size,
 };
-use gpui_component::{ActiveTheme, WindowExt};
+use gpui_component::{ActiveTheme, WindowExt, h_flex};
 
 use crate::archives::human_size;
 use gpui_component::menu::{ContextMenuExt, PopupMenu, PopupMenuItem};
@@ -97,6 +97,7 @@ actions!(
         SetSelectionStart,
         SetSelectionEnd,
         ExitView,
+        ClearBefore,
     ]
 );
 
@@ -376,6 +377,10 @@ pub enum LogViewEvent {
     /// A Color Lines change for the selected file lines (#42). The lines
     /// are empty for [`LineOp::ClearAll`].
     ColorLines(LineOp, Vec<usize>),
+    /// Clear Before (#61): show the file from this file line on.
+    ClearBefore(usize),
+    /// The header's Show whole file (#57, #61).
+    ShowWholeFile,
 }
 
 /// What a Color Lines action does (#42).
@@ -546,6 +551,9 @@ pub struct LogView {
     /// Separators (#48): a line is drawn under each of these file lines,
     /// sorted.
     separators: Arc<[usize]>,
+    /// What the part of the file shown leaves out, drawn above the lines
+    /// (#57, #61); `None`: the whole file is shown.
+    part_header: Option<SharedString>,
     /// Digits typed before a command (klogg: `digitsBuffer_`).
     digits: DigitsBuffer,
     /// Frozen columns (klogg: `frozenColumnsEnabled_`, `frozenColumn_`).
@@ -590,6 +598,7 @@ impl LogView {
             following: false,
             file_following: false,
             separators: Arc::default(),
+            part_header: None,
             digits: DigitsBuffer::new(),
             freeze: FrozenView::default(),
             overview: None,
@@ -663,6 +672,45 @@ impl LogView {
             self.following = true;
             cx.emit(LogViewEvent::FollowChanged(true));
         }
+    }
+
+    /// The header above the lines when only part of the file is shown.
+    pub fn set_part_header(&mut self, header: Option<SharedString>, cx: &mut Context<Self>) {
+        if self.part_header != header {
+            self.part_header = header;
+            cx.notify();
+        }
+    }
+
+    /// "⋯ 9.9 GiB skipped · Show whole file": not a line (no number, not
+    /// counted, searched, selected or copied), and it stays while the lines
+    /// scroll under it.
+    fn render_part_header(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        let header = self.part_header.clone()?;
+        let theme = cx.theme();
+        Some(
+            h_flex()
+                .debug_selector(|| "part-header".into())
+                .flex_none()
+                .w_full()
+                .px_2()
+                .gap_1()
+                .text_xs()
+                .text_color(theme.muted_foreground)
+                .bg(theme.muted.opacity(0.5))
+                .border_b_1()
+                .border_color(theme.border)
+                .child(format!("⋯ {header} ·"))
+                .child(
+                    div()
+                        .id("show-whole-file")
+                        .text_color(theme.link)
+                        .cursor_pointer()
+                        .hover(|d| d.underline())
+                        .child(tr!("Show whole file"))
+                        .on_click(cx.listener(|_, _, _, cx| cx.emit(LogViewEvent::ShowWholeFile))),
+                ),
+        )
     }
 
     /// The separators to draw (#48): under these file lines, sorted.
@@ -2096,8 +2144,22 @@ impl Render for LogView {
             .on_action(cx.listener(|v, _: &ClearAllColorLines, w, cx| {
                 v.color_lines_op(LineOp::ClearAll, w, cx)
             }))
+            .on_action(cx.listener(|v, _: &ClearBefore, _, cx| {
+                if let Some(line) = v.selected_line(false, cx) {
+                    cx.emit(LogViewEvent::ClearBefore(line));
+                }
+            }))
             .on_key_down(cx.listener(|v, event, _, cx| v.on_key_down(event, cx)))
-            .child(LogElement { view: cx.entity() })
+            .flex()
+            .flex_col()
+            .children(self.render_part_header(cx))
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .child(LogElement { view: cx.entity() }),
+            )
             .context_menu({
                 let view = cx.entity().downgrade();
                 move |menu, window, cx| {
@@ -2192,6 +2254,12 @@ impl LogView {
                         !limited,
                     )
             })
+            // #61: the file from the selected line on.
+            .menu_with_disabled(
+                tr!("Clear before this line"),
+                Box::new(ClearBefore),
+                nothing_selected,
+            )
             .submenu(tr!("Selection"), window, cx, move |menu, _, _| {
                 menu.menu_with_disabled(
                     tr!("Set selection start"),

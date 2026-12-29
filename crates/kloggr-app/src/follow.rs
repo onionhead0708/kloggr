@@ -280,9 +280,12 @@ impl Crawler {
     fn reindex_keeping(&mut self, keep: bool, cx: &mut Context<Self>) {
         let Some(log) = self.log.clone() else { return };
         let path = log.path().to_path_buf();
+        // The same part of the file (#57, #61), unless another was chosen.
+        let start = self.part.next_start.take().unwrap_or(log.options().start);
         let options = OpenOptions {
             encoding: self.encoding,
             hide_ansi: Preferences::get(cx).view.ansi.strips(),
+            start,
             ..OpenOptions::default()
         };
         let (tx, rx) = async_channel::unbounded();
@@ -338,8 +341,14 @@ impl Crawler {
                         self.apply_replaced(log, keep, cx);
                         cx.emit(CrawlerEvent::NewData);
                     }
-                    Err(OpenError::Cancelled(_)) => {}
-                    Err(e) => tracing::warn!("cannot reload: {e}"),
+                    Err(e) => {
+                        // The snapshot shown stays, with its marks.
+                        self.part.next_start = None;
+                        self.part.take_for_cancelled();
+                        if !matches!(e, OpenError::Cancelled(_)) {
+                            tracing::warn!("cannot reload: {e}");
+                        }
+                    }
                 }
                 // The file may have changed again while it was indexed.
                 if let Some(changed) = &self.watch.changed {
@@ -356,15 +365,19 @@ impl Crawler {
     /// auto-refresh runs the search again. With `keep` (View > Reload), the
     /// marks on lines the file still has are kept, and the last search
     /// runs again even without auto-refresh.
-    fn apply_replaced(&mut self, log: Arc<LogFile>, keep: bool, cx: &mut Context<Self>) {
+    pub(crate) fn apply_replaced(&mut self, log: Arc<LogFile>, keep: bool, cx: &mut Context<Self>) {
         self.stop_search();
         self.drop_kept_results();
         let count = log.line_count();
+        // Clear Before and Show Whole File move them with their lines.
+        let moved = self.part.take_for(&log);
+        self.part.snapshot_changed(&log);
+        let (moved_marks, moved_colors) = moved.unzip();
         self.filter.update(cx, |f, cx| {
-            let marks: Vec<usize> = if keep {
-                f.marks().iter().take_while(|&l| l < count).collect()
-            } else {
-                Vec::new()
+            let marks: Vec<usize> = match moved_marks {
+                Some(marks) => marks,
+                None if keep => f.marks().iter().take_while(|&l| l < count).collect(),
+                None => Vec::new(),
             };
             *f = FilteredLines::new();
             f.toggle_marks(marks, count);
@@ -372,25 +385,29 @@ impl Crawler {
         });
         // Line colours stay on the lines the file still has with Reload,
         // like the marks (#42).
-        if keep {
-            self.color_lines.truncate(count);
-        } else {
-            self.color_lines.clear();
+        match moved_colors {
+            Some(colors) => self.color_lines = colors,
+            None if keep => self.color_lines.truncate(count),
+            None => self.color_lines.clear(),
         }
         self.show_color_lines(cx);
         self.log = Some(log.clone());
         self.apply_context(cx);
         self.current_line = 0;
         self.searched = None;
-        // klogg: `loadingFinishedHandler` clears the search limits.
-        self.set_search_limits(0..usize::MAX, cx);
+        // klogg: `loadingFinishedHandler` clears the search limits (Clear
+        // Before moves them).
+        let limits = self.part.carry_limits.take().unwrap_or(0..usize::MAX);
+        self.set_search_limits(limits, cx);
         for view in [&self.main, &self.filtered] {
             let log = log.clone();
             view.update(cx, |v, cx| v.set_log(Some(log), cx));
         }
         let following = self.following;
         self.set_follow(following, cx);
-        self.set_separators(Arc::default(), cx);
+        let separators = self.part.carry_separators.take().unwrap_or_default();
+        self.set_separators(separators, cx);
+        self.show_part_header(cx);
         self.info = SearchInfo::default();
         match self.last_pattern.clone() {
             Some(pattern) if keep || self.options.auto_refresh => self.run(pattern, cx),

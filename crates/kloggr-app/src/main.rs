@@ -19,6 +19,7 @@ mod icons;
 mod key_capture;
 mod log_view;
 mod options_dialog;
+mod part;
 mod preferences;
 mod quick_find;
 mod results;
@@ -92,8 +93,9 @@ fn main() {
         args.files
     );
     // klogg: a second kloggr hands its files to the first, unless
-    // -m/--multi.
-    let single = !args.multi;
+    // -m/--multi. With --last-mb they open here, as with -m: the running
+    // kloggr gets only paths.
+    let single = !args.multi && args.last_mb.is_none();
     if let Some(dir) = kloggr_core::settings::config_dir().filter(|_| single) {
         match kloggr_core::instance::send_to_running(&dir, &args.files) {
             Ok(true) => return,
@@ -108,7 +110,10 @@ fn main() {
         files: Vec::new(),
         ..args.clone()
     };
-    let follow = cli.follow;
+    let how = OpenHow {
+        follow: cli.follow,
+        last_mb: cli.last_mb,
+    };
     let paths = args.files;
 
     // macOS: files opened from Finder (Open With, double-click) arrive as
@@ -150,7 +155,7 @@ fn main() {
         let mut first = None;
         for files in windows {
             let paths = std::mem::take(&mut paths);
-            let handle = open_main_window(config_dir.clone(), Some(files), paths, follow, cx);
+            let handle = open_main_window(config_dir.clone(), Some(files), paths, how, cx);
             first = first.or(handle);
         }
         if single && let Some(dir) = config_dir.clone() {
@@ -212,6 +217,15 @@ struct Args {
     log: bool,
     /// -d, --debug, once per level above warnings.
     debug: usize,
+    /// --last-mb N: open only the last N MB of the files given (#57).
+    last_mb: Option<u32>,
+}
+
+/// How the files given on the command line are opened.
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
+pub(crate) struct OpenHow {
+    pub(crate) follow: bool,
+    pub(crate) last_mb: Option<u32>,
 }
 
 impl Args {
@@ -221,6 +235,8 @@ A fast log viewer for very large files.
 
 Options:
   -f, --follow       follow the files given
+      --last-mb N    open only the last N MB of the files given (they open
+                     in this kloggr, not in one already running)
   -s, --load-session reopen the last session (the default without files)
   -n, --new-session  don't reopen the last session (the default with files)
   -l, --log          write a log file in the temporary folder
@@ -235,8 +251,26 @@ Options:
     fn parse(args: impl IntoIterator<Item = std::ffi::OsString>) -> Result<Self, String> {
         let mut out = Self::default();
         let mut only_files = false;
+        let mut want_mb = false;
         for arg in args {
             let text = arg.to_str();
+            if std::mem::take(&mut want_mb) {
+                let range = kloggr_core::options::OPEN_LAST_MB_RANGE;
+                match text
+                    .and_then(|t| t.parse::<u32>().ok())
+                    .filter(|n| range.contains(n))
+                {
+                    Some(n) => out.last_mb = Some(n),
+                    None => {
+                        return Err(format!(
+                            "--last-mb needs a number of MB from {} to {}",
+                            range.start(),
+                            range.end()
+                        ));
+                    }
+                }
+                continue;
+            }
             let flags: Vec<String> = match text {
                 _ if only_files => {
                     out.files.push(arg.into());
@@ -249,6 +283,15 @@ Options:
                 // Older macOS passes a process serial number to apps
                 // started from Finder.
                 Some(a) if a.starts_with("-psn_") => continue,
+                Some("--last-mb") => {
+                    want_mb = true;
+                    continue;
+                }
+                Some(a) if a.starts_with("--last-mb=") => {
+                    let value = a["--last-mb=".len()..].to_owned();
+                    out.last_mb = Self::parse(["--last-mb".into(), value.into()])?.last_mb;
+                    continue;
+                }
                 Some(a) if a.starts_with("--") => vec![a.to_owned()],
                 Some(a) if a.starts_with('-') && a.len() > 1 => {
                     a[1..].chars().map(|c| format!("-{c}")).collect()
@@ -273,6 +316,9 @@ Options:
                     other => return Err(format!("Unknown option {other}\n\n{}", Self::HELP)),
                 }
             }
+        }
+        if want_mb {
+            return Err("--last-mb needs a number of MB".to_owned());
         }
         Ok(out)
     }
@@ -379,7 +425,7 @@ pub(crate) fn open_main_window(
     config_dir: Option<PathBuf>,
     files: Option<kloggr_core::settings::WindowFiles>,
     paths: Vec<PathBuf>,
-    follow: bool,
+    how: OpenHow,
     cx: &mut App,
 ) -> Option<gpui::AnyWindowHandle> {
     let options = WindowOptions {
@@ -397,7 +443,7 @@ pub(crate) fn open_main_window(
                 workspace.restore(files, window, cx);
             }
             for path in paths {
-                workspace.open_following(path, follow, window, cx);
+                workspace.open_following(path, how, window, cx);
             }
             workspace
         });
@@ -562,6 +608,15 @@ mod tests {
             "files start a new session"
         );
         assert!(!none.reopen_session(false, false), "the option is off");
+        // --last-mb N (#57).
+        assert_eq!(
+            parse(&["--last-mb", "100", "a.log"]).unwrap().last_mb,
+            Some(100)
+        );
+        assert_eq!(parse(&["--last-mb=5"]).unwrap().last_mb, Some(5));
+        for bad in [&["--last-mb"][..], &["--last-mb", "x"], &["--last-mb=0"]] {
+            assert!(parse(bad).unwrap_err().starts_with("--last-mb needs"));
+        }
         let n = parse(&["-n"]).unwrap();
         assert!(!n.reopen_session(false, true));
         assert!(

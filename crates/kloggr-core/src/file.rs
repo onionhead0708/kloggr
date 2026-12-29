@@ -29,6 +29,80 @@ pub struct OpenOptions {
     pub hide_ansi: bool,
     /// How the bytes are read once the file is indexed.
     pub access: Access,
+    /// Which part of the file is shown (#57, #61).
+    pub start: Start,
+}
+
+/// Where the shown part of a file starts (#57 Open Last, #61 Clear
+/// Before). Line numbers count from 1 at that point.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum Start {
+    /// The whole file.
+    #[default]
+    Whole,
+    /// The last `n` bytes, from the first whole line in them (File > Open
+    /// Last). Applied again when the file is opened again, so after a
+    /// rotation it is the last bytes of the new file.
+    LastBytes(u64),
+    /// From byte `offset`, a line start, if the bytes there still hash to
+    /// `check` ([`Start::check_at`]); otherwise the whole file (Clear
+    /// Before, or a part kept in the session).
+    At { offset: u64, check: u64 },
+}
+
+/// Bytes hashed for [`Start::At`].
+const START_CHECK: usize = 4 << 10;
+
+impl Start {
+    /// The hash that [`Start::At`] checks: of the bytes of `data` just
+    /// before `offset` (up to 4 KiB, FNV-1a, stable across versions). They
+    /// are before the cut, so they stay the same while the file grows.
+    pub fn check_at(data: &[u8], offset: u64) -> u64 {
+        let at = (offset as usize).min(data.len());
+        let bytes = &data[at.saturating_sub(START_CHECK)..at];
+        bytes.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, &b| {
+            (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
+        })
+    }
+
+    /// Where the first line of the part starts in `data`, whose first line
+    /// would otherwise start at `bom`.
+    fn origin(self, data: &[u8], lf: encoding::LineFeed, bom: usize) -> usize {
+        let w = lf.width as usize;
+        match self {
+            Self::Whole => bom,
+            Self::LastBytes(n) => {
+                let len = data.len();
+                let Some(cut) = len.checked_sub(n as usize).filter(|&c| c > bom) else {
+                    return bom;
+                };
+                // Aligned on code units after the byte-order mark.
+                let cut = cut - (cut - bom) % w;
+                // The part starts after the first line feed at or after the
+                // cut, so that its first line is whole; without one there,
+                // after the line feed before the cut; without any, the
+                // whole file.
+                let after = (cut..=len).step_by(w).find(|&e| lf.ends_with_lf(data, e));
+                match after {
+                    Some(e) if e < len => e,
+                    _ => (bom + w..=cut)
+                        .rev()
+                        .step_by(w)
+                        .find(|&e| lf.ends_with_lf(data, e))
+                        .unwrap_or(bom),
+                }
+            }
+            Self::At { offset, check } => {
+                let at = offset as usize;
+                let fits = at > bom
+                    && at <= data.len()
+                    && (at - bom).is_multiple_of(w)
+                    && lf.ends_with_lf(data, at)
+                    && Self::check_at(data, offset) == check;
+                if fits { at } else { bom }
+            }
+        }
+    }
 }
 
 /// How a [`LogFile`]'s bytes are read once it is indexed.
@@ -318,11 +392,14 @@ impl ReadAhead {
     /// Unix only: Windows has no `mincore`, and reading a cached file again
     /// would slow its indexing by about a fifth.
     #[cfg(unix)]
-    fn run(&self, file: &File, map: &Mmap) {
+    fn run(&self, file: &File, map: &Mmap, from: usize) {
         const BLOCK: usize = 4 << 20;
         let len = map.len();
         let mut buf = Vec::new();
-        let mut at = 0usize;
+        // From the page holding `from` (the start of the part shown).
+        let page = 64 << 10;
+        let mut at = from - from % page;
+        self.read.store(at as u64, Ordering::Release);
         while at < len && !self.stop.load(Ordering::Relaxed) {
             if at as u64 >= self.indexed.load(Ordering::Relaxed) + READ_AHEAD_WINDOW {
                 std::thread::sleep(std::time::Duration::from_millis(1));
@@ -417,7 +494,9 @@ impl LogFile {
         let detected_encoding =
             encoding::detect(&data[..data.len().min(encoding::DETECTION_SAMPLE)]);
         let encoding = options.encoding.unwrap_or(detected_encoding);
-        let mut index = LineIndex::new(encoding.line_feed(), encoding.bom_len(data));
+        let bom = encoding.bom_len(data);
+        let origin = options.start.origin(data, encoding.line_feed(), bom);
+        let mut index = LineIndex::new(encoding.line_feed(), origin);
         let mut on_progress = on_progress;
         let ahead = ReadAhead::default();
         let len = data.len() as u64;
@@ -425,7 +504,7 @@ impl LogFile {
             #[cfg(unix)]
             let reading = map
                 .as_ref()
-                .map(|map| scope.spawn(|| ahead.run(&file, map)))
+                .map(|map| scope.spawn(|| ahead.run(&file, map, origin)))
                 .is_some();
             // No read-ahead thread on Windows (see `ReadAhead::run`).
             #[cfg(not(unix))]
@@ -434,13 +513,18 @@ impl LogFile {
                 false
             };
             if reading {
-                ahead.wait(0, len, cancel);
+                ahead.wait(origin as u64, len, cancel);
             } else {
                 ahead.read.store(u64::MAX, Ordering::Relaxed);
             }
             let result = index.extend_with(data, cancel, |p| {
                 ahead.wait(p.done, len, cancel);
-                on_progress(p)
+                // Progress counts from the start of the part shown.
+                let from = origin as u64;
+                on_progress(IndexProgress {
+                    done: p.done.saturating_sub(from),
+                    total: p.total.saturating_sub(from),
+                })
             });
             ahead.stop.store(true, Ordering::Relaxed);
             result
@@ -603,9 +687,73 @@ impl LogFile {
         }
     }
 
-    /// The options the file was opened with.
+    /// The options the file was opened with; their
+    /// [`start`](OpenOptions::start) is the part shown (see
+    /// [`start`](Self::start)).
     pub fn options(&self) -> OpenOptions {
         self.options
+    }
+
+    /// The part of the file shown: [`Start::Whole`] when it is the whole
+    /// file, also when a part was asked for but didn't apply (a
+    /// [`Start::At`] whose bytes changed, or Open Last of a file smaller
+    /// than the part). A [`Start::LastBytes`] stays itself, to be applied
+    /// again on reopening.
+    pub fn start(&self) -> Start {
+        if self.skipped_bytes() == 0 {
+            Start::Whole
+        } else {
+            self.options.start
+        }
+    }
+
+    /// Bytes before the part shown, after the byte-order mark: 0 for the
+    /// whole file.
+    pub fn skipped_bytes(&self) -> u64 {
+        let bom = self.encoding.bom_len(&self.source.get(0..4)) as u64;
+        self.index.origin().saturating_sub(bom)
+    }
+
+    /// Whether the last line ends with a line feed (or there is none).
+    pub fn ends_with_line_feed(&self) -> bool {
+        let end = self.index.indexed_len() as usize;
+        let w = self.encoding.line_feed().width as usize;
+        let last = self.source.get(end.saturating_sub(w)..end);
+        self.index.indexed_len() <= self.index.origin()
+            || self.encoding.line_feed().ends_with_lf(&last, last.len())
+    }
+
+    /// The same snapshot from line `k` on, which becomes line 0 (Clear
+    /// Before, #61). Nothing is read or indexed again. With `k` at the line
+    /// count, the part is empty and lines appended later are its first; if
+    /// the last line has no line feed yet, it is kept instead (`k` is one
+    /// less), as text appended to it would continue it.
+    pub fn starting_at_line(&self, k: usize) -> Self {
+        let count = self.line_count();
+        let mut k = k.min(count);
+        if k == count && count > 0 && !self.ends_with_line_feed() {
+            k -= 1;
+        }
+        let index = self.index.starting_at_line(k);
+        let offset = index.origin();
+        let before = (offset as usize).saturating_sub(START_CHECK)..offset as usize;
+        let bytes = self.source.get(before);
+        let check = Start::check_at(&bytes, bytes.len() as u64);
+        Self {
+            path: self.path.clone(),
+            options: OpenOptions {
+                start: Start::At { offset, check },
+                ..self.options
+            },
+            source: self.source.clone(),
+            index,
+            encoding: self.encoding,
+            detected_encoding: self.detected_encoding,
+            id: self.id,
+            modified: self.modified,
+            head: self.head.clone(),
+            tail: self.tail.clone(),
+        }
     }
 
     /// Compares the file on disk with this snapshot (klogg:
@@ -833,6 +981,136 @@ mod tests {
         let path = temp_file("cached.log", &vec![b'x'; 3 << 20]);
         let (map, _, _) = map_file(&path).unwrap();
         assert!(is_cached(&map.unwrap()[..]));
+        std::fs::remove_file(&path).unwrap();
+    }
+
+    fn open_part(path: &Path, start: Start) -> LogFile {
+        let options = OpenOptions {
+            start,
+            ..OpenOptions::default()
+        };
+        LogFile::open_with(path, options, &AtomicBool::new(false), |_| {}).unwrap()
+    }
+
+    fn texts(log: &LogFile) -> Vec<String> {
+        log.lines_text(0..log.line_count())
+            .map(|l| l.into_owned())
+            .collect()
+    }
+
+    /// Open Last (#57): the part starts at the first whole line in the last
+    /// bytes.
+    #[test]
+    fn opens_the_last_bytes() {
+        let path = temp_file("last.log", b"aaa\nbbb\nccc\n");
+        // Mid-line: the partial line is left out.
+        let log = open_part(&path, Start::LastBytes(6));
+        assert_eq!(texts(&log), ["ccc"]);
+        assert_eq!(log.skipped_bytes(), 8);
+        assert_eq!(log.start(), Start::LastBytes(6));
+        // On a line start: that line is whole, and kept.
+        assert_eq!(
+            texts(&open_part(&path, Start::LastBytes(8))),
+            ["bbb", "ccc"]
+        );
+        // The whole file or more: the whole file.
+        for n in [12, 13, 1 << 40] {
+            let log = open_part(&path, Start::LastBytes(n));
+            assert_eq!((log.line_count(), log.start()), (3, Start::Whole));
+        }
+        std::fs::remove_file(&path).unwrap();
+
+        // No line feed in the part (one long last line): from the line
+        // before; no line feed at all: the whole file.
+        let path = temp_file("last-long.log", b"aaaa\nbbbbbbbbbb");
+        assert_eq!(
+            texts(&open_part(&path, Start::LastBytes(5))),
+            ["bbbbbbbbbb"]
+        );
+        std::fs::write(&path, b"abcdefghij").unwrap();
+        assert_eq!(open_part(&path, Start::LastBytes(3)).start(), Start::Whole);
+        std::fs::remove_file(&path).unwrap();
+    }
+
+    /// UTF-16: the cut stays on code units, after the byte-order mark.
+    #[test]
+    fn opens_the_last_bytes_of_utf16() {
+        let mut bytes = vec![0xFF, 0xFE];
+        bytes.extend(
+            "one\ntwo\nthree\n"
+                .encode_utf16()
+                .flat_map(u16::to_le_bytes),
+        );
+        let path = temp_file("last16.log", &bytes);
+        // 13 bytes from the end: an odd count, inside "two".
+        let log = open_part(&path, Start::LastBytes(13));
+        assert_eq!(texts(&log), ["three"]);
+        assert_eq!(log.encoding(), Encoding::UTF_16LE);
+        std::fs::remove_file(&path).unwrap();
+    }
+
+    /// Clear Before (#61): the snapshot from a line on, kept when the file
+    /// grows and when it is opened again, dropped when it was rewritten.
+    #[test]
+    fn starts_at_a_line() {
+        let path = temp_file("cut.log", b"l0\nl1\nl2\nl3\n");
+        let log = LogFile::open(&path).unwrap();
+        let part = log.starting_at_line(2);
+        assert_eq!(texts(&part), ["l2", "l3"]);
+        assert_eq!(part.skipped_bytes(), 6);
+        assert!(matches!(part.start(), Start::At { offset: 6, .. }));
+        // Searching and saving read the part.
+        let saved = temp_file("cut-saved.log", b"");
+        part.save_lines(&saved, 0..2, 2, &AtomicBool::new(false), |_| {})
+            .unwrap();
+        assert_eq!(std::fs::read(&saved).unwrap(), b"l2\nl3\n");
+        std::fs::remove_file(&saved).unwrap();
+
+        // Following: new lines come after the part.
+        std::fs::OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .unwrap()
+            .write_all(b"l4\n")
+            .unwrap();
+        assert_eq!(part.check().unwrap(), FileChange::Grew);
+        let grown = part.reload_grown(&AtomicBool::new(false), |_| {}).unwrap();
+        assert_eq!(texts(&grown), ["l2", "l3", "l4"]);
+        // Opened again (a restart): the same part.
+        let again = open_part(&path, part.start());
+        assert_eq!(texts(&again), ["l2", "l3", "l4"]);
+        // Rewritten before the cut: the whole file.
+        std::fs::write(&path, b"x0\nx1\nx2\nx3\nl4\n").unwrap();
+        let rewritten = open_part(&path, part.start());
+        assert_eq!(
+            (rewritten.line_count(), rewritten.start()),
+            (5, Start::Whole)
+        );
+        std::fs::remove_file(&path).unwrap();
+    }
+
+    /// Clear All Lines So Far: an empty part, whose next lines are new;
+    /// an unfinished last line is kept.
+    #[test]
+    fn starts_after_the_last_line() {
+        let path = temp_file("cut-all.log", b"a\nb\n");
+        let log = LogFile::open(&path).unwrap();
+        let empty = log.starting_at_line(2);
+        assert_eq!(empty.line_count(), 0);
+        std::fs::OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .unwrap()
+            .write_all(b"c\n")
+            .unwrap();
+        let grown = empty.reload_grown(&AtomicBool::new(false), |_| {}).unwrap();
+        assert_eq!(texts(&grown), ["c"]);
+        assert_eq!(texts(&open_part(&path, empty.start())), ["c"]);
+
+        std::fs::write(&path, b"a\nb").unwrap();
+        let log = LogFile::open(&path).unwrap();
+        assert!(!log.ends_with_line_feed());
+        assert_eq!(texts(&log.starting_at_line(2)), ["b"]);
         std::fs::remove_file(&path).unwrap();
     }
 
