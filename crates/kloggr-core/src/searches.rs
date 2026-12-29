@@ -145,7 +145,7 @@ impl Searches {
         self.trim();
     }
 
-    fn trim(&mut self) {
+    pub(crate) fn trim(&mut self) {
         self.history.truncate(self.history_size);
     }
 

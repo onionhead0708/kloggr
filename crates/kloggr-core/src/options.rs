@@ -451,12 +451,29 @@ impl Options {
                 known
             })
             .unwrap_or_default();
+        options.sanitize();
+        options
+    }
+
+    /// Whether this is the format this kloggr reads (a file or a settings
+    /// bundle from a newer kloggr may not be).
+    pub(crate) fn known_version(&self) -> bool {
+        self.version == OPTIONS_VERSION
+    }
+
+    /// Drops values out of range and migrates old ones, as after loading.
+    pub(crate) fn sanitize(&mut self) {
+        let options = self;
         options.view.font_size = options
             .view
             .font_size
             .filter(|s| s.is_finite() && (4.0..=72.0).contains(s));
-        options.view.font_family = options.view.font_family.filter(|f| !f.trim().is_empty());
-        options.file.editor = options.file.editor.filter(|e| !e.trim().is_empty());
+        options.view.font_family = options
+            .view
+            .font_family
+            .take()
+            .filter(|f| !f.trim().is_empty());
+        options.file.editor = options.file.editor.take().filter(|e| !e.trim().is_empty());
         if std::mem::take(&mut options.view.hide_ansi) && options.view.ansi == AnsiMode::Text {
             options.view.ansi = AnsiMode::Hide;
         }
@@ -464,7 +481,6 @@ impl Options {
             .file
             .recent_files
             .clamp(1, settings::MAX_RECENT_FILES);
-        options
     }
 
     pub fn save(&self, dir: &Path) -> Result<(), SettingsError> {

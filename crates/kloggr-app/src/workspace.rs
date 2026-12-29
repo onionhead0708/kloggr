@@ -82,6 +82,8 @@ actions!(
         NewWindow,
         AddToFavorites,
         RemoveFromFavorites,
+        ExportSettings,
+        ImportSettings,
         ToggleFullScreen,
         MaximizeWindow,
         MinimizeWindow
@@ -735,6 +737,9 @@ impl Workspace {
                         cx,
                     )
                 }),
+                MenuItem::separator(),
+                MenuItem::action(tr!("Export Settings…"), ExportSettings),
+                MenuItem::action(tr!("Import Settings…"), ImportSettings),
             ]),
             self.favorites_menu(),
             // klogg: Help > Documentation, Report Issue, About.
@@ -2377,6 +2382,12 @@ impl Render for Workspace {
                     crate::scratchpad::show(cx, |_, _, _| {})
                 }),
             )
+            .on_action(cx.listener(|_, _: &ExportSettings, window, cx| {
+                crate::settings_bundle::export(window, cx)
+            }))
+            .on_action(cx.listener(|_, _: &ImportSettings, window, cx| {
+                crate::settings_bundle::import(window, cx)
+            }))
             .on_action(cx.listener(|_, _: &EditPredefinedFilters, window, cx| {
                 crate::saved_searches::edit_filters(window, cx)
             }))

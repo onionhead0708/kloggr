@@ -26,6 +26,7 @@ changes, and say in the new one which entry it replaces.
 
 <!-- The list below is generated from docs/decisions/: don't edit it by hand. -->
 
+- [20261229-020000](decisions/20261229-020000-settings-exported-and-imported-in-one-file.md) Settings exported and imported in one file
 - [20261229-004348](decisions/20261229-004348-open-selection-in-new-tab.md) Open selection in new tab
 - [20261228-150001](decisions/20261228-150001-control-characters-drawn-as-pictures-caret-or-bar.md) Control characters drawn as pictures, in caret notation or as a bar
 - [20261228-150000](decisions/20261228-150000-ansi-colours-shown-as-text-hidden-or-drawn.md) ANSI colours: shown as text, hidden, or drawn
