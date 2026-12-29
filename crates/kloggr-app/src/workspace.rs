@@ -49,7 +49,7 @@ use crate::options_dialog;
 use crate::preferences::Preferences;
 use crate::shortcuts::Shortcut;
 use crate::switcher;
-use crate::{log_view, quick_find};
+use crate::{log_view, part, quick_find};
 use crate::{msg, tr};
 
 actions!(
@@ -94,6 +94,13 @@ actions!(
 #[action(namespace = workspace, no_json)]
 pub struct SetEncoding {
     pub name: Option<String>,
+}
+
+/// File > Open Last ▸ N MB… (#57).
+#[derive(Clone, PartialEq, Debug, Action)]
+#[action(namespace = workspace, no_json)]
+pub struct OpenLast {
+    pub mb: u32,
 }
 
 /// Opens a file from File > Open Recent.
@@ -456,7 +463,7 @@ pub fn open_from_another_launch(files: Vec<PathBuf>, config_dir: Option<PathBuf>
         .and_then(|w| w.last_active.as_ref()?.upgrade())
         .or_else(|| MainWindows::live(cx).into_iter().next());
     let Some(ws) = target else {
-        crate::open_main_window(config_dir, None, files, false, cx);
+        crate::open_main_window(config_dir, None, files, Default::default(), cx);
         return;
     };
     let handle = ws.read(cx).window;
@@ -653,6 +660,11 @@ impl Workspace {
                 MenuItem::action(tr!("Open…"), Open),
                 MenuItem::action(tr!("Open from Clipboard"), OpenClipboard),
                 MenuItem::action(tr!("Open from URL…"), OpenUrl),
+                MenuItem::submenu(Menu::new(tr!("Open Last")).items(
+                    Preferences::get(cx).file.open_last_mb.iter().map(|&mb| {
+                        MenuItem::action(tr!("Last {size}…", size = mb_text(mb)), OpenLast { mb })
+                    }),
+                )),
                 MenuItem::submenu(
                     Menu::new(tr!("Open Recent"))
                         .items(recent_items)
@@ -679,6 +691,8 @@ impl Workspace {
                     MenuItem::separator(),
                     MenuItem::action(tr!("Open in Editor"), OpenInEditor),
                     MenuItem::action(tr!("Clear File…"), ClearFile),
+                    // #61: hides the lines, the file stays.
+                    MenuItem::action(tr!("Clear All Lines So Far"), part::ClearAllLines),
                 ])
                 .disabled(no_tab),
             // klogg: View > Freeze columns in main / filtered view.
@@ -712,6 +726,9 @@ impl Workspace {
                 MenuItem::action(tr!("Clear Separators"), ClearSeparators).disabled(no_tab),
                 MenuItem::separator(),
                 MenuItem::action(tr!("Reload"), Reload).disabled(no_tab),
+                // #57, #61: the undo of Open Last and Clear Before.
+                MenuItem::action(tr!("Show Whole File"), part::ShowWholeFile)
+                    .disabled(!self.crawler().is_some_and(|c| c.read(cx).is_part())),
                 MenuItem::action(tr!("Stop"), Stop).disabled(no_tab),
                 MenuItem::separator(),
                 MenuItem::submenu(self.opened_files_menu()),
@@ -889,23 +906,70 @@ impl Workspace {
         }
     }
 
-    /// Opens `path`, and follows it if `follow` (the command line's `-f`,
-    /// klogg: `loadInitialFile` with `followFile`).
+    /// Opens `path`, and follows it with the command line's `-f` (klogg:
+    /// `loadInitialFile` with `followFile`), or only its end with
+    /// `--last-mb` (#57).
     pub fn open_following(
         &mut self,
         path: PathBuf,
-        follow: bool,
+        how: crate::OpenHow,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let options = &Preferences::get(cx).file;
         let archive = options.extract_archives && archive::kind(&path).is_ok_and(|k| !k.is_plain());
-        if !follow || archive {
+        if how == crate::OpenHow::default() || archive {
             self.open(path, window, cx);
             return;
         }
         let mut context = Preferences::get(cx).new_file_context();
-        context.follow = true;
+        context.follow = how.follow;
+        context.part = how.last_mb.map(last_mb_part);
+        self.open_with(path, Some(context), window, cx);
+    }
+
+    /// File > Open Last ▸ N MB… (#57): asks for a file, and opens its end.
+    /// A file already open shows its end instead.
+    fn open_last(&mut self, mb: u32, window: &mut Window, cx: &mut Context<Self>) {
+        let paths = cx.prompt_for_paths(gpui::PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some(tr!("Open Last {size}", size = mb_text(mb))),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(Ok(Some(paths))) = paths.await else {
+                return;
+            };
+            let Some(path) = paths.into_iter().next() else {
+                return;
+            };
+            this.update_in(cx, |this, window, cx| {
+                this.open_last_of(path, mb, window, cx)
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    pub(crate) fn open_last_of(
+        &mut self,
+        path: PathBuf,
+        mb: u32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let path = std::fs::canonicalize(&path).unwrap_or(path);
+        let start = kloggr_core::Start::LastBytes(u64::from(mb) << 20);
+        if let Some(index) = self.tabs.iter().position(|t| t.path == path) {
+            self.activate(index, window, cx);
+            self.tabs[index]
+                .crawler
+                .update(cx, |c, cx| c.open_part(start, cx));
+            return;
+        }
+        let mut context = Preferences::get(cx).new_file_context();
+        context.part = Some(last_mb_part(mb));
         self.open_with(path, Some(context), window, cx);
     }
 
@@ -1200,6 +1264,7 @@ impl Workspace {
         let options = OpenOptions {
             encoding: context.encoding.as_deref().and_then(Encoding::for_label),
             hide_ansi: Preferences::get(cx).view.ansi.strips(),
+            start: context.part.as_ref().map_or_default(crate::part::start_of),
             ..OpenOptions::default()
         };
         let crawler = cx.new(|cx| {
@@ -1780,20 +1845,27 @@ impl Workspace {
         if crawler.read(cx).log.is_none() {
             return;
         }
-        let (clear, cancel) = (tr!("Clear"), tr!("Cancel"));
+        // #61: Clear View Only hides the lines and keeps the file, for
+        // users who expect Ctrl+X to clear the screen.
+        let (view_only, clear, cancel) = (tr!("Clear View Only"), tr!("Clear"), tr!("Cancel"));
         let answer = window.prompt(
             PromptLevel::Warning,
             &tr!(
-                "Clear file {file}? Its content will be removed from disk. This can't be undone.",
+                "Clear file {file}? Its content will be removed from disk. This can't be undone. Clear View Only hides the lines instead, and keeps the file.",
                 file = tab.path.display(),
             ),
             None,
-            &[clear.as_ref(), cancel.as_ref()],
+            &[view_only.as_ref(), clear.as_ref(), cancel.as_ref()],
             cx,
         );
         cx.spawn_in(window, async move |_, cx| {
-            if answer.await != Ok(0) {
-                return;
+            match answer.await {
+                Ok(0) => {
+                    crawler.update(cx, |c, cx| c.clear_all_lines(cx));
+                    return;
+                }
+                Ok(1) => {}
+                _ => return,
             }
             let task = crawler.update(cx, |c, cx| c.clear_file(cx));
             if let Err(e) = task.await {
@@ -1873,6 +1945,16 @@ impl Workspace {
             .chain(age)
             .collect::<Vec<_>>()
             .join(" — ")
+    }
+
+    /// The tab's text, with the part of the file shown: `app.log [last
+    /// 100 MB]` (#57, #61).
+    fn tab_text(&self, tab: &Tab, cx: &App) -> String {
+        let label = self.tab_label(tab);
+        match tab.crawler.read(cx).part_label() {
+            Some(part) => format!("{label} [{part}]"),
+            None => label,
+        }
     }
 
     /// The tab's text: the name the user gave it, else the file name
@@ -2105,7 +2187,7 @@ impl Workspace {
                     tab.new_data
                         .then(|| div().size(px(6.)).rounded_full().bg(accent)),
                 )
-                .child(self.tab_label(tab))
+                .child(self.tab_text(tab, cx))
                 .when(tooltips, |label| {
                     let path: SharedString = tab.path.display().to_string().into();
                     label.tooltip(move |window, cx| Tooltip::new(path.clone()).build(window, cx))
@@ -2450,7 +2532,7 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &NewWindow, _, cx| {
                 let config_dir = this.config_dir.clone();
                 cx.defer(move |cx| {
-                    crate::open_main_window(config_dir, None, Vec::new(), false, cx);
+                    crate::open_main_window(config_dir, None, Vec::new(), Default::default(), cx);
                 });
             }))
             .on_action(
@@ -2467,6 +2549,19 @@ impl Render for Workspace {
                 cx.listener(|this, _: &OpenInEditor, window, cx| this.open_in_editor(window, cx)),
             )
             .on_action(cx.listener(|this, _: &ClearFile, window, cx| this.clear_file(window, cx)))
+            .on_action(
+                cx.listener(|this, a: &OpenLast, window, cx| this.open_last(a.mb, window, cx)),
+            )
+            .on_action(cx.listener(|this, _: &part::ClearAllLines, _, cx| {
+                if let Some(c) = this.crawler().cloned() {
+                    c.update(cx, |c, cx| c.clear_all_lines(cx));
+                }
+            }))
+            .on_action(cx.listener(|this, _: &part::ShowWholeFile, _, cx| {
+                if let Some(c) = this.crawler().cloned() {
+                    c.update(cx, |c, cx| c.show_whole_file(cx));
+                }
+            }))
             .on_action(
                 cx.listener(|_, _: &help::ShowDocumentation, _, cx| help::show_documentation(cx)),
             )
@@ -2589,7 +2684,7 @@ fn status_of(path: &Path, crawler: &Crawler) -> String {
                 .modified()
                 .map(|t| tr!(" — modified {date}", date = local_time(t)))
                 .unwrap_or_default();
-            tr!(
+            let status = tr!(
                 "{file} — {size}{modified} — {count} lines — {encoding}",
                 file = shown,
                 size = size,
@@ -2597,7 +2692,12 @@ fn status_of(path: &Path, crawler: &Crawler) -> String {
                 count = lines,
                 encoding = how,
             )
-            .to_string()
+            .to_string();
+            // "showing the last 100 MB of 9.8 GiB" (#57, #61).
+            match crawler.part_status() {
+                Some(part) => format!("{status} — {part}"),
+                None => status,
+            }
         }
         (None, None) => tr!("{file} — indexing…", file = shown).to_string(),
     }
@@ -2647,6 +2747,19 @@ fn geometry_of(window: &Window) -> WindowGeometry {
 }
 
 /// "1  app.log — /var/log" (klogg numbers recent files 1..9, then a, b, …).
+/// "100 MB", "1024 MB": Open Last's sizes.
+fn mb_text(mb: u32) -> String {
+    format!("{mb} MB")
+}
+
+/// The session part of Open Last.
+fn last_mb_part(mb: u32) -> kloggr_core::settings::SavedPart {
+    kloggr_core::settings::SavedPart {
+        last_bytes: Some(u64::from(mb) << 20),
+        ..Default::default()
+    }
+}
+
 fn recent_label(index: usize, path: &Path) -> String {
     let key = match index {
         0..=8 => char::from(b'1' + index as u8),
@@ -3853,11 +3966,19 @@ mod tests {
         let (a, b) = (fx.log("a.log", 3), fx.log("b.log", 3));
         let (ws, cx) = workspace(cx, fx.config());
         ws.update_in(cx, |ws, window, cx| {
-            ws.open_following(a.clone(), true, window, cx)
+            ws.open_following(
+                a.clone(),
+                crate::OpenHow {
+                    follow: true,
+                    ..Default::default()
+                },
+                window,
+                cx,
+            )
         });
         wait_indexed(&ws, cx);
         ws.update_in(cx, |ws, window, cx| {
-            ws.open_following(b.clone(), false, window, cx)
+            ws.open_following(b.clone(), Default::default(), window, cx)
         });
         wait_indexed(&ws, cx);
         let following = ws.read_with(cx, |ws, cx| {

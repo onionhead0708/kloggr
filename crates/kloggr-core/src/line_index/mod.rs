@@ -354,6 +354,74 @@ impl LineIndex {
         bounds
     }
 
+    /// Where the first line starts: after the byte-order mark, or where the
+    /// shown part of the file begins (#57, #61).
+    pub fn origin(&self) -> u64 {
+        self.origin
+    }
+
+    /// Whether the indexed part ends with a line feed (or is empty), so
+    /// that no line is still open.
+    pub fn ends_with_line_feed(&self, data: &[u8]) -> bool {
+        self.len <= self.origin || self.lf.ends_with_lf(data, self.len as usize)
+    }
+
+    /// The line holding byte `offset`: the last line starting at or before
+    /// it. `None` before the first line or without lines.
+    pub fn line_at_offset(&self, offset: u64) -> Option<usize> {
+        let count = self.line_count();
+        if count == 0 || self.starts.get(0)? > offset {
+            return None;
+        }
+        // The first line starting after `offset`, minus one.
+        let (mut lo, mut hi) = (0, count);
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2;
+            if self.starts.get(mid)? <= offset {
+                lo = mid + 1;
+            } else {
+                hi = mid;
+            }
+        }
+        Some(lo - 1)
+    }
+
+    /// The index of the same buffer from line `k` on: line `k` becomes line
+    /// 0, and the lines before it are left out (Clear Before, #61). The
+    /// line starts are copied, nothing is read again. With `k` at the line
+    /// count, the new index has no lines and starts after the indexed part,
+    /// so lines appended later are its first. The widest line is kept as
+    /// it was: an upper bound, which only sizes the horizontal scrollbar.
+    pub fn starting_at_line(&self, k: usize) -> Self {
+        let count = self.line_count();
+        let k = k.min(count);
+        let origin = self.starts.get(k).unwrap_or(self.len);
+        let mut starts = CompressedOffsets::new();
+        // In pieces: a copy of a huge index at once would double its size.
+        const PIECE: usize = 1 << 20;
+        let mut at = k;
+        while at < count {
+            let end = (at + PIECE).min(count);
+            starts.extend_from_slice(&self.starts.range(at..end));
+            at = end;
+        }
+        starts.shrink_to_fit();
+        let (open_len, open_cr) = if k == count {
+            (0, false)
+        } else {
+            (self.open_len, self.open_cr)
+        };
+        Self {
+            lf: self.lf,
+            origin,
+            starts,
+            len: self.len.max(origin),
+            max_terminated_len: self.max_terminated_len,
+            open_len,
+            open_cr,
+        }
+    }
+
     fn check_buffer(&self, data: &[u8]) {
         debug_assert!(
             data.len() as u64 >= self.len,
@@ -473,6 +541,29 @@ fn scan_chunk(
 
 #[cfg(test)]
 mod tests {
+    /// Line lookup by byte offset, and an index cut at a line (#61).
+    #[test]
+    fn line_at_offset_and_starting_at_line() {
+        let data = b"aa\nbbb\n\ncc";
+        let index = LineIndex::build(data);
+        let lines: Vec<_> = (0..12).map(|o| index.line_at_offset(o)).collect();
+        assert_eq!(
+            lines,
+            [0, 0, 0, 1, 1, 1, 1, 2, 3, 3, 3, 3].map(Some).to_vec()
+        );
+        let cut = index.starting_at_line(1);
+        assert_eq!(cut.origin(), 3);
+        assert_eq!(
+            cut.lines(data, 0..9).collect::<Vec<_>>(),
+            [&b"bbb"[..], b"", b"cc"]
+        );
+        assert_eq!(cut.line_at_offset(2), None);
+        assert_eq!(cut.line_at_offset(8), Some(2));
+        assert!(!index.ends_with_line_feed(data));
+        let all = LineIndex::build(b"a\nb\n").starting_at_line(2);
+        assert_eq!((all.line_count(), all.origin()), (0, 4));
+    }
+
     use super::*;
 
     /// Strips a trailing `\r` from a line already split on `\n`.

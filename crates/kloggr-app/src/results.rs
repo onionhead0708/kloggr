@@ -65,6 +65,8 @@ impl Results {
                         this.saving = p;
                         cx.emit(CrawlerEvent::Status);
                     }
+                    &LogViewEvent::ClearBefore(line) => this.clear_before(line, cx),
+                    LogViewEvent::ShowWholeFile => this.show_whole_file(cx),
                 },
             ),
             cx.observe(&filter, |_, _, cx| cx.notify()),
@@ -103,6 +105,7 @@ impl Crawler {
         let chosen: Option<Arc<[String]>> = self.highlighter_sets().map(Arc::from);
         let lines = Arc::new(self.color_lines.clone());
         let separators = self.separators.clone();
+        let header = self.part_header().map(Into::into);
         let view = cx.new(|cx| {
             let mut v = LogView::filtered(cx);
             v.set_filter(filter.clone(), cx);
@@ -111,6 +114,7 @@ impl Crawler {
             v.set_highlighter_sets(chosen, cx);
             v.set_color_lines(lines, cx);
             v.set_separators(separators, cx);
+            v.set_part_header(header, cx);
             v
         });
         let results = Results::new(filter, view, window, cx);

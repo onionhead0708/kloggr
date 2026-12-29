@@ -56,7 +56,7 @@ pub mod watch;
 
 pub use digits::DigitsBuffer;
 pub use encoding::Encoding;
-pub use file::{FileChange, LogFile, OpenOptions};
+pub use file::{FileChange, LogFile, OpenOptions, Start};
 pub use line_index::{Cancelled, IndexProgress, LineIndex};
 pub use search::{LineSet, Matcher, Pattern, PatternError, SearchProgress};
 pub use selection::{Drag, Position, Selection};
