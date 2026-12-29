@@ -42,6 +42,7 @@ pub mod i18n;
 pub mod instance;
 pub mod line_index;
 pub mod named_sessions;
+pub mod notes;
 pub mod options;
 mod qt_ini;
 pub mod raw_path;

@@ -18,7 +18,7 @@ use gpui::{
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::menu::{DropdownMenu, PopupMenu};
-use gpui_component::resizable::{ResizableState, resizable_panel, v_resizable};
+use gpui_component::resizable::{ResizableState, h_resizable, resizable_panel, v_resizable};
 use gpui_component::tab::{Tab, TabBar};
 use gpui_component::tooltip::Tooltip;
 use gpui_component::{ActiveTheme, Disableable, Icon, IconName, Sizable};
@@ -367,6 +367,9 @@ pub struct Crawler {
     highlighter_sets: Option<Vec<String>>,
     /// The part of the file shown (#57, #61).
     pub(crate) part: crate::part::PartState,
+    /// The file's notes and the notes panel (#56).
+    pub(crate) notes: Entity<crate::notes::Notes>,
+    notes_split: Entity<ResizableState>,
     cancel: Arc<AtomicBool>,
     _search: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
@@ -375,6 +378,7 @@ pub struct Crawler {
 impl Crawler {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let filter = cx.new(|_| FilteredLines::new());
+        let notes = cx.new(|cx| crate::notes::Notes::new(cx));
         let main = cx.new(|cx| {
             let mut v = LogView::new(cx);
             v.set_filter(filter.clone(), cx);
@@ -461,11 +465,23 @@ impl Crawler {
                     }
                     &LogViewEvent::ClearBefore(line) => this.clear_before(line, cx),
                     LogViewEvent::ShowWholeFile => this.show_whole_file(cx),
+                    LogViewEvent::AddNote { first, count, cols } => {
+                        this.add_note(*first, *count, cols.clone(), window, cx)
+                    }
+                    LogViewEvent::NoteClicked(id) => this.select_note(id, cx),
                 },
             ),
+            cx.subscribe(&notes, |this, _, event, cx| match event {
+                crate::notes::NotesEvent::Changed => this.show_notes(cx),
+                &crate::notes::NotesEvent::Reveal(line) => {
+                    this.main.update(cx, |v, cx| v.show_line_match(line, cx))
+                }
+            }),
             // Color label styles may change in the highlighters dialog.
             cx.observe_global::<Highlighters>(|this, cx| this.show_color_labels(cx)),
             cx.observe_global::<Preferences>(|this, cx| {
+                // View > Notes.
+                this.show_notes(cx);
                 let hide = Preferences::get(cx).view.ansi.strips();
                 this.set_hide_ansi(hide, cx);
                 // Options > File > File change monitoring.
@@ -532,6 +548,8 @@ impl Crawler {
             keep_results: false,
             saving: None,
             split: cx.new(|_| ResizableState::default()),
+            notes,
+            notes_split: cx.new(|_| ResizableState::default()),
             filtered_height: Preferences::get(cx).view.filtered_height,
             search_limits: 0..usize::MAX,
             searched: None,
@@ -605,6 +623,7 @@ impl Crawler {
             self.run(pattern, cx);
         }
         self.show_part_header(cx);
+        self.update_notes(cx);
         self.start_watching(cx);
         // The encoding was chosen while the file was first indexed.
         if let Some(log) = &self.log
@@ -2064,18 +2083,32 @@ impl Render for Crawler {
             }))
             .flex()
             .flex_col()
-            .child(
-                div().flex_1().min_h_0().child(
-                    v_resizable("crawler-split")
-                        .with_state(&self.split)
-                        .child(resizable_panel().child(self.main.clone()))
+            .child({
+                let views = v_resizable("crawler-split")
+                    .with_state(&self.split)
+                    .child(resizable_panel().child(self.main.clone()))
+                    .child(
+                        resizable_panel()
+                            .size(px(self.filtered_height))
+                            .child(bottom),
+                    );
+                // View > Notes: the notes panel on the right (#56).
+                let content = if crate::notes::mode(cx) {
+                    h_resizable("notes-split")
+                        .with_state(&self.notes_split)
+                        .child(resizable_panel().child(views))
                         .child(
                             resizable_panel()
-                                .size(px(self.filtered_height))
-                                .child(bottom),
-                        ),
-                ),
-            )
+                                .size(px(320.))
+                                .size_range(px(200.)..px(900.))
+                                .child(self.notes.clone()),
+                        )
+                        .into_any_element()
+                } else {
+                    views.into_any_element()
+                };
+                div().flex_1().min_h_0().child(content)
+            })
             .children(self.qf.open.then(|| {
                 div()
                     .id("quick-find")
@@ -3255,6 +3288,62 @@ mod tests {
         file_changed(&crawler, cx);
         assert_eq!(line_count(&crawler, cx), 2);
         assert!(!crawler.read_with(cx, |c, _| c.is_part()));
+    }
+
+    /// Notes (#56) stay on their lines through Clear Before and Show Whole
+    /// File; empty ones are dropped; the export gives line and offset.
+    #[gpui::test]
+    fn notes_follow_their_lines(cx: &mut TestAppContext) {
+        let log = TempLog::new("notes", 12);
+        let (crawler, cx) = crawler(cx, &log);
+        let (main, notes) = crawler.read_with(cx, |c, _| (c.main.clone(), c.notes.clone()));
+        let spans = |cx: &mut VisualTestContext| {
+            main.read_with(cx, |v, _| {
+                v.notes()
+                    .iter()
+                    .map(|n| (n.lines.clone(), n.text.to_string()))
+                    .collect::<Vec<_>>()
+            })
+        };
+        crawler.update_in(cx, |c, window, cx| c.add_note(3, 2, None, window, cx));
+        let id = notes.read_with(cx, |n, _| n.ids()[0].clone());
+        notes.update(cx, |n, cx| n.edited(&id, "why?".into(), cx));
+        assert_eq!(spans(cx), [(3..5, "why?".into())]);
+        // An empty note is dropped when the next one is made.
+        crawler.update_in(cx, |c, window, cx| c.add_note(8, 1, Some(2..4), window, cx));
+        crawler.update_in(cx, |c, window, cx| c.add_note(9, 1, None, window, cx));
+        assert_eq!(notes.read_with(cx, |n, _| n.ids().len()), 2);
+
+        // Clear Before line 3 (1-based): the note moves to lines 1–2; past
+        // it, the note is hidden; Show Whole File brings it back.
+        crawler.update(cx, |c, cx| c.clear_before(2, cx));
+        cx.run_until_parked();
+        assert_eq!(spans(cx)[0], (1..3, "why?".into()));
+        crawler.update(cx, |c, cx| c.clear_before(4, cx));
+        cx.run_until_parked();
+        assert!(
+            spans(cx).iter().all(|(_, t)| t.is_empty()),
+            "{:?}",
+            spans(cx)
+        );
+        crawler.update(cx, |c, cx| c.show_whole_file(cx));
+        cx.run_until_parked();
+        assert_eq!(spans(cx)[0], (3..5, "why?".into()));
+
+        let out = std::env::temp_dir().join(format!("kloggr-notes-export-{}", std::process::id()));
+        notes.update(cx, |n, cx| n.export_to(&out, cx));
+        let json = std::fs::read_to_string(&out).unwrap();
+        std::fs::remove_file(&out).unwrap();
+        // "line 0 ERROR\nline 1 error\nline 2 a.b\n" is 37 bytes.
+        for part in [
+            r#""line": 4,"#,
+            r#""lines": 2,"#,
+            r#""offset": 37,"#,
+            r#""text": "line 3 ERROR\nline 4 error","#,
+            r#""note": "why?""#,
+        ] {
+            assert!(json.contains(part), "{part} in {json}");
+        }
     }
 
     /// Open Last (#57) on an open file, and a session part that no longer

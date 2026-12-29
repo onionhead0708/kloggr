@@ -258,6 +258,8 @@ impl Default for Search {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct View {
+    /// View > Notes: the notes panel, and making notes by selecting (#56).
+    pub notes: bool,
     /// Monospace font of the log views; `None`: the theme's.
     pub font_family: Option<String>,
     /// In points; `None`: the theme's.
@@ -314,6 +316,7 @@ pub struct View {
 impl Default for View {
     fn default() -> Self {
         Self {
+            notes: false,
             font_family: None,
             font_size: None,
             font_bold: false,
@@ -371,7 +374,14 @@ pub struct File {
     pub editor: Option<String>,
     /// The sizes of File > Open Last, in MB (#57).
     pub open_last_mb: Vec<u32>,
+    /// Notes of files not opened for this many days are deleted (#56);
+    /// 0 keeps them.
+    pub notes_keep_days: u32,
 }
+
+/// The default of [`File::notes_keep_days`], and the most allowed.
+pub const NOTES_KEEP_DAYS: u32 = 30;
+pub const NOTES_KEEP_DAYS_MAX: u32 = 36_500;
 
 /// The sizes of File > Open Last by default, in MB.
 pub const OPEN_LAST_MB: [u32; 3] = [10, 100, 1024];
@@ -408,6 +418,7 @@ impl Default for File {
             default_encoding: None,
             editor: None,
             open_last_mb: OPEN_LAST_MB.to_vec(),
+            notes_keep_days: NOTES_KEEP_DAYS,
         }
     }
 }
@@ -480,6 +491,7 @@ impl Options {
             .file
             .recent_files
             .clamp(1, settings::MAX_RECENT_FILES);
+        options.file.notes_keep_days = options.file.notes_keep_days.min(NOTES_KEEP_DAYS_MAX);
         let sizes = &mut options.file.open_last_mb;
         sizes.retain(|n| OPEN_LAST_MB_RANGE.contains(n));
         sizes.sort_unstable();

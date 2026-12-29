@@ -82,6 +82,7 @@ pub struct OptionsEditor {
     recent_files: Entity<InputState>,
     poll_interval: Entity<InputState>,
     open_last: Entity<InputState>,
+    notes_days: Entity<InputState>,
     editor: Entity<InputState>,
     /// klogg: "Search history size" (kept with the history).
     history_size: Entity<InputState>,
@@ -165,6 +166,7 @@ impl OptionsEditor {
         );
         let recent_files = input(options.file.recent_files.to_string(), "", window, cx);
         let poll_interval = input(options.file.poll_interval_ms.to_string(), "", window, cx);
+        let notes_days = input(options.file.notes_keep_days.to_string(), "", window, cx);
         let open_last = input(
             options
                 .file
@@ -286,6 +288,7 @@ impl OptionsEditor {
             recent_files,
             poll_interval,
             open_last,
+            notes_days,
             editor,
             history_size,
             count_limit,
@@ -343,6 +346,19 @@ impl OptionsEditor {
                     "Recent files: \"{value}\" is not a number from 1 to {max}",
                     value = recent,
                     max = kloggr_core::settings::MAX_RECENT_FILES,
+                )
+                .to_string());
+            }
+        };
+        let days = text(&self.notes_days);
+        let max_days = kloggr_core::options::NOTES_KEEP_DAYS_MAX;
+        o.file.notes_keep_days = match days.parse::<u32>() {
+            Ok(n) if n <= max_days => n,
+            _ => {
+                return Err(tr!(
+                    "Notes: \"{value}\" is not a number of days from 0 to {max}",
+                    value = days,
+                    max = max_days,
                 )
                 .to_string());
             }
@@ -1055,6 +1071,17 @@ impl OptionsEditor {
                     .gap_2()
                     .child(div().text_sm().child(tr!("Encoding of new files")))
                     .child(self.encoding_button(cx)),
+            )
+            // Notes (#56).
+            .child(
+                h_flex()
+                    .gap_2()
+                    .child(
+                        div()
+                            .text_sm()
+                            .child(tr!("Delete the notes of files not opened for (days, 0: never)")),
+                    )
+                    .child(div().w(px(64.)).child(Input::new(&self.notes_days).small())),
             )
             // File > Open Last (#57).
             .child(

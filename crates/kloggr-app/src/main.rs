@@ -18,6 +18,7 @@ mod i18n;
 mod icons;
 mod key_capture;
 mod log_view;
+mod notes;
 mod options_dialog;
 mod part;
 mod preferences;
@@ -161,6 +162,18 @@ fn main() {
         };
         if windows.is_empty() {
             windows.push(Default::default());
+        }
+        // Notes of files not opened for a while go (#56), on a thread.
+        if let Some(dir) = config_dir.clone() {
+            let days = preferences::Preferences::get(cx).file.notes_keep_days;
+            let open: Vec<PathBuf> = windows
+                .iter()
+                .flat_map(|w| w.open_files.iter().map(|f| f.path.clone()))
+                .chain(paths.iter().cloned())
+                .collect();
+            std::thread::spawn(move || {
+                kloggr_core::notes::NotesStore::new(&dir).clean(days, &open)
+            });
         }
         let mut paths = paths;
         let mut first = None;
