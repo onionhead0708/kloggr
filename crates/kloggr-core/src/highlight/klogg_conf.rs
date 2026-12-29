@@ -37,13 +37,17 @@ impl IniColor for Ini {
 /// (or klogg's own settings file). Missing or unknown parts are skipped, as
 /// klogg does.
 pub fn import(text: &str) -> HighlighterSets {
-    let ini = Ini::parse(text);
+    import_ini(&Ini::parse(text))
+}
+
+/// [`import`] from settings already read (klogg's settings file, #133).
+pub(crate) fn import_ini(ini: &Ini) -> HighlighterSets {
     let mut out = HighlighterSets::default();
     let group = "HighlighterSetCollection";
     let version = ini.int(&format!("{group}/version"));
     if version.is_some_and(|v| v >= 1 && v <= i64::from(COLLECTION_VERSION)) {
         for prefix in ini.array(&format!("{group}/sets")) {
-            if let Some(set) = read_set(&ini, &prefix) {
+            if let Some(set) = read_set(ini, &prefix) {
                 out.sets.push(set);
             }
         }
@@ -64,7 +68,7 @@ pub fn import(text: &str) -> HighlighterSets {
         }
     }
     // A set saved by older versions, outside the collection.
-    if let Some(set) = read_set(&ini, "") {
+    if let Some(set) = read_set(ini, "") {
         out.sets.push(set);
     }
     out.sanitize();

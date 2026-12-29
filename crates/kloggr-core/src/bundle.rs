@@ -108,6 +108,23 @@ impl SettingsBundle {
         }
     }
 
+    /// A bundle of highlighters, filters and history from elsewhere
+    /// (klogg's settings, `klogg_import`), without options.
+    pub fn from_parts(
+        highlighters: Option<HighlighterSets>,
+        filters: Option<Vec<PredefinedFilter>>,
+        history: Option<Vec<String>>,
+    ) -> Self {
+        Self {
+            version: VERSION,
+            kloggr_version: String::new(),
+            options: None,
+            highlighters,
+            filters,
+            history,
+        }
+    }
+
     pub fn to_toml(&self) -> Result<String, BundleError> {
         Ok(toml::to_string_pretty(self)?)
     }

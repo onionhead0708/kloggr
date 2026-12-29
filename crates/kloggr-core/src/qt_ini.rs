@@ -40,6 +40,12 @@ impl Ini {
         Self(map)
     }
 
+    /// Settings from `group/key` paths and raw INI values (klogg's macOS
+    /// property list, `klogg_import`).
+    pub(crate) fn from_map(map: BTreeMap<String, String>) -> Self {
+        Self(map)
+    }
+
     pub(crate) fn contains(&self, key: &str) -> bool {
         self.0.contains_key(key)
     }

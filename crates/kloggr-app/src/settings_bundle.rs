@@ -2,6 +2,10 @@
 //! options with the shortcuts, highlighters and predefined filters (and,
 //! if asked, the search history) in one TOML file
 //! ([`kloggr_core::bundle`]).
+//!
+//! Tools > Import from klogg… (#133) shows the same import for klogg's own
+//! settings files ([`kloggr_core::klogg_import`]): its highlighters,
+//! predefined filters and search history, never its options.
 
 use std::path::{Path, PathBuf};
 
@@ -28,6 +32,8 @@ enum Mode {
     Import {
         bundle: Box<SettingsBundle>,
         path: PathBuf,
+        /// From klogg's settings: the files read (#133).
+        klogg: Option<Vec<PathBuf>>,
     },
 }
 
@@ -61,10 +67,25 @@ impl BundleDialog {
             mode: Mode::Import {
                 bundle: Box::new(bundle),
                 path,
+                klogg: None,
             },
             merge: Merge::Add,
             message: None,
         }
+    }
+
+    /// The import of klogg's settings, read from `files` (#133).
+    pub(crate) fn import_klogg(bundle: SettingsBundle, files: Vec<PathBuf>) -> Self {
+        let path = files.first().cloned().unwrap_or_default();
+        let mut dialog = Self::import(bundle, path);
+        if let Mode::Import { klogg, .. } = &mut dialog.mode {
+            *klogg = Some(files);
+        }
+        dialog
+    }
+
+    fn is_from_klogg(&self) -> bool {
+        matches!(&self.mode, Mode::Import { klogg: Some(_), .. })
     }
 
     /// Writes the chosen parts of the current settings to `path`.
@@ -173,7 +194,16 @@ impl Render for BundleDialog {
                 tr!("Export…"),
                 tr!("Save these settings in one file, to import them on another computer."),
             ),
-            Mode::Import { bundle, path } => (
+            Mode::Import {
+                bundle,
+                klogg: Some(_),
+                ..
+            } => (
+                bundle.parts(),
+                tr!("Import"),
+                tr!("klogg's settings, from:"),
+            ),
+            Mode::Import { bundle, path, .. } => (
                 bundle.parts(),
                 tr!("Import"),
                 tr!(
@@ -188,6 +218,8 @@ impl Render for BundleDialog {
             ),
         };
         let importing = matches!(self.mode, Mode::Import { .. });
+        // klogg's options are not imported (#133): no row for them.
+        let klogg = self.is_from_klogg();
         let p = self.parts;
         let counts = match &self.mode {
             Mode::Export => {
@@ -211,17 +243,31 @@ impl Render for BundleDialog {
         v_flex()
             .gap_3()
             .child(div().text_sm().child(intro))
+            .children(match &self.mode {
+                Mode::Import {
+                    klogg: Some(files), ..
+                } => Some(
+                    v_flex()
+                        .pl_3()
+                        .text_xs()
+                        .text_color(muted)
+                        .children(files.iter().map(|f| div().child(f.display().to_string()))),
+                ),
+                _ => None,
+            })
             .child(
                 v_flex()
                     .gap_2()
-                    .child(self.check(
-                        "bundle-options",
-                        tr!("Options and shortcuts"),
-                        available.options,
-                        p.options,
-                        |p, v| p.options = v,
-                        cx,
-                    ))
+                    .children((!klogg).then(|| {
+                        self.check(
+                            "bundle-options",
+                            tr!("Options and shortcuts"),
+                            available.options,
+                            p.options,
+                            |p, v| p.options = v,
+                            cx,
+                        )
+                    }))
                     .child(self.check(
                         "bundle-highlighters",
                         tr!(
@@ -275,12 +321,11 @@ impl Render for BundleDialog {
                                 cx.notify();
                             })),
                     )
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(muted)
-                            .child(tr!("The options and shortcuts are always replaced.")),
-                    )
+                    .child(div().text_xs().text_color(muted).child(if klogg {
+                        tr!("klogg's options and shortcuts are not imported.")
+                    } else {
+                        tr!("The options and shortcuts are always replaced.")
+                    }))
             }))
             .child(
                 h_flex()
@@ -386,6 +431,54 @@ pub fn import(window: &mut Window, cx: &mut App) {
         .detach();
 }
 
+/// Tools > Import from klogg… (#133): klogg's settings file where klogg
+/// keeps it, or one picked (a portable klogg keeps it next to `klogg.exe`).
+pub fn import_klogg(window: &mut Window, cx: &mut App) {
+    if let Some(path) = kloggr_core::klogg_import::default_path() {
+        import_klogg_file(path, window, cx);
+        return;
+    }
+    let paths = cx.prompt_for_paths(PathPromptOptions {
+        files: true,
+        directories: false,
+        multiple: false,
+        prompt: Some(tr!("Import from klogg")),
+    });
+    window
+        .spawn(cx, async move |cx| {
+            let Ok(Ok(Some(paths))) = paths.await else {
+                return;
+            };
+            let Some(path) = paths.into_iter().next() else {
+                return;
+            };
+            cx.update(|window, cx| import_klogg_file(path, window, cx))
+                .ok();
+        })
+        .detach();
+}
+
+/// Reads klogg's settings from `path` (and its session file) and shows the
+/// import dialog, or what is wrong.
+pub fn import_klogg_file(path: PathBuf, window: &mut Window, cx: &mut App) {
+    match kloggr_core::klogg_import::read_files(&path) {
+        Ok(read) => show(
+            BundleDialog::import_klogg(read.bundle, read.files),
+            tr!("Import from klogg"),
+            window,
+            cx,
+        ),
+        Err(e) => window.push_notification(
+            Notification::error(tr!(
+                "Cannot import {file}: {error}",
+                file = path.display(),
+                error = e
+            )),
+            cx,
+        ),
+    }
+}
+
 /// Reads `path` and shows the import dialog, or what is wrong with it.
 pub fn import_file(path: PathBuf, window: &mut Window, cx: &mut App) {
     let read = std::fs::read_to_string(&path)
@@ -489,6 +582,56 @@ mod tests {
                 summary(done),
                 "Imported the options and shortcuts, 1 highlighter set(s), 1 predefined filter(s)"
             );
+        });
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// Import from klogg (#133): klogg's settings file and its session
+    /// file are read together; no options, the history only if checked.
+    #[gpui::test]
+    fn import_from_klogg(cx: &mut TestAppContext) {
+        let dir = std::env::temp_dir().join(format!("kloggr-from-klogg-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let app = dir.join("klogg.conf");
+        std::fs::write(
+            &app,
+            "[General]\nmainFont.family=Mono\n\n[PredefinedFiltersCollection]\nversion=1\n\
+             filters\\1\\name=Errors\nfilters\\1\\filter=ERROR\nfilters\\1\\regex=true\n\
+             filters\\size=1\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("klogg_session.conf"),
+            "[SavedSearches]\nversion=1\nsearchHistory\\1\\string=timeout\n\
+             searchHistory\\size=1\n",
+        )
+        .unwrap();
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            Preferences::init(None, cx);
+            Highlighters::init(None, cx);
+            SavedSearches::init(None, cx);
+        });
+        let read = kloggr_core::klogg_import::read_files(&app).unwrap();
+        assert_eq!(read.files.len(), 2);
+        let mut dialog = BundleDialog::import_klogg(read.bundle, read.files);
+        assert!(dialog.is_from_klogg());
+        assert!(!dialog.parts.options && dialog.parts.filters);
+        assert!(!dialog.parts.history, "the history only if checked");
+        dialog.parts.history = true;
+        let font = cx.update(|cx| Preferences::get(cx).view.font_family.clone());
+        let done = cx.update(|cx| dialog.apply(None, cx)).unwrap();
+        assert!(!done.options);
+        assert_eq!((done.filters, done.history), (Some(1), Some(1)));
+        cx.update(|cx| {
+            assert_eq!(
+                Preferences::get(cx).view.font_family,
+                font,
+                "options untouched"
+            );
+            let searches = SavedSearches::get(cx);
+            assert_eq!(searches.filters[0].pattern, "ERROR");
+            assert_eq!(searches.history, ["timeout"]);
         });
         std::fs::remove_dir_all(&dir).ok();
     }

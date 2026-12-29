@@ -166,6 +166,21 @@ impl Note {
     }
 }
 
+/// The name notes of a file extracted from an archive are kept under
+/// (#136): the archive's path, `!`, and the member's path in it with `/`
+/// (`/x/logs.zip!/app/app.log`), so they come back when the archive is
+/// opened again rather than staying with the temporary copy.
+pub fn archive_key(archive: &Path, member: &Path) -> PathBuf {
+    let member: Vec<String> = member
+        .components()
+        .filter_map(|c| match c {
+            std::path::Component::Normal(n) => Some(n.to_string_lossy().into_owned()),
+            _ => None,
+        })
+        .collect();
+    PathBuf::from(format!("{}!/{}", archive.display(), member.join("/")))
+}
+
 /// Merges two versions of a file's notes by id: of two versions of a note,
 /// the later change wins. Old tombstones are dropped.
 pub fn merge(ours: Vec<Note>, theirs: Vec<Note>) -> Vec<Note> {
@@ -491,6 +506,25 @@ mod tests {
         assert_eq!(store.clean(30, &[]), 1);
         assert!(store.load(&log_path).is_empty());
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn archive_keys() {
+        let key = archive_key(Path::new("/x/logs.zip"), Path::new("app/app.log"));
+        assert_eq!(key, PathBuf::from("/x/logs.zip!/app/app.log"));
+        assert_eq!(key.file_name().unwrap(), "app.log");
+        // Notes saved under the key come back with it.
+        let dir = temp("archive-key");
+        let store = NotesStore::new(&dir);
+        let note = Note {
+            id: "a".into(),
+            text: "kept".into(),
+            ..Note::default()
+        };
+        store.save(&key, &[note]).unwrap();
+        assert_eq!(store.load(&key)[0].text, "kept");
+        assert!(store.load(Path::new("/x/logs.zip")).is_empty());
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]

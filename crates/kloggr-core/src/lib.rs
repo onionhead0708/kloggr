@@ -41,6 +41,7 @@ pub mod file;
 pub mod highlight;
 pub mod i18n;
 pub mod instance;
+pub mod klogg_import;
 pub mod line_index;
 pub mod named_sessions;
 pub mod notes;

@@ -1,7 +1,8 @@
 //! Choosing files extracted from an archive (klogg: the "Open file from
 //! archive" file dialog on the temporary folder).
 
-use std::path::PathBuf;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 
 use crate::tr;
 use gpui::{
@@ -11,6 +12,35 @@ use gpui::{
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::checkbox::Checkbox;
 use gpui_component::{ActiveTheme, Disableable, Sizable, WindowExt, h_flex, v_flex};
+
+/// The archive each extracted file came from (#136): its notes are kept
+/// under `archive!/member` ([`kloggr_core::notes::archive_key`]) instead
+/// of the temporary copy's path, so they come back with the archive.
+#[derive(Default)]
+pub struct ArchiveMembers(HashMap<PathBuf, PathBuf>);
+
+impl gpui::Global for ArchiveMembers {}
+
+impl ArchiveMembers {
+    /// Records the `files` extracted from `archive` into `dir`.
+    pub fn record(archive: &Path, dir: &Path, files: &[PathBuf], cx: &mut App) {
+        let members = cx.default_global::<Self>();
+        for file in files {
+            let member = file.strip_prefix(dir).unwrap_or(file);
+            let key = kloggr_core::notes::archive_key(archive, member);
+            // The tab may show the file by its resolved path.
+            if let Ok(resolved) = std::fs::canonicalize(file) {
+                members.0.insert(resolved, key.clone());
+            }
+            members.0.insert(file.clone(), key);
+        }
+    }
+
+    /// The notes key of an extracted `file`, if it came from an archive.
+    pub fn key(file: &Path, cx: &App) -> Option<PathBuf> {
+        cx.try_global::<Self>()?.0.get(file).cloned()
+    }
+}
 
 /// The files the user chose.
 pub struct Chosen(pub Vec<PathBuf>);
