@@ -17,6 +17,8 @@ On macOS, files can also be opened from Finder with **Open With > kloggr**.
 Several files can be given; `-f` (`--follow`) follows them. If kloggr is
 already running, the files open in its last active window instead, and the
 new launch exits; `kloggr -m` (`--multi`) starts a separate kloggr.
+`kloggr --last-mb 100 big.log` opens only the last 100 MB of the files given
+(in a new kloggr, as with `-m`; see **Showing part of a file**).
 `kloggr --help` lists the options.
 
 Started without files, kloggr reopens the files that were open when it was
@@ -67,6 +69,10 @@ for several lines, how many) and how long ago the file last changed
   and opens it. The status line shows the
   progress; Esc cancels. Compressed downloads are extracted like local ones.
 
+- **File > Open Last ▸ Last 10 MB… / 100 MB… / 1024 MB…** opens only the
+  end of a file (see below). The sizes are set in **Options > File > Open
+  Last sizes**.
+
 Temporary files (from the clipboard, downloaded, or extracted from archives)
 are removed when kloggr closes, and are not remembered in the session or the
 recent files.
@@ -85,6 +91,38 @@ tab's context menu renames the tab, copies the file's path, opens its folder
 and closes tabs. **File > Close Others** closes every tab but the current one;
 it, Close to the left and Close to the right can be given keys in
 **Tools > Options… > Shortcuts**.
+
+### Showing part of a file
+
+For very large files, or to start afresh on a log that keeps growing, a tab
+can show only part of its file. The lines are numbered from 1 where the part
+starts. A muted header at the top of both views says what is left out, for
+example `⋯ 9.9 GiB skipped · Show whole file` or `⋯ 2,481 lines hidden ·
+Show whole file`. The header is not a line: it has no number, and it isn't
+searched, selected or copied. The tab's name gets a suffix (`app.log [last
+100 MB]`, `deploy.log [from line 2,482]`), and the status line says what is
+shown.
+
+- **File > Open Last** opens the last N MB of a file. The part starts at the
+  first whole line in them, so no line is cut. Only that part is indexed, so a
+  file of hundreds of GB opens in seconds. A file no larger than N MB opens
+  whole. Used on a file that is already open, it shows that file's end.
+- **Clear before this line** (right-click a line) hides the lines above it.
+  **Edit > Clear All Lines So Far** hides every line shown, so that only the
+  lines written next appear: the usual case while following a log. Nothing
+  is read again, and the file is not changed. Marks, line colours, separators
+  and search limits move with their lines. The search runs again on the lines
+  left, and other results tabs are closed.
+- **View > Show Whole File** (or the header's **Show whole file**) indexes
+  the whole file again. The marks and line colours come back on their lines,
+  also those that were hidden.
+
+Following works as usual: new lines are added after the part. If the file
+is truncated or rotated, Open Last shows the end of the new file, and a
+cleared view shows the new file whole. The part is kept in the session.
+After a restart, a cleared view is used again only if the file still has the
+same bytes before the cut; otherwise the whole file opens, and the status
+line says so.
 
 **File > New Window** opens another window, with its own tabs. kloggr
 reopens every window that was open when it closed, at the same size and
@@ -370,6 +408,11 @@ clicked line first; inside the selection it is kept.
 - **Clear File…** (Ctrl+X) empties the file on disk after asking. This
   can't be undone. A byte-order mark at the start of the file (UTF-8,
   UTF-16) is kept, so what is written next is read in the same encoding.
+  The prompt also offers **Clear View Only**, which only hides the lines, like
+  **Clear All Lines So Far**.
+- **Clear All Lines So Far** hides the lines shown so far and keeps the file
+  (see **Showing part of a file**). It has no key;
+  one can be set in **Tools > Options… > Shortcuts**.
 
 ## View menu
 

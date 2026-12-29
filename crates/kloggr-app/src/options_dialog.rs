@@ -81,6 +81,7 @@ pub struct OptionsEditor {
     font_size: Entity<InputState>,
     recent_files: Entity<InputState>,
     poll_interval: Entity<InputState>,
+    open_last: Entity<InputState>,
     editor: Entity<InputState>,
     /// klogg: "Search history size" (kept with the history).
     history_size: Entity<InputState>,
@@ -164,6 +165,18 @@ impl OptionsEditor {
         );
         let recent_files = input(options.file.recent_files.to_string(), "", window, cx);
         let poll_interval = input(options.file.poll_interval_ms.to_string(), "", window, cx);
+        let open_last = input(
+            options
+                .file
+                .open_last_mb
+                .iter()
+                .map(u32::to_string)
+                .collect::<Vec<_>>()
+                .join(", "),
+            "",
+            window,
+            cx,
+        );
         let editor = input(
             options.file.editor.clone().unwrap_or_default(),
             &tr!("The system's default application"),
@@ -272,6 +285,7 @@ impl OptionsEditor {
             font_size,
             recent_files,
             poll_interval,
+            open_last,
             editor,
             history_size,
             count_limit,
@@ -380,6 +394,30 @@ impl OptionsEditor {
                 return Err(tr!(
                     "Polling interval: \"{value}\" is not a number of milliseconds from {min} to {max}",
                     value = interval,
+                    min = range.start(),
+                    max = range.end(),
+                )
+                .to_string());
+            }
+        };
+        let sizes = text(&self.open_last);
+        let range = kloggr_core::options::OPEN_LAST_MB_RANGE;
+        let parsed: Option<Vec<u32>> = sizes
+            .split([',', ' '])
+            .filter(|s| !s.is_empty())
+            .map(|s| s.parse::<u32>().ok().filter(|n| range.contains(n)))
+            .collect();
+        o.file.open_last_mb = match parsed {
+            Some(mut v) if !v.is_empty() && v.len() <= kloggr_core::options::OPEN_LAST_MB_MAX => {
+                v.sort_unstable();
+                v.dedup();
+                v
+            }
+            _ => {
+                return Err(tr!(
+                    "Open Last sizes: \"{value}\" is not 1 to {count} numbers of MB from {min} to {max}",
+                    value = sizes,
+                    count = kloggr_core::options::OPEN_LAST_MB_MAX,
                     min = range.start(),
                     max = range.end(),
                 )
@@ -1017,6 +1055,13 @@ impl OptionsEditor {
                     .gap_2()
                     .child(div().text_sm().child(tr!("Encoding of new files")))
                     .child(self.encoding_button(cx)),
+            )
+            // File > Open Last (#57).
+            .child(
+                h_flex()
+                    .gap_2()
+                    .child(div().text_sm().child(tr!("Open Last sizes (MB)")))
+                    .child(div().w(px(160.)).child(Input::new(&self.open_last).small())),
             )
             // Not in klogg, which always uses the system's default
             // application (variar/klogg#116).

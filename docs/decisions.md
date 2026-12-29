@@ -26,6 +26,7 @@ changes, and say in the new one which entry it replaces.
 
 <!-- The list below is generated from docs/decisions/: don't edit it by hand. -->
 
+- [20261229-040000](decisions/20261229-040000-showing-part-of-a-file-open-last-and-clear-before.md) Showing part of a file: Open Last and Clear Before
 - [20261229-030000](decisions/20261229-030000-named-sessions-open-in-a-new-window.md) Named sessions, each opening in a new window
 - [20261229-010612](decisions/20261229-010612-the-session-keeps-results-tabs-and-their-searches.md) The session keeps the results tabs and their searches
 - [20261228-150001](decisions/20261228-150001-control-characters-drawn-as-pictures-caret-or-bar.md) Control characters drawn as pictures, in caret notation or as a bar

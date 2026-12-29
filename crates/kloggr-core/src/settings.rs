@@ -128,6 +128,24 @@ pub struct FileContext {
     pub current_search: usize,
     /// Lines searched (Set search start / end); `None`: the whole file.
     pub search_limits: Option<SearchLimits>,
+    /// The part of the file shown (Open Last #57, Clear Before #61);
+    /// `None`: the whole file.
+    pub part: Option<SavedPart>,
+}
+
+/// The part of a file shown, as kept in the session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SavedPart {
+    /// Open Last: the last this many bytes, applied again on opening.
+    pub last_bytes: Option<u64>,
+    /// Otherwise from this byte, if the bytes before it still hash to
+    /// `check` (see `file::Start::At`).
+    pub offset: u64,
+    pub check: u64,
+    /// The lines before the part, when known (after Clear Before on the
+    /// whole file), for "from line N".
+    pub hidden_lines: Option<u64>,
 }
 
 /// A line given a line colour (Color Lines, #42).
@@ -192,6 +210,7 @@ impl Default for FileContext {
             searches: Vec::new(),
             current_search: 0,
             search_limits: None,
+            part: None,
         }
     }
 }
