@@ -128,6 +128,10 @@ check new shortcuts in the real app too (see `docs/decisions/20261110-070215-col
   workspace root sees them wherever the focus is inside it. `Hsla::opacity(f)` multiplies
   the alpha (it doesn't set it). Reading another entity in `render` is enough to redraw
   when it notifies.
+- **Shortcuts**: on Windows Ctrl+Alt acts as AltGr and types characters, so don't bind
+  Ctrl+Alt+digit. GPUI reports Shift+digit as the shifted symbol on Linux **and** macOS, so
+  `shifted_digit_alias` is bound on both (#129). Simulated keys in tests don't show this,
+  and a test that assumed the aliases failed on Windows.
 - **GPUI overlays**: a tooltip or popup drawn by an element (e.g. the note tooltip in
   `log_view.rs`) goes in `gpui::deferred(anchored().position(p).child(..))`, so it paints
   above the other views. gpui-component's `Button` has no `.disabled()` method in 0.8.0
@@ -159,14 +163,15 @@ check new shortcuts in the real app too (see `docs/decisions/20261110-070215-col
   - Open a PR with `gh api repos/OWNER/REPO/pulls -f title=… -f head=… -f base=master
     -F body=@file.md`; close as not planned with `-f state=closed -f state_reason=not_planned`.
 - **CI**: the `other (macos-15)` job sometimes never gets a runner (queued 15 min, then
-  cancelled with 0 steps; it happens on master too). That isn't the PR's failure: re-run it
-  once (`gh api -X POST .../actions/runs/RUN/rerun-failed-jobs`), and if it is cancelled
-  again, say so once on the PR.
+  cancelled with 0 steps; it happens on master too, since batch 1). That isn't the PR's
+  failure: re-run it once (`gh api -X POST .../actions/runs/RUN/rerun-failed-jobs`), and if
+  it is cancelled again, say so once on the PR.
 - **Stacked and sibling PRs**: a PR may target another PR's branch (say so in its body).
   When the lower PR merges and its branch is deleted, GitHub retargets the upper one to
-  master by itself; update its body. Each merge can leave the other open PRs of the batch
+  master by itself; if the branch is kept, retarget it by hand
+  (`gh api -X PATCH .../pulls/N -f base=master`). Update its body either way. Each merge can leave the other open PRs of the batch
   in conflict: merge master into each (no rebase), keep both sides, regenerate the template
-  and the decisions index, and run fmt, clippy and the tests before pushing.
+  and the decisions index (never merge those two by hand), and run fmt, clippy and the tests before pushing.
 - **Owner decisions relayed by another session**: auto mode may refuse to record them on
   GitHub (e.g. editing a triage comment to add a `**Decision (owner, …)**` line). Ask the
   owner in this session, or give the coordinator the exact text to add.
