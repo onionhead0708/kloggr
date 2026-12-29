@@ -45,6 +45,20 @@ Put the catalog in the `translations` folder of kloggr's configuration folder:
 Then choose it in **Tools > Options… > General > Language** and restart
 kloggr. With **System** chosen, kloggr uses the catalog that matches the
 system's language (`zh-TW` finds a `zh-TW` catalog, else any `zh` one).
+Chinese goes by script first: `zh-HK`, `zh-MO` and `zh-Hant` find a `zh-TW`
+catalog, and `zh-SG` and `zh-Hans` a `zh-CN` one, before any other `zh`
+catalog.
+
+## Chinese drafts
+
+`crates/kloggr-app/locales/drafts/zh-CN.toml` and `zh-TW.toml` are drafts of
+all messages, under review and not built in yet (#78). Each entry says where
+it comes from: `# klogg` (klogg's `zh_CN.ts` / `zh_TW.ts`, GPL-3.0-or-later),
+`# klogg, edited`, or `# new`. `docs/translations-review-zh.md` (and the same
+rows in `docs/translations-review-zh.csv`) lists them next to klogg's text,
+with the terms to check. A test checks that the drafts translate every
+message and keep its placeholders: when a message is added, add it to the
+drafts too.
 
 ## Ship it with kloggr
 

@@ -328,6 +328,40 @@ mod tests {
     }
 
     #[test]
+    fn draft_catalogs_are_complete() {
+        // The Chinese drafts under review (#78): every message translated,
+        // with the same placeholders.
+        fn placeholders(s: &str) -> Vec<&str> {
+            let mut names: Vec<&str> = s
+                .split('{')
+                .skip(1)
+                .filter_map(|p| p.split_once('}').map(|(name, _)| name))
+                .collect();
+            names.sort_unstable();
+            names
+        }
+        for text in [
+            include_str!("../locales/drafts/zh-CN.toml"),
+            include_str!("../locales/drafts/zh-TW.toml"),
+        ] {
+            let catalog = Catalog::parse(text).unwrap();
+            assert_eq!(catalog.len(), MESSAGES.len(), "{}", catalog.language);
+            for m in MESSAGES.iter() {
+                let t = catalog
+                    .get(m)
+                    .unwrap_or_else(|| panic!("{}: no {m:?}", catalog.language));
+                assert!(!t.is_empty(), "{}: empty {m:?}", catalog.language);
+                assert_eq!(
+                    placeholders(t),
+                    placeholders(m),
+                    "{}: {m:?}",
+                    catalog.language
+                );
+            }
+        }
+    }
+
+    #[test]
     fn core_labels_are_in_the_template() {
         use kloggr_core::search::Visibility;
         let groups: Vec<&str> = kloggr_core::encoding::MENU

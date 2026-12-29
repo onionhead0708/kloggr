@@ -617,6 +617,12 @@ it is off.
 kloggr's interface is in English; translations can be added as catalogs in
 the configuration folder's `translations` folder and chosen under
 **Options > General > Language** (see `docs/translating.md` in the source).
+Drafts of Simplified and Traditional Chinese catalogs are in the source, in
+`crates/kloggr-app/locales/drafts/`, while they are reviewed. With
+**System** chosen, a Chinese system finds the catalog of its script: Hong
+Kong, Macau and `zh-Hant` use Traditional Chinese, Singapore and `zh-Hans`
+Simplified Chinese. Chinese text needs a CJK font: on Linux, install
+`fonts-noto-cjk` (the `.deb` package recommends it).
 
 Settings are kept in `settings.toml` in kloggr's configuration folder
 (`~/.config/kloggr` on Linux, `%APPDATA%\kloggr\config` on Windows,
