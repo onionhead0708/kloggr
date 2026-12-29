@@ -65,6 +65,7 @@ impl Results {
                         this.saving = p;
                         cx.emit(CrawlerEvent::Status);
                     }
+                    LogViewEvent::OpenFile(path) => cx.emit(CrawlerEvent::OpenFile(path.clone())),
                 },
             ),
             cx.observe(&filter, |_, _, cx| cx.notify()),

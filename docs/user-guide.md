@@ -336,6 +336,12 @@ clicked line first; inside the selection it is kept.
   the search pattern with the selected text.
 - **Send to scratchpad** and **Replace scratchpad** copy the selection to the
   scratchpad.
+- **Open selection in new tab** opens the selected lines in a new,
+  temporary tab, without the clipboard's size limit. The tab is named after
+  the lines (`app lines 1200-1203.log`, or `app 12 filtered lines.log` from
+  the filtered view), its lines are numbered from 1, and it isn't reopened
+  at the next start. It has no default key; one can be set in
+  Options > Shortcuts.
 - **Selection > Set selection start** and **Set selection end** select a range
   of lines that is too long to drag.
 

@@ -92,6 +92,7 @@ actions!(
         ClearSearchLimits,
         SaveToFile,
         SaveSelectedToFile,
+        OpenSelectionInTab,
         SaveSplitterPosition,
         SetSelectionStart,
         SetSelectionEnd,
@@ -274,6 +275,14 @@ pub fn shortcuts() -> Vec<Shortcut> {
             &["ctrl-shift-z"],
             ReplaceScratchpad,
         ),
+        // Not in klogg (klogg issue #778); no default key.
+        Shortcut::new(
+            "logview.open_selection_in_tab",
+            msg!("Open selection in new tab"),
+            c,
+            &[],
+            OpenSelectionInTab,
+        ),
         Shortcut::new(
             "logview.jump_to_line_number",
             msg!("Jump to line number typed before"),
@@ -354,6 +363,9 @@ pub enum LogViewEvent {
     SearchLimit(LimitOp),
     /// Progress of Save to file, for the status line; `None` when done.
     Saving(Option<u8>),
+    /// Open selection in new tab: the selected lines were written to this
+    /// temporary file, to be opened in a new tab (issue #69).
+    OpenFile(PathBuf),
     /// Save splitter position (klogg: `saveDefaultSplitterSizes`).
     SaveSplitterPosition,
     /// Space: focus the other view (klogg: `exitView`).
@@ -928,7 +940,7 @@ impl LogView {
                 return;
             };
             this.update_in(cx, |v, window, cx| {
-                v.start_save(log, path, lines, window, cx)
+                v.start_save(log, path, lines, false, window, cx)
             })
             .ok();
         })
@@ -936,6 +948,40 @@ impl LogView {
     }
 
     /// The lines Save to file writes: the view's, or the selected ones.
+    /// Open selection in new tab (issue #69; klogg issue #778): the
+    /// selected lines are written to a temporary file, streamed from the
+    /// file like Save selected to file, and opened in a new tab when done.
+    /// Its name says where the lines came from: `app lines 12-40.log`, or
+    /// `app 9 filtered lines.log` from the filtered view.
+    fn open_selection_in_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (Some(log), Some(lines)) = (self.log.clone(), self.lines_to_save(true, cx)) else {
+            return;
+        };
+        let source = log.path();
+        let stem = source
+            .file_stem()
+            .map_or_else(|| "log".into(), |s| s.to_string_lossy().into_owned());
+        let ext = source
+            .extension()
+            .map_or_else(String::new, |e| format!(".{}", e.to_string_lossy()));
+        let name = match &lines {
+            SaveLines::Range(r) if r.len() == 1 => format!("{stem} line {}", r.start + 1),
+            SaveLines::Range(r) => format!("{stem} lines {}-{}", r.start + 1, r.end),
+            SaveLines::Rows(_, r) => format!("{stem} {} filtered lines", r.len()),
+        };
+        match crate::workspace::Workspace::temp_named("selection", &name, &ext) {
+            Ok(path) => self.start_save(log, path, lines, true, window, cx),
+            Err(e) => {
+                let message = tr!("Cannot open the selection: {error}", error = e);
+                window.open_alert_dialog(cx, move |alert, _, _| {
+                    alert
+                        .title(tr!("Open selection in new tab"))
+                        .description(message.clone())
+                });
+            }
+        }
+    }
+
     fn lines_to_save(&self, selected: bool, cx: &App) -> Option<SaveLines> {
         let rows = if selected {
             let r = self.selection.lines()?;
@@ -954,6 +1000,7 @@ impl LogView {
         log: Arc<LogFile>,
         path: PathBuf,
         lines: SaveLines,
+        open: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -1008,6 +1055,9 @@ impl LogView {
                     SaveEvent::Done(result) => {
                         v.save_cancel = None;
                         cx.emit(LogViewEvent::Saving(None));
+                        if result.is_ok() && open {
+                            cx.emit(LogViewEvent::OpenFile(path.clone()));
+                        }
                         if let Err(e) = result
                             && e.kind() != std::io::ErrorKind::Interrupted
                         {
@@ -1951,6 +2001,9 @@ impl Render for LogView {
                     v.save_to_file(true, window, cx)
                 }),
             )
+            .on_action(cx.listener(|v, _: &OpenSelectionInTab, window, cx| {
+                v.open_selection_in_tab(window, cx)
+            }))
             .on_action(cx.listener(|v, _: &SetSelectionStart, _, _| {
                 // klogg: `setSelectionStart`, the selected line.
                 v.selection_start = (v.selection != Selection::None).then_some(v.cursor);
@@ -2102,6 +2155,11 @@ impl LogView {
             .menu_with_disabled(
                 tr!("Replace scratchpad"),
                 Box::new(ReplaceScratchpad),
+                nothing_selected,
+            )
+            .menu_with_disabled(
+                tr!("Open selection in new tab"),
+                Box::new(OpenSelectionInTab),
                 nothing_selected,
             )
             .separator()
@@ -3963,7 +4021,7 @@ mod tests {
             view.update_in(cx, |v, window, cx| {
                 let lines = v.lines_to_save(selected, cx).unwrap();
                 let log = v.log.clone().unwrap();
-                v.start_save(log, target, lines, window, cx);
+                v.start_save(log, target, lines, false, window, cx);
             });
             cx.run_until_parked();
             std::fs::read_to_string(&out).unwrap()
