@@ -1285,7 +1285,11 @@ impl Workspace {
                             );
                             let tab = &mut this.tabs[index];
                             let path = tab.path.clone();
-                            tab.crawler.update(cx, |c, cx| c.set_log(Some(log), cx));
+                            tab.crawler.update(cx, |c, cx| {
+                                c.set_log(Some(log), cx);
+                                // The session's results tabs (issue #63).
+                                c.restore_searches(window, cx);
+                            });
                             tab.status = status_of(&path, tab.crawler.read(cx));
                             this.add_recent(&path, cx);
                         }
@@ -4112,6 +4116,130 @@ mod tests {
         assert_eq!(following, (false, true));
         // The missing file is dropped from the saved session.
         assert_eq!(Session::load(&fx.config()).open_files.len(), 2);
+    }
+
+    /// The session keeps each file's results tabs, their searches and the
+    /// search limits (issue #63). After a restart the current tab's search
+    /// runs, and another tab's runs when it is first shown.
+    #[gpui::test]
+    fn session_restores_searches_and_results_tabs(cx: &mut TestAppContext) {
+        let fx = Fixture::new("session-searches");
+        let a = fx.log("a.log", 10);
+        let (ws, cx) = workspace(cx, fx.config());
+        ws.update_in(cx, |ws, window, cx| ws.open(a.clone(), window, cx));
+        wait_indexed(&ws, cx);
+        let crawler = ws.read_with(cx, |ws, _| ws.tabs[0].crawler.clone());
+        crawler.update_in(cx, |c, window, cx| {
+            c.set_search_text("log [13]$", window, cx);
+            c.start_search(window, cx);
+            c.keep_results = true;
+            c.options.match_case = false;
+            c.set_search_text("A.LOG [5-7]", window, cx);
+            c.start_search(window, cx);
+            c.set_search_limits(2..usize::MAX, cx);
+            c.toggle_marks_for_test(8, cx);
+        });
+        cx.run_until_parked();
+        // What quitting does.
+        ws.update(cx, |ws, cx| ws.save_open_files(cx));
+        let saved = Session::load(&fx.config()).all_windows()[0].open_files[0]
+            .context
+            .clone();
+        assert_eq!(saved.searches.len(), 2);
+        assert_eq!(saved.searches[0].text, "log [13]$");
+        assert!(saved.searches[0].match_case && !saved.searches[1].match_case);
+        assert_eq!(saved.current_search, 1);
+        assert_eq!(
+            saved.search_limits,
+            Some(kloggr_core::settings::SearchLimits {
+                start: 2,
+                end: None
+            })
+        );
+
+        let restart = |cx: &mut VisualTestContext| {
+            let config = fx.config();
+            forget_windows(cx);
+            let ws = cx.update(|window, cx| {
+                cx.new(|cx| {
+                    let mut ws = Workspace::new(Some(config), window, cx);
+                    ws.restore_session(window, cx);
+                    ws
+                })
+            });
+            wait_indexed(&ws, cx);
+            let crawler = ws.read_with(cx, |ws, _| ws.tabs[0].crawler.clone());
+            (ws, crawler)
+        };
+        let matches = |crawler: &Entity<Crawler>, cx: &mut VisualTestContext| {
+            crawler.read_with(cx, |c, cx| {
+                c.filter().read(cx).matches().iter().collect::<Vec<_>>()
+            })
+        };
+        let state = |crawler: &Entity<Crawler>, cx: &mut VisualTestContext| {
+            crawler.read_with(cx, |c, cx| {
+                (
+                    c.results
+                        .iter()
+                        .map(|r| r.title.clone())
+                        .collect::<Vec<_>>(),
+                    c.current_results,
+                    c.input.read(cx).value().to_string(),
+                    c.search_limits.clone(),
+                )
+            })
+        };
+
+        let (ws2, crawler) = restart(cx);
+        wait_until(cx, |cx| matches(&crawler, cx) == [5, 6, 7]);
+        let (titles, current, text, limits) = state(&crawler, cx);
+        assert_eq!(titles, ["Find \"log [13]$\"", "Find \"A.LOG [5-7]\""]);
+        assert_eq!((current, text.as_str()), (1, "A.LOG [5-7]"));
+        assert_eq!(limits, 2..usize::MAX);
+        assert!(!crawler.read_with(cx, |c, _| c.options().match_case));
+        // The first tab runs when shown, within the limits: line 1 is left out.
+        crawler.update_in(cx, |c, window, cx| c.show_results(0, window, cx));
+        wait_until(cx, |cx| matches(&crawler, cx) == [3]);
+        let (_, _, text, _) = state(&crawler, cx);
+        assert_eq!(text, "log [13]$");
+        assert!(crawler.read_with(cx, |c, _| c.options().match_case));
+        ws2.update(cx, |ws, cx| ws.save_open_files(cx));
+
+        // Options > General > Run the restored searches off: the tabs and
+        // the pattern come back, and nothing is searched.
+        cx.update(|_, cx| {
+            let mut o = Preferences::get(cx).clone();
+            o.general.run_restored_searches = false;
+            Preferences::set(o, None, cx);
+        });
+        let (_ws3, crawler) = restart(cx);
+        cx.run_until_parked();
+        let (titles, current, text, _) = state(&crawler, cx);
+        assert_eq!((titles.len(), current, text.as_str()), (2, 0, "log [13]$"));
+        assert!(matches(&crawler, cx).is_empty());
+        crawler.update_in(cx, |c, window, cx| c.show_results(1, window, cx));
+        cx.run_until_parked();
+        assert!(matches(&crawler, cx).is_empty());
+
+        // Restoring saves the session at once, before the file is indexed:
+        // the searches and marks not applied yet are kept.
+        let config = fx.config();
+        forget_windows(cx);
+        let ws4 = cx.update(|window, cx| {
+            cx.new(|cx| {
+                let mut ws = Workspace::new(Some(config), window, cx);
+                ws.restore_session(window, cx);
+                ws.save_open_files(cx);
+                ws
+            })
+        });
+        let saved = Session::load(&fx.config()).all_windows()[0].open_files[0]
+            .context
+            .clone();
+        assert_eq!(saved.searches.len(), 2);
+        assert_eq!(saved.marks, [8]);
+        assert!(saved.search_limits.is_some());
+        wait_indexed(&ws4, cx);
     }
 
     #[gpui::test]

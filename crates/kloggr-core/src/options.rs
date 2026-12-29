@@ -100,6 +100,11 @@ pub struct General {
     /// instead of the next tab to the right (klogg issue #214; klogg cycles
     /// left to right).
     pub tabs_mru: bool,
+    /// When the last session is reopened, run the searches of its results
+    /// tabs again: the current tab's at once, each other tab's when it is
+    /// first shown (issue #63; klogg keeps no searches). Off: the tabs and
+    /// their patterns come back, and nothing runs until a search is started.
+    pub run_restored_searches: bool,
 }
 
 impl Default for General {
@@ -112,6 +117,7 @@ impl Default for General {
             log_level: LogLevel::Info,
             language: None,
             tabs_mru: false,
+            run_restored_searches: true,
         }
     }
 }
@@ -527,6 +533,8 @@ mod tests {
         assert_eq!(o.file.poll_interval_ms, 1000);
         assert!(POLL_INTERVAL_MS.contains(&o.file.poll_interval_ms));
         assert!(o.view.tab_close_buttons && !o.general.tabs_mru);
+        // Not in klogg (issue #63).
+        assert!(o.general.run_restored_searches);
         assert!(!o.view.mark_lines && o.view.mark_color.is_none());
         assert!(o.view.selection_color.is_none());
         assert!(o.view.view_background.is_none() && o.view.view_foreground.is_none());
@@ -565,6 +573,7 @@ mod tests {
         o.view.mark_lines = true;
         o.view.tab_close_buttons = false;
         o.general.tabs_mru = true;
+        o.general.run_restored_searches = false;
         o.shortcuts
             .insert("logview.mark".into(), vec!["ctrl-m".into(), "m".into()]);
         o.shortcuts.insert("quickfind.open".into(), vec![]);
