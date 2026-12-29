@@ -532,7 +532,8 @@ to leave out; the search history can be added, and is left out unless
 checked. The session is never included: it names this computer's files.
 
 **Tools > Import Settings…** reads such a file and shows what it holds, with
-a check box per part. The options and shortcuts are replaced. For
+a check box per part (the search history is unchecked unless you check it).
+The options and shortcuts are replaced. For
 highlighters, filters and the history, choose **Add the new ones** (a set
 whose name or id is already there, or a filter with the same pattern, is
 skipped) or **Replace them**. The settings take effect at once.

@@ -53,7 +53,11 @@ impl BundleDialog {
 
     pub(crate) fn import(bundle: SettingsBundle, path: PathBuf) -> Self {
         Self {
-            parts: bundle.parts(),
+            // The history, personal, only if checked (owner's decision).
+            parts: Parts {
+                history: false,
+                ..bundle.parts()
+            },
             mode: Mode::Import {
                 bundle: Box::new(bundle),
                 path,
@@ -221,7 +225,7 @@ impl Render for BundleDialog {
                     .child(self.check(
                         "bundle-highlighters",
                         tr!(
-                            "Highlighters and color labels ({count} sets)",
+                            "Highlighter sets and color labels ({count})",
                             count = counts.0
                         ),
                         available.highlighters,
@@ -462,6 +466,9 @@ mod tests {
         let bundle = SettingsBundle::parse(&text).unwrap();
         let dialog = BundleDialog::import(bundle, file.clone());
         assert!(!dialog.parts.history, "not in the file");
+        let with_history = SettingsBundle::parse("version = 1\nhistory = [\"a\"]\n").unwrap();
+        let unchecked = BundleDialog::import(with_history, file.clone());
+        assert!(!unchecked.parts.history, "off unless checked");
         let done = cx.update(|cx| dialog.apply(None, cx)).unwrap();
         assert_eq!(done.highlighter_sets, Some(1));
         assert_eq!(done.filters, Some(1));
