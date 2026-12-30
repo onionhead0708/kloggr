@@ -66,6 +66,7 @@ before then, but don't add to it.
 ## 0. Setup (in the background, ~30 min the first time)
 
 ```bash
+apt-get update   # the image's package lists are stale: installs fail without it
 apt-get install -y build-essential pkg-config cmake libfontconfig-dev libxkbcommon-dev \
   libxkbcommon-x11-dev libwayland-dev libdbus-1-dev libvulkan-dev mesa-vulkan-drivers \
   xvfb xdotool imagemagick
@@ -73,7 +74,10 @@ cargo build --workspace --all-targets
 ```
 
 Run the build with `run_in_background` while reading issues and code. `~/dev/klogg` may be
-missing in cloud sessions; the issues and their triage comments quote the klogg behaviour.
+missing in cloud sessions; the issues and their triage comments quote the klogg behaviour,
+or clone github.com/variar/klogg into the scratchpad (`--depth 1`). `cargo nextest` and
+`cargo deny` may not be installed: use `cargo test --workspace`, and say in the PR that
+`cargo deny` wasn't run.
 
 ## 1. Read
 
@@ -112,6 +116,11 @@ owner before that part is built; record the answer on the issue.
 - New search bar icons are SVGs in `icons.rs` (`ExtraIcons`). Compare them with the
   neighbouring buttons: the Follow and Next separator icons looked alike and were redrawn
   in #131.
+- Translations (#78, once #141 merges): `locales/drafts/*.toml` must list every message of the template
+  (test `draft_catalogs_are_complete`), so a new `tr!` string also needs a zh-CN and a
+  zh-TW entry (marked `# new`), or a built-in catalog once they ship. OpenCC (`pip install
+  opencc`, config `s2twp`) gives a first zh-TW from zh-CN; then fix the Taiwan terms
+  listed in `docs/translations-review-zh.md` (in Taiwan 列 is a row: columns are 欄).
 - Check visible behaviour and shortcuts in the real app under Xvfb (`CLAUDE.md`, Visual
   check), including `xdotool windowfocus` before testing modifier keys.
 
