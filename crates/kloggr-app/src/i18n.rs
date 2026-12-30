@@ -22,7 +22,11 @@ use gpui::SharedString;
 use kloggr_core::i18n::{Catalog, choose};
 
 /// Catalogs built into the app: `include_str!("../locales/<tag>.toml")`.
-pub const BUILT_IN: &[&str] = &[];
+/// The Chinese catalogs are drafts (#78), named so in the language list.
+pub const BUILT_IN: &[&str] = &[
+    include_str!("../locales/zh-CN.toml"),
+    include_str!("../locales/zh-TW.toml"),
+];
 
 /// The folder of the configuration folder with extra catalogs.
 pub const FOLDER: &str = "translations";
@@ -328,9 +332,24 @@ mod tests {
     }
 
     #[test]
-    fn draft_catalogs_are_complete() {
-        // The Chinese drafts under review (#78): every message translated,
-        // with the same placeholders.
+    fn chinese_catalogs_are_built_in_as_drafts() {
+        let names: Vec<(String, String)> = available(None)
+            .into_iter()
+            .map(|c| (c.language, c.name))
+            .collect();
+        assert_eq!(
+            names,
+            [
+                ("zh-CN".to_owned(), "简体中文 (draft)".to_owned()),
+                ("zh-TW".to_owned(), "繁體中文 (draft)".to_owned()),
+            ]
+        );
+    }
+
+    #[test]
+    fn built_in_catalogs_are_complete() {
+        // Every message translated, with the same placeholders: a new
+        // message needs an entry in each catalog (docs/translating.md).
         fn placeholders(s: &str) -> Vec<&str> {
             let mut names: Vec<&str> = s
                 .split('{')
@@ -340,10 +359,7 @@ mod tests {
             names.sort_unstable();
             names
         }
-        for text in [
-            include_str!("../locales/drafts/zh-CN.toml"),
-            include_str!("../locales/drafts/zh-TW.toml"),
-        ] {
+        for text in BUILT_IN {
             let catalog = Catalog::parse(text).unwrap();
             assert_eq!(catalog.len(), MESSAGES.len(), "{}", catalog.language);
             for m in MESSAGES.iter() {

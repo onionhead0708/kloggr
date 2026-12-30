@@ -614,11 +614,12 @@ style's own colour. Settings that only apply when another is on (the log
 levels, extracting without asking, the watch interval) are greyed out while
 it is off.
 
-kloggr's interface is in English; translations can be added as catalogs in
-the configuration folder's `translations` folder and chosen under
-**Options > General > Language** (see `docs/translating.md` in the source).
-Drafts of Simplified and Traditional Chinese catalogs are in the source, in
-`crates/kloggr-app/locales/drafts/`, while they are reviewed. With
+kloggr's interface is in English, Simplified Chinese or Traditional Chinese,
+chosen under **Options > General > Language** (from the next start). The
+Chinese translations are drafts, shown as "简体中文 (draft)" and
+"繁體中文 (draft)": improvements are welcome (`docs/translating.md` in the
+source). Other languages can be added as catalogs in the configuration
+folder's `translations` folder. With
 **System** chosen, a Chinese system finds the catalog of its script: Hong
 Kong, Macau and `zh-Hant` use Traditional Chinese, Singapore and `zh-Hans`
 Simplified Chinese. Chinese text needs a CJK font: on Linux, install

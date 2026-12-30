@@ -1,36 +1,39 @@
 # Chinese translations: review (#78)
 
-Drafts of the two catalogs, for review by the owner before they are built in:
+The two Chinese catalogs, built into kloggr as drafts:
 
-- `crates/kloggr-app/locales/drafts/zh-CN.toml` (简体中文)
-- `crates/kloggr-app/locales/drafts/zh-TW.toml` (繁體中文, Taiwan usage)
+- `crates/kloggr-app/locales/zh-CN.toml`: "简体中文 (draft)"
+- `crates/kloggr-app/locales/zh-TW.toml`: "繁體中文 (draft)", Taiwan usage
 
-They cover all 612 messages of `locales/template.toml`. The same rows are in
-`docs/translations-review-zh.csv`, for a spreadsheet. Corrections can be sent
-as an edited CSV, as an edited TOML file, or as a list (row number, then the
-new text).
+They cover every message of `locales/template.toml`. The owner reviewed them on
+2026-12-30 and set the terms below, but isn't a professional translator, so
+the language list calls them drafts and **improvements are welcome**.
 
-To try a draft, copy it to `~/.config/kloggr/translations/`, choose it in
-Tools > Options… > General > Language, and restart kloggr.
+The same rows are in **`docs/translations/zh-review.xlsx`** (sheets *Terms to
+check* and *Messages*, with an *owner notes* column), which Excel opens
+directly. To suggest changes, edit the workbook or the TOML files and send a
+pull request, or open an issue with the row numbers and the new text.
+
+To try a change without building kloggr, copy the edited catalog to
+`~/.config/kloggr/translations/` (it replaces the built-in one of the same
+language), choose it in Tools > Options… > General > Language, and restart.
 
 ## Sources
 
 | Source | zh-CN | zh-TW | Meaning |
 |---|---|---|---|
-| `klogg` | 92 | 91 | klogg's translation as is, ignoring `(&X)` accelerators, `...`/`…` and a trailing colon |
-| `klogg, edited` | 82 | 83 | klogg has this message, but the draft differs: shown next to it in the table |
-| `new` | 438 | 438 | kloggr-only messages, or klogg's English text differs; new drafts |
+| `klogg` | 93 | 92 | klogg's translation as is, ignoring `(&X)` accelerators, `...`/`…` and a trailing colon |
+| `klogg, edited` | 81 | 82 | klogg has this message, but the catalog differs: shown next to it in the table |
+| `new` | 438 | 438 | kloggr-only messages, or klogg's English text differs |
 
-klogg's translations are in klogg's `src/app/i18n/zh_CN.ts` (395 messages,
-about half marked unfinished) and `zh_TW.ts`, GPL-3.0-or-later like kloggr.
-Only zh_CN is built into klogg releases.
+klogg's translations are in klogg's `src/app/i18n/zh_CN.ts` and `zh_TW.ts`,
+GPL-3.0-or-later like kloggr.
 
-How the zh-TW draft was made: from the zh-CN draft, converted with OpenCC
-(`s2twp`, Taiwan phrases), then Taiwan terms replaced (below) and checked
-against klogg's zh_TW. Messages where klogg's zh_TW reads better were kept
-from it.
+The zh-TW catalog started from zh-CN, converted with OpenCC (`s2twp`), then
+Taiwan terms were put in and the result checked for over-conversions (OpenCC
+writes 隻 for 只, 臺 for 台). 著色 and 於 are correct in Taiwan.
 
-## Terms to check
+## Terms
 
 | English | zh-CN | zh-TW | Notes |
 |---|---|---|---|
@@ -38,20 +41,21 @@ from it.
 | open | 打开 | 開啟 | |
 | tab | 标签页 | 分頁 | klogg zh_TW: 標籤; 分頁 is what browsers use in Taiwan |
 | view (main view, filtered view) | 视图 | 檢視 | |
-| filter, filtered view | 过滤器, 过滤视图 | 篩選器, 篩選檢視 | klogg: 过滤 / 篩選 |
-| predefined filters | 预定义过滤器 | 預先定義篩選器 | klogg zh_TW: 預設篩選器, but 預設 is "default" everywhere else |
+| filter, filtered view | 过滤, 过滤视图 | 篩選, 篩選檢視 | Owner's choice (2026-12-30), as klogg: not 过滤器 / 篩選器 |
+| predefined filters | 预定过滤 | 預定篩選 | Owner's choice (2026-12-30) |
 | highlighter, highlighter set | 高亮规则, 高亮规则集 | 醒目提示規則, 醒目提示規則集 | klogg: 高亮 / 醒目提示 (a highlighter is a rule: pattern + colours) |
 | highlight (verb) | 高亮 | 醒目提示 | klogg zh_TW also 醒目顯示 |
 | match, matches | 匹配 | 符合, 符合項目 | Taiwan Windows wording |
 | mark, marks | 标记 | 標記 | klogg's term; a mark is a bookmarked line |
 | color label | 颜色标签 | 顏色標籤 | |
-| follow (tail the file) | 跟随 | 跟隨 | klogg: 跟随文件尾部变化 (longer); 追蹤 is another choice for zh-TW |
-| scratchpad | 暂存器 | 便條紙 | klogg zh_TW: 便條; 暫存器 means a CPU register in Taiwan |
+| follow (tail the file) | 跟随 | 追蹤 | zh-TW: owner's choice (2026-12-30) |
+| scratchpad | 暂存器 | 便條簿 | zh-TW: owner's choice (2026-12-30); 暫存器 means a CPU register in Taiwan |
 | session | 会话 | 工作階段 | klogg's terms |
 | favorites | 收藏 | 我的最愛 | klogg zh_TW: 書籤 (bookmarks) |
 | note (#136) | 笔记 | 筆記 | 备注 / 備註 is another choice |
 | separator (#90) | 分隔线 | 分隔線 | |
-| archive | 归档 | 壓縮檔 | 压缩包 in zh-CN is more colloquial |
+| archive | 压缩包 | 壓縮檔 | zh-CN: owner's choice (2026-12-30) |
+| auto refresh | 自动刷新 | 自動更新 | zh-TW: owner's choice (2026-12-30). 更新 is also "Updates" (new versions), in other places |
 | quick find | 快速查找 | 快速尋找 | |
 | search limits | 搜索限制 | 搜尋限制 | klogg's term; 搜索范围 (range) is another choice |
 | regex, regular expression | 正则表达式 | 正規表示式 | Taiwan also writes 正規表達式 (klogg) |
@@ -63,18 +67,16 @@ from it.
 
 ## Other points
 
-- Placeholders (`{file}`, `{count}`…) are kept and checked by a test; the
+- Placeholders (`{file}`, `{count}`…) are kept, and a test checks them; the
   word order around them is Chinese.
-- Counts use "个" / "個" and no plural, so `filter(s)` becomes 个过滤器.
-- `Imported {parts}` is followed by a list joined with ", " in the code (an
-  English comma), e.g. 已导入 2 个高亮规则集, 3 个预定义过滤器.
+- Counts use 个 / 個 and no plural, so `filter(s)` becomes 个过滤.
+- `Imported {parts}` is followed by a list that the code joins with ", ".
 - Keys (Ctrl, Shift, Enter, Esc) and encoding names are not translated.
 - The About text keeps its Markdown links.
 - Quotes: “…” in zh-CN, 「…」 in zh-TW.
-- Uncertain drafts worth a look: `Variate colors` (颜色随机变化: the colours of a
-  highlighter's matches vary by ± a percentage), `Release focus from view`,
-  `Next filtered view visibility`, `Open Last` (打开末尾: opens only the last
-  part of a big file), `Clear All Lines So Far`, `Incremental` (quick find).
+- "(draft)" in the language names is left in English, so that the language
+  list reads the same to everyone; it goes when the catalogs are reviewed by
+  more readers.
 
 ## All messages
 
@@ -97,22 +99,22 @@ from it.
 | 15 | Add built-in set | 添加内置集合 | 新增內建集合 | new |  |
 | 16 | Add note | 添加笔记 | 新增筆記 | new |  |
 | 17 | Add selection to search pattern | 追加选中内容到搜索框 | 追加選取內容到搜尋框 | klogg / klogg, edited | 追加选中内容到搜索框 / 將選取內容加到搜尋模式 |
-| 18 | Add the imported filters to the list, or replace the list with them? | 将导入的过滤器添加到列表，还是用它们替换列表？ | 將匯入的篩選器新增到清單，還是用它們取代清單？ | new |  |
-| 19 | Add the new ones | 添加新的项 | 新增新的項目 | new |  |
+| 18 | Add the imported filters to the list, or replace the list with them? | 将导入的过滤添加到列表，还是用它们替换列表？ | 將匯入的篩選新增到清單，還是用它們取代清單？ | new |  |
+| 19 | Add the new ones | 添加新项 | 新增新項目 | new |  |
 | 20 | Add to Favorites | 加入收藏 | 加入我的最愛 | klogg / klogg, edited | 加入收藏 / 加入書籤 |
 | 21 | Add to search | 添加到搜索 | 新增到搜尋 | klogg | 添加到搜索(&A) / 新增到搜尋(&A) |
 | 22 | Add to the list | 添加到列表 | 新增到清單 | new |  |
 | 23 | Added the built-in set {name} | 已添加内置集合 {name} | 已新增內建集合 {name} | new |  |
-| 24 | Added {count} filter(s) from {file}; {skipped} already in the list | 已从 {file} 添加 {count} 个过滤器；{skipped} 个已在列表中 | 已從 {file} 新增 {count} 個篩選器；{skipped} 個已在清單中 | new |  |
+| 24 | Added {count} filter(s) from {file}; {skipped} already in the list | 已从 {file} 添加 {count} 个过滤；{skipped} 个已在列表中 | 已從 {file} 新增 {count} 個篩選；{skipped} 個已在清單中 | new |  |
 | 25 | After | 之后 | 之後 | new |  |
 | 26 | Alt+Shift+D cycle | Alt+Shift+D 循环 | Alt+Shift+D 循環 | new |  |
 | 27 | Apply | 应用 | 套用 | new |  |
 | 28 | Arabic | 阿拉伯语 | 阿拉伯語 | new |  |
 | 29 | As text | 作为文本 | 作為文字 | new |  |
-| 30 | At most {max} lines can be coloured at once. | 最多只能同时为 {max} 行着色。 | 最多隻能同時為 {max} 行著色。 | new |  |
+| 30 | At most {max} lines can be coloured at once. | 最多只能同时为 {max} 行着色。 | 最多只能同時為 {max} 行著色。 | new |  |
 | 31 | Auto | 自动 | 自動 | klogg | 自动 / 自動 |
-| 32 | Auto refresh | 自动刷新 | 自動重新整理 | new |  |
-| 33 | Auto-refresh: search new lines (Alt+8) | 自动刷新：搜索新增的行（Alt+8） | 自動重新整理：搜尋新增的行（Alt+8） | new |  |
+| 32 | Auto refresh | 自动刷新 | 自動更新 | new |  |
+| 33 | Auto-refresh: search new lines (Alt+8) | 自动刷新：搜索新增的行（Alt+8） | 自動更新：搜尋新增的行（Alt+8） | new |  |
 | 34 | Background | 背景色 | 背景色 | new |  |
 | 35 | Baltic | 波罗的语 | 波羅的語 | new |  |
 | 36 | Before | 之前 | 之前 | new |  |
@@ -220,7 +222,7 @@ from it.
 | 138 | Duplicate ({key}) | 复制一份（{key}） | 複製一份（{key}） | new |  |
 | 139 | Eastern European | 东欧语言 | 東歐語言 | new |  |
 | 140 | Edit | 编辑 | 編輯 | klogg | 编辑(&E) / 編輯(&E) |
-| 141 | Edit predefined filters… | 编辑预定义过滤器… | 編輯預先定義篩選器… | new |  |
+| 141 | Edit predefined filters… | 编辑预定过滤… | 編輯預定篩選… | new |  |
 | 142 | Edit search history… | 编辑搜索历史… | 編輯搜尋歷史… | klogg | 编辑搜索历史 / 編輯搜尋歷史 |
 | 143 | Empty transformation | 空转换 | 空轉換 | new |  |
 | 144 | Encoding | 编码 | 編碼 | klogg | 编码 / 編碼 |
@@ -241,8 +243,8 @@ from it.
 | 159 | Extend selection up | 向上扩展选择 | 向上擴展選取 | new |  |
 | 160 | External editor | 外部编辑器 | 外部編輯器 | new |  |
 | 161 | Extract | 解压 | 解壓縮 | new |  |
-| 162 | Extract archives | 解压归档 | 解開壓縮檔 | klogg, edited | 自动解压归档 / 自動解壓縮歸檔 |
-| 163 | Extract archives without confirmation | 无需确认即解压归档 | 無需確認即解開壓縮檔 | klogg, edited | 无需确认即可提取档案 / 無需確認即可提取檔案 |
+| 162 | Extract archives | 解压压缩包 | 解開壓縮檔 | klogg, edited | 自动解压归档 / 自動解壓縮歸檔 |
+| 163 | Extract archives without confirmation | 无需确认即解压压缩包 | 無需確認即解開壓縮檔 | klogg, edited | 无需确认即可提取档案 / 無需確認即可提取檔案 |
 | 164 | Extract {file} to a temporary folder? | 将 {file} 解压到临时文件夹？ | 將 {file} 解壓縮到臨時資料夾？ | new |  |
 | 165 | Extracted to {folder} | 已解压到 {folder} | 已解壓縮到 {folder} | new |  |
 | 166 | Extracting {name}… | 正在解压 {name}… | 正在解壓縮 {name}… | klogg, edited / klogg | 正在解压缩 %1 / 正在解壓縮 %1 |
@@ -256,7 +258,7 @@ from it.
 | 174 | Files whose full path matches a pattern get this set even when it is off. Separate patterns with ;. * stays within a folder, ** crosses folders. | 完整路径匹配某个模式的文件，即使未开启也会使用此集合。用 ; 分隔多个模式。* 只匹配一层文件夹，** 可跨文件夹。 | 完整路徑符合某個模式的檔案，即使未開啟也會使用此集合。用 ; 分隔多個模式。* 只符合一層資料夾，** 可跨資料夾。 | new |  |
 | 175 | Filter | 过滤 | 篩選 | new |  |
 | 176 | Filter by action or key | 按动作或按键过滤 | 按動作或按鍵篩選 | new |  |
-| 177 | Filters | 过滤器 | 篩選器 | new |  |
+| 177 | Filters | 过滤 | 篩選 | new |  |
 | 178 | Find "{text}" | 查找“{text}” | 尋找「{text}」 | new |  |
 | 179 | Find "{text}" without "{without}" | 查找“{text}”，不含“{without}” | 尋找「{text}」，不含「{without}」 | new |  |
 | 180 | Find in the guide | 在指南中查找 | 在指南中尋找 | new |  |
@@ -268,10 +270,10 @@ from it.
 | 186 | Find selection forward | 向前查找选中内容 | 向前尋找選取內容 | new |  |
 | 187 | Find… | 查找… | 尋找… | klogg | 查找(&F)... / 尋找(&F)... |
 | 188 | Focus the results after a search | 搜索后将焦点移到结果 | 搜尋後將焦點移到結果 | new |  |
-| 189 | Follow File | 跟随文件 | 跟隨檔案 | klogg, edited | 跟随文件尾部变化(&F) / 跟隨檔案變化(&F) |
-| 190 | Follow file | 跟随文件 | 跟隨檔案 | klogg, edited | 跟随文件尾部变化(&F) / 跟隨檔案變化(&F) |
-| 191 | Follow file on load | 加载时跟随文件 | 載入時跟隨檔案 | klogg, edited | 加载时跟踪文件 / 載入時追蹤檔案 |
-| 192 | Follow the end of the file (f, F10) | 跟随文件末尾（f、F10） | 跟隨檔案末尾（f、F10） | new |  |
+| 189 | Follow File | 跟随文件 | 追蹤檔案 | klogg, edited | 跟随文件尾部变化(&F) / 跟隨檔案變化(&F) |
+| 190 | Follow file | 跟随文件 | 追蹤檔案 | klogg, edited | 跟随文件尾部变化(&F) / 跟隨檔案變化(&F) |
+| 191 | Follow file on load | 加载时跟随文件 | 載入時追蹤檔案 | klogg, edited / klogg | 加载时跟踪文件 / 載入時追蹤檔案 |
+| 192 | Follow the end of the file (f, F10) | 跟随文件末尾（f、F10） | 追蹤檔案末尾（f、F10） | new |  |
 | 193 | Font family | 字体 | 字型 | klogg | 字体:  / 字型:  |
 | 194 | Font size | 字号 | 字型大小 | klogg, edited | 大小:  / 大小:  |
 | 195 | Font size: "{size}" is not a size from 4 to 72 | 字号：“{size}”不是 4 到 72 之间的大小 | 字型大小：「{size}」不是 4 到 72 之間的大小 | new |  |
@@ -312,17 +314,17 @@ from it.
 | 230 | Highlighter sets and color labels ({count}) | 高亮规则集和颜色标签（{count}） | 醒目提示規則集和顏色標籤（{count}） | new |  |
 | 231 | Highlighters | 高亮规则 | 醒目提示規則 | klogg, edited | 高亮 / 醒目提示 |
 | 232 | Highlighters (the first match wins) | 高亮规则（第一个匹配的生效） | 醒目提示規則（第一個符合項目的生效） | new |  |
-| 233 | Highlighters, filters and history already here: | 已有的高亮规则、过滤器和历史： | 已有的醒目提示規則、篩選器和歷史： | new |  |
+| 233 | Highlighters, filters and history already here: | 已有的高亮规则、过滤和历史： | 已有的醒目提示規則、篩選和歷史： | new |  |
 | 234 | Highlighters… | 高亮规则… | 醒目提示規則… | klogg, edited | 高亮 / 醒目提示 |
 | 235 | Ignore case | 忽略大小写 | 忽略大小寫 | klogg | 忽略大小写 / 忽略大小寫 |
 | 236 | Import | 导入 | 匯入 | klogg | 导入 / 匯入 |
 | 237 | Import Settings… | 导入设置… | 匯入設定… | new |  |
-| 238 | Import filters from {file} | 从 {file} 导入过滤器 | 從 {file} 匯入篩選器 | new |  |
+| 238 | Import filters from {file} | 从 {file} 导入过滤 | 從 {file} 匯入篩選 | new |  |
 | 239 | Import from URL… | 从 URL 导入… | 從 URL 匯入… | new |  |
 | 240 | Import from klogg | 从 klogg 导入 | 從 klogg 匯入 | new |  |
 | 241 | Import from klogg… | 从 klogg 导入… | 從 klogg 匯入… | new |  |
 | 242 | Import settings | 导入设置 | 匯入設定 | new |  |
-| 243 | Imported {count} filter(s) from {file} | 已从 {file} 导入 {count} 个过滤器 | 已從 {file} 匯入 {count} 個篩選器 | new |  |
+| 243 | Imported {count} filter(s) from {file} | 已从 {file} 导入 {count} 个过滤 | 已從 {file} 匯入 {count} 個篩選 | new |  |
 | 244 | Imported {count} highlighter set(s) | 已导入 {count} 个高亮规则集 | 已匯入 {count} 個醒目提示規則集 | new |  |
 | 245 | Imported {parts} | 已导入{parts} | 已匯入{parts} | new |  |
 | 246 | Import… | 导入… | 匯入… | klogg | 导入 / 匯入 |
@@ -404,12 +406,12 @@ from it.
 | 322 | Next tab | 下一个标签页 | 下一個分頁 | new |  |
 | 323 | No | 否 | 否 | new |  |
 | 324 | No action or key matches the filter | 没有与过滤条件匹配的动作或按键 | 沒有與篩選條件符合的動作或按鍵 | new |  |
-| 325 | No filters yet: click Add | 还没有过滤器：点击“添加” | 還沒有篩選器：點選「新增」 | new |  |
+| 325 | No filters yet: click Add | 还没有过滤：点击“添加” | 還沒有篩選：點選「新增」 | new |  |
 | 326 | No highlighter set | 无高亮规则集 | 無醒目提示規則集 | new |  |
 | 327 | No highlighter sets yet: click + | 还没有高亮规则集：点击 + | 還沒有醒目提示規則集：點選 + | new |  |
 | 328 | No highlighters yet: click + | 还没有高亮规则：点击 + | 還沒有醒目提示規則：點選 + | new |  |
 | 329 | No open file matches | 没有匹配的已打开文件 | 沒有符合的已開啟檔案 | new |  |
-| 330 | No predefined filters | 没有预定义过滤器 | 沒有預先定義篩選器 | new |  |
+| 330 | No predefined filters | 没有预定过滤 | 沒有預定篩選 | new |  |
 | 331 | No recent searches | 没有最近的搜索 | 沒有最近的搜尋 | new |  |
 | 332 | None | 无 | 無 | klogg | 无 / 無 |
 | 333 | Not a line number | 不是行号 | 不是行號 | new |  |
@@ -429,12 +431,12 @@ from it.
 | 347 | Open Last sizes: "{value}" is not 1 to {count} numbers of MB from {min} to {max} | “打开末尾”的大小：“{value}”不是 1 到 {count} 个介于 {min} 和 {max} 之间的 MB 数 | 「開啟末尾」的大小：「{value}」不是 1 到 {count} 個介於 {min} 和 {max} 之間的 MB 數 | new |  |
 | 348 | Open Last {size} | 打开末尾 {size} | 開啟末尾 {size} | new |  |
 | 349 | Open Recent | 最近打开 | 最近開啟 | klogg, edited | 最近打开文件 / 最近開啟檔案 |
-| 350 | Open archive | 打开归档 | 開啟壓縮檔 | new |  |
+| 350 | Open archive | 打开压缩包 | 開啟壓縮檔 | new |  |
 | 351 | Open containing folder | 打开所在文件夹 | 開啟所在資料夾 | klogg, edited / klogg | 打开包含此文件的文件夹 / 開啟所在資料夾 |
 | 352 | Open download page | 打开下载页面 | 開啟下載頁面 | new |  |
 | 353 | Open file | 打开文件 | 開啟檔案 | klogg | 打开文件 / 開啟檔案 |
 | 354 | Open file from URL | 从 URL 打开文件 | 從 URL 開啟檔案 | klogg, edited / klogg | 打开URL作为日志文件 / 從 URL 開啟檔案 |
-| 355 | Open file from archive | 从归档中打开文件 | 從壓縮檔中開啟檔案 | klogg, edited / klogg | 从压缩包中打开文件 / 從壓縮檔中開啟檔案 |
+| 355 | Open file from archive | 从压缩包中打开文件 | 從壓縮檔中開啟檔案 | klogg | 从压缩包中打开文件 / 從壓縮檔中開啟檔案 |
 | 356 | Open file in editor | 在编辑器中打开文件 | 在編輯器中開啟檔案 | klogg, edited / klogg | 在编辑器中打开 / 在編輯器中開啟檔案 |
 | 357 | Open from Clipboard | 从剪贴板打开 | 從剪貼簿開啟 | klogg | 从剪贴板打开 / 從剪貼簿開啟 |
 | 358 | Open from URL | 从 URL 打开 | 從 URL 開啟 | klogg, edited | 从URL中打开... / 從 URL 中開啟... |
@@ -443,7 +445,7 @@ from it.
 | 361 | Open in Editor asked the system to open the file, and the system opened it in kloggr. Set the editor to use in Options > File > External editor. | “在编辑器中打开”请求系统打开该文件，而系统用 kloggr 打开了它。请在“选项 > 文件 > 外部编辑器”中设置要使用的编辑器。 | 「在編輯器中開啟」請求系統開啟該檔案，而系統用 kloggr 打開了它。請在「選項 > 檔案 > 外部編輯器」中設定要使用的編輯器。 | new |  |
 | 362 | Open new window | 打开新窗口 | 開啟新視窗 | klogg, edited | 在新的窗口打开 / 開新視窗 |
 | 363 | Open quick find | 打开快速查找 | 開啟快速尋找 | klogg, edited / klogg | 打开快速搜索 / 開啟快速尋找 |
-| 364 | Open scratchpad | 打开暂存器 | 開啟便條紙 | klogg / klogg, edited | 打开暂存器 / 開啟便條 |
+| 364 | Open scratchpad | 打开暂存器 | 開啟便條簿 | klogg / klogg, edited | 打开暂存器 / 開啟便條 |
 | 365 | Open selection in new tab | 在新标签页中打开选中内容 | 在新分頁中開啟選取內容 | new |  |
 | 366 | Opened Files | 已打开的文件 | 已開啟的檔案 | klogg, edited | 已打开文件 / 已開啟檔案 |
 | 367 | Open… | 打开… | 開啟… | klogg | 打开(&O)... / 開啟(&O)... |
@@ -460,9 +462,9 @@ from it.
 | 378 | Pattern | 模式 | 模式 | klogg, edited / klogg | 匹配的值 / 模式 |
 | 379 | Pattern: {pattern} | 模式：{pattern} | 模式：{pattern} | new |  |
 | 380 | Polling interval: "{value}" is not a number of milliseconds from {min} to {max} | 轮询间隔：“{value}”不是 {min} 到 {max} 之间的毫秒数 | 輪詢間隔：「{value}」不是 {min} 到 {max} 之間的毫秒數 | new |  |
-| 381 | Predefined Filters… | 预定义过滤器… | 預先定義篩選器… | klogg, edited | 预定义的过滤器 / 預設篩選器 |
-| 382 | Predefined filters | 预定义过滤器 | 預先定義篩選器 | klogg, edited | 预定义的过滤器 / 預設篩選器 |
-| 383 | Predefined filters ({count}) | 预定义过滤器（{count}） | 預先定義篩選器（{count}） | new |  |
+| 381 | Predefined Filters… | 预定过滤… | 預定篩選… | klogg, edited | 预定义的过滤器 / 預設篩選器 |
+| 382 | Predefined filters | 预定过滤 | 預定篩選 | klogg, edited | 预定义的过滤器 / 預設篩選器 |
+| 383 | Predefined filters ({count}) | 预定过滤（{count}） | 預定篩選（{count}） | new |  |
 | 384 | Preferences | 首选项 | 偏好設定 | klogg | 首选项(&P)... / 偏好設定(&P)... |
 | 385 | Press new key combination | 请按下新的组合键 | 請按下新的組合鍵 | new |  |
 | 386 | Previous | 上一个 | 上一個 | new |  |
@@ -499,8 +501,8 @@ from it.
 | 417 | Remove the color of the selected lines | 清除选中行的颜色 | 清除選取行的顏色 | new |  |
 | 418 | Rename tab | 重命名标签页 | 重新命名分頁 | klogg / klogg, edited | 重命名标签页 / 重新命名標籤 |
 | 419 | Replace | 替换 | 取代 | new |  |
-| 420 | Replace scratchpad | 替换暂存器 | 取代便條紙 | klogg / klogg, edited | 替换暂存器 / 取代便條 |
-| 421 | Replace scratchpad with selection | 将暂存器内容替换为选中内容 | 將便條紙內容取代為選取內容 | klogg / klogg, edited | 将暂存器内容替换为选中内容 / 用選取內容替換便條 |
+| 420 | Replace scratchpad | 替换暂存器 | 取代便條簿 | klogg / klogg, edited | 替换暂存器 / 取代便條 |
+| 421 | Replace scratchpad with selection | 将暂存器内容替换为选中内容 | 將便條簿內容取代為選取內容 | klogg / klogg, edited | 将暂存器内容替换为选中内容 / 用選取內容替換便條 |
 | 422 | Replace search | 替换搜索 | 取代搜尋 | klogg, edited | 替换(&R) / 取代(&R) |
 | 423 | Replace search pattern with selection | 将搜索框内容替换为选中内容 | 將搜尋框內容取代為選取內容 | klogg / klogg, edited | 将搜索框内容替换为选中内容 / 用選取內容替換搜尋模式 |
 | 424 | Replace the list | 替换列表 | 取代清單 | new |  |
@@ -514,16 +516,16 @@ from it.
 | 432 | Sample | 预览 | 預覽 | new |  |
 | 433 | Save | 保存 | 儲存 | new |  |
 | 434 | Save Session As… | 会话另存为… | 工作階段另存為… | new |  |
-| 435 | Save as predefined filter | 保存为预定义过滤器 | 儲存為預先定義篩選器 | new |  |
-| 436 | Save search as filter… | 将搜索保存为过滤器… | 將搜尋儲存為篩選器… | new |  |
+| 435 | Save as predefined filter | 保存为预定过滤 | 儲存為預定篩選 | new |  |
+| 436 | Save search as filter… | 将搜索保存为过滤… | 將搜尋儲存為篩選… | new |  |
 | 437 | Save selected to file… | 保存选中内容到文件… | 儲存選取內容到檔案… | klogg | 保存选中内容到文件 / 儲存選取內容到檔案 |
 | 438 | Save session | 保存会话 | 儲存工作階段 | new |  |
 | 439 | Save splitter position | 保存分隔条位置 | 儲存分隔條位置 | klogg, edited | 设置为默认窗口分割线位置 / 儲存分隔線位置 |
-| 440 | Save these settings in one file, to import them on another computer. | 将这些设置保存到一个文件中，以便在另一台计算机上导入。 | 將這些設定儲存到一個檔案中，以便在另一臺電腦上匯入。 | new |  |
+| 440 | Save these settings in one file, to import them on another computer. | 将这些设置保存到一个文件中，以便在另一台计算机上导入。 | 將這些設定儲存到一個檔案中，以便在另一台電腦上匯入。 | new |  |
 | 441 | Save to file | 保存到文件 | 儲存到檔案 | klogg | 保存到文件 / 儲存到檔案 |
 | 442 | Save to file… | 保存到文件… | 儲存到檔案… | klogg | 保存到文件 / 儲存到檔案 |
-| 443 | Scratchpad | 暂存器 | 便條紙 | klogg / klogg, edited | 暂存器 / 便條 |
-| 444 | Scratchpad {number} | 暂存器 {number} | 便條紙 {number} | new |  |
+| 443 | Scratchpad | 暂存器 | 便條簿 | klogg / klogg, edited | 暂存器 / 便條 |
+| 444 | Scratchpad {number} | 暂存器 {number} | 便條簿 {number} | new |  |
 | 445 | Scroll left | 向左滚动 | 向左捲動 | klogg | 向左滚动 / 向左捲動 |
 | 446 | Scroll right | 向右滚动 | 向右捲動 | klogg | 向右滚动 / 向右捲動 |
 | 447 | Search | 搜索 | 搜尋 | klogg | 搜索 / 搜尋 |
@@ -546,8 +548,8 @@ from it.
 | 464 | Selection | 选中内容 | 選取內容 | new |  |
 | 465 | Selection colour | 选中颜色 | 選取顏色 | new |  |
 | 466 | Selection too large | 选中内容过大 | 選取內容過大 | new |  |
-| 467 | Send selection to scratchpad | 将选中内容发送到暂存器 | 將選取內容傳送到便條紙 | klogg, edited | 追加选中内容到暂存器 / 將選取內容送到便條 |
-| 468 | Send to scratchpad | 发送到暂存器 | 傳送到便條紙 | klogg, edited | 追加到暂存器 / 傳送到便條 |
+| 467 | Send selection to scratchpad | 将选中内容发送到暂存器 | 將選取內容傳送到便條簿 | klogg, edited | 追加选中内容到暂存器 / 將選取內容送到便條 |
+| 468 | Send to scratchpad | 发送到暂存器 | 傳送到便條簿 | klogg, edited | 追加到暂存器 / 傳送到便條 |
 | 469 | Session | 会话 | 工作階段 | new |  |
 | 470 | Sessions | 会话 | 工作階段 | new |  |
 | 471 | Set focus to search input | 聚焦到搜索框 | 聚焦到搜尋框 | klogg / klogg, edited | 聚焦到搜索框 / 設定焦點到搜尋輸入 |
@@ -598,14 +600,14 @@ from it.
 | 516 | The open file can't be saved over itself. | 不能用已打开的文件覆盖其自身。 | 不能用已開啟的檔案覆蓋其自身。 | new |  |
 | 517 | The options and shortcuts are always replaced. | 选项和快捷键总是会被替换。 | 選項和快捷鍵總是會被取代。 | new |  |
 | 518 | The selection is {size}. At most {max} can be copied. | 选中内容为 {size}。最多可复制 {max}。 | 選取內容為 {size}。最多可複製 {max}。 | new |  |
-| 519 | The selection is {size}. At most {max} can be sent to the scratchpad. | 选中内容为 {size}。最多可发送 {max} 到暂存器。 | 選取內容為 {size}。最多可傳送 {max} 到便條紙。 | new |  |
+| 519 | The selection is {size}. At most {max} can be sent to the scratchpad. | 选中内容为 {size}。最多可发送 {max} 到暂存器。 | 選取內容為 {size}。最多可傳送 {max} 到便條簿。 | new |  |
 | 520 | The selection is {size}. Copy it to the clipboard? | 选中内容为 {size}。是否复制到剪贴板？ | 選取內容為 {size}。是否複製到剪貼簿？ | new |  |
 | 521 | The system's default application | 系统默认应用 | 系統預設應用程式 | new |  |
 | 522 | This tab is temporary: its notes are not saved. Export to keep them. | 此标签页是临时的：其笔记不会被保存。导出即可保留。 | 此分頁是臨時的：其筆記不會被儲存。匯出即可保留。 | new |  |
 | 523 | Time (UTC) | 时间（UTC） | 時間（UTC） | new |  |
 | 524 | To Base64 | 转为 Base64 | 轉為 Base64 | new |  |
 | 525 | To Hex | 转为十六进制 | 轉為十六進位 | new |  |
-| 526 | Toggle auto-refresh | 切换自动刷新 | 切換自動重新整理 | new |  |
+| 526 | Toggle auto-refresh | 切换自动刷新 | 切換自動更新 | new |  |
 | 527 | Toggle boolean combining | 切换布尔组合 | 切換布林組合 | new |  |
 | 528 | Toggle case matching | 切换区分大小写 | 切換區分大小寫 | new |  |
 | 529 | Toggle inverse matching | 切换反向匹配 | 切換反向符合 | new |  |
@@ -615,7 +617,7 @@ from it.
 | 533 | Tools | 工具 | 工具 | klogg | 工具(&T) / 工具(&T) |
 | 534 | Trace | 跟踪 | 追蹤 | new |  |
 | 535 | Turkish | 土耳其语 | 土耳其語 | new |  |
-| 536 | Turn on follow on scroll past the end | 滚动越过末尾时开启跟随 | 捲動越過末尾時開啟跟隨 | klogg, edited | 允许越界滚动 / 允許越界捲動 |
+| 536 | Turn on follow on scroll past the end | 滚动越过末尾时开启跟随 | 捲動越過末尾時開啟追蹤 | klogg, edited | 允许越界滚动 / 允許越界捲動 |
 | 537 | Type the note; an empty note is dropped | 输入笔记；空笔记将被丢弃 | 輸入筆記；空筆記將被丟棄 | new |  |
 | 538 | URL | URL | URL | new |  |
 | 539 | URL to download | 要下载的 URL | 要下載的 URL | klogg, edited | 下载文件的URL: / 下載檔案的URL： |
@@ -653,9 +655,9 @@ from it.
 | 571 | kloggr documentation | kloggr 文档 | kloggr 文件 | new |  |
 | 572 | kloggr is the default application for this file | kloggr 是此文件的默认应用 | kloggr 是此檔案的預設應用程式 | new |  |
 | 573 | kloggr {version} is available | kloggr {version} 已发布 | kloggr {version} 已推出 | new |  |
-| 574 | kloggr — scratchpad | kloggr — 暂存器 | kloggr — 便條紙 | new |  |
+| 574 | kloggr — scratchpad | kloggr — 暂存器 | kloggr — 便條簿 | new |  |
 | 575 | last {size} | 最后 {size} | 最後 {size} | new |  |
-| 576 | no predefined filters in it | 其中没有预定义过滤器 | 其中沒有預先定義篩選器 | new |  |
+| 576 | no predefined filters in it | 其中没有预定过滤 | 其中沒有預定篩選 | new |  |
 | 577 | or drop a file here | 或将文件拖放到此处 | 或將檔案拖放到此處 | new |  |
 | 578 | part | 部分 | 部分 | new |  |
 | 579 | showing from line {line} ({count} lines hidden) | 从第 {line} 行起显示（隐藏了 {count} 行） | 從第 {line} 行起顯示（隱藏了 {count} 行） | new |  |
@@ -667,14 +669,14 @@ from it.
 | 585 | {count} lines hidden | 隐藏了 {count} 行 | 隱藏了 {count} 行 | new |  |
 | 586 | {count} lines selected | 已选中 {count} 行 | 已選取 {count} 行 | new |  |
 | 587 | {count} matches | {count} 个匹配 | {count} 個符合項目 | new |  |
-| 588 | {count} predefined filter(s) | {count} 个预定义过滤器 | {count} 個預先定義篩選器 | new |  |
+| 588 | {count} predefined filter(s) | {count} 个预定过滤 | {count} 個預定篩選 | new |  |
 | 589 | {count} search(es) of the history | {count} 条搜索历史 | {count} 條搜尋歷史 | new |  |
 | 590 | {file} is empty | {file} 为空 | {file} 為空 | new |  |
 | 591 | {file} — indexing {percent}% | {file} — 正在建立索引 {percent}% | {file} — 正在建立索引 {percent}% | new |  |
 | 592 | {file} — indexing… | {file} — 正在建立索引… | {file} — 正在建立索引… | new |  |
 | 593 | {file} — saving {percent}% | {file} — 正在保存 {percent}% | {file} — 正在儲存 {percent}% | new |  |
 | 594 | {file} — {size}{modified} — {count} lines — {encoding} | {file} — {size}{modified} — {count} 行 — {encoding} | {file} — {size}{modified} — {count} 行 — {encoding} | new |  |
-| 595 | {first}<br><br>The report is saved in {saved}.{others} Report issue opens a new GitHub issue with it, and copies it to the clipboard. | {first}<br><br>报告已保存在 {saved}。{others}“报告问题”会用它新建一个 GitHub issue，并将其复制到剪贴板。 | {first}<br><br>報告已儲存在 {saved}。{others}「回報問題」會用它新增一個 GitHub issue，並將其複製到剪貼簿。 | new |  |
+| 595 | {first}<br><br>The report is saved in {saved}.{others} Report issue opens a new GitHub issue with it, and copies it to the clipboard. | {first}<br><br>报告已保存在 {saved}。{others}“报告问题”会用它新建一个 GitHub issue，并将其复制到剪贴板。 | {first}<br><br>報告已儲存在 {saved}。{others}「回報問題」會用它建立一個 GitHub issue，並將其複製到剪貼簿。 | new |  |
 | 596 | {font} (not installed) | {font}（未安装） | {font}（未安裝） | new |  |
 | 597 | {key} is used by more than one action | {key} 被多个动作使用 | {key} 被多個動作使用 | new |  |
 | 598 | {key}, or drop a file here | {key}，或将文件拖放到此处 | {key}，或將檔案拖放到此處 | new |  |

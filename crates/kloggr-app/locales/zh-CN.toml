@@ -1,13 +1,14 @@
-# kloggr zh-CN catalog: DRAFT, not built in, under review (#78).
-# Sources: entries marked `# klogg` reuse klogg's translation as is, `# klogg,
-# edited` start from it, and `# new` are new drafts. klogg's translations
-# (src/app/i18n/zh_CN.ts and zh_TW.ts, by klogg's translators) are GPL-3.0-or-later,
-# like kloggr. Review file: docs/translations-review-zh.md.
-# To try it, copy it to the `translations` folder of the configuration folder
-# (docs/translating.md).
+# kloggr zh-CN catalog. A draft (#78): shown as "简体中文 (draft)" in
+# Options > General > Language. It was written for kloggr and reviewed by its
+# owner, who isn't a professional translator: improvements are welcome
+# (docs/translating.md; the review workbook is docs/translations/zh-review.xlsx).
+# Each entry ends with its source: `# klogg` is klogg's translation as is,
+# `# klogg, edited` starts from it, `# new` is new. klogg's translations
+# (src/app/i18n/zh_CN.ts and zh_TW.ts, by klogg's translators) are
+# GPL-3.0-or-later, like kloggr.
 
 language = "zh-CN"
-name = "简体中文"
+name = "简体中文 (draft)"
 
 [messages]
 " There are {count} older reports next to it." = " 旁边还有 {count} 份更早的报告。"  # new
@@ -27,13 +28,13 @@ name = "简体中文"
 "Add built-in set" = "添加内置集合"  # new
 "Add note" = "添加笔记"  # new
 "Add selection to search pattern" = "追加选中内容到搜索框"  # klogg
-"Add the imported filters to the list, or replace the list with them?" = "将导入的过滤器添加到列表，还是用它们替换列表？"  # new
-"Add the new ones" = "添加新的项"  # new
+"Add the imported filters to the list, or replace the list with them?" = "将导入的过滤添加到列表，还是用它们替换列表？"  # new
+"Add the new ones" = "添加新项"  # new
 "Add to Favorites" = "加入收藏"  # klogg
 "Add to search" = "添加到搜索"  # klogg
 "Add to the list" = "添加到列表"  # new
 "Added the built-in set {name}" = "已添加内置集合 {name}"  # new
-"Added {count} filter(s) from {file}; {skipped} already in the list" = "已从 {file} 添加 {count} 个过滤器；{skipped} 个已在列表中"  # new
+"Added {count} filter(s) from {file}; {skipped} already in the list" = "已从 {file} 添加 {count} 个过滤；{skipped} 个已在列表中"  # new
 "After" = "之后"  # new
 "Alt+Shift+D cycle" = "Alt+Shift+D 循环"  # new
 "Apply" = "应用"  # new
@@ -150,7 +151,7 @@ name = "简体中文"
 "Duplicate ({key})" = "复制一份（{key}）"  # new
 "Eastern European" = "东欧语言"  # new
 "Edit" = "编辑"  # klogg
-"Edit predefined filters…" = "编辑预定义过滤器…"  # new
+"Edit predefined filters…" = "编辑预定过滤…"  # new
 "Edit search history…" = "编辑搜索历史…"  # klogg
 "Empty transformation" = "空转换"  # new
 "Encoding" = "编码"  # klogg
@@ -171,8 +172,8 @@ name = "简体中文"
 "Extend selection up" = "向上扩展选择"  # new
 "External editor" = "外部编辑器"  # new
 "Extract" = "解压"  # new
-"Extract archives" = "解压归档"  # klogg, edited
-"Extract archives without confirmation" = "无需确认即解压归档"  # klogg, edited
+"Extract archives" = "解压压缩包"  # klogg, edited
+"Extract archives without confirmation" = "无需确认即解压压缩包"  # klogg, edited
 "Extract {file} to a temporary folder?" = "将 {file} 解压到临时文件夹？"  # new
 "Extracted to {folder}" = "已解压到 {folder}"  # new
 "Extracting {name}…" = "正在解压 {name}…"  # klogg, edited
@@ -186,7 +187,7 @@ name = "简体中文"
 "Files whose full path matches a pattern get this set even when it is off. Separate patterns with ;. * stays within a folder, ** crosses folders." = "完整路径匹配某个模式的文件，即使未开启也会使用此集合。用 ; 分隔多个模式。* 只匹配一层文件夹，** 可跨文件夹。"  # new
 "Filter" = "过滤"  # new
 "Filter by action or key" = "按动作或按键过滤"  # new
-"Filters" = "过滤器"  # new
+"Filters" = "过滤"  # new
 "Find \"{text}\"" = "查找“{text}”"  # new
 "Find \"{text}\" without \"{without}\"" = "查找“{text}”，不含“{without}”"  # new
 "Find in the guide" = "在指南中查找"  # new
@@ -242,17 +243,17 @@ name = "简体中文"
 "Highlighter sets and color labels ({count})" = "高亮规则集和颜色标签（{count}）"  # new
 "Highlighters" = "高亮规则"  # klogg, edited
 "Highlighters (the first match wins)" = "高亮规则（第一个匹配的生效）"  # new
-"Highlighters, filters and history already here:" = "已有的高亮规则、过滤器和历史："  # new
+"Highlighters, filters and history already here:" = "已有的高亮规则、过滤和历史："  # new
 "Highlighters…" = "高亮规则…"  # klogg, edited
 "Ignore case" = "忽略大小写"  # klogg
 "Import" = "导入"  # klogg
 "Import Settings…" = "导入设置…"  # new
-"Import filters from {file}" = "从 {file} 导入过滤器"  # new
+"Import filters from {file}" = "从 {file} 导入过滤"  # new
 "Import from URL…" = "从 URL 导入…"  # new
 "Import from klogg" = "从 klogg 导入"  # new
 "Import from klogg…" = "从 klogg 导入…"  # new
 "Import settings" = "导入设置"  # new
-"Imported {count} filter(s) from {file}" = "已从 {file} 导入 {count} 个过滤器"  # new
+"Imported {count} filter(s) from {file}" = "已从 {file} 导入 {count} 个过滤"  # new
 "Imported {count} highlighter set(s)" = "已导入 {count} 个高亮规则集"  # new
 "Imported {parts}" = "已导入{parts}"  # new
 "Import…" = "导入…"  # klogg
@@ -334,12 +335,12 @@ name = "简体中文"
 "Next tab" = "下一个标签页"  # new
 "No" = "否"  # new
 "No action or key matches the filter" = "没有与过滤条件匹配的动作或按键"  # new
-"No filters yet: click Add" = "还没有过滤器：点击“添加”"  # new
+"No filters yet: click Add" = "还没有过滤：点击“添加”"  # new
 "No highlighter set" = "无高亮规则集"  # new
 "No highlighter sets yet: click +" = "还没有高亮规则集：点击 +"  # new
 "No highlighters yet: click +" = "还没有高亮规则：点击 +"  # new
 "No open file matches" = "没有匹配的已打开文件"  # new
-"No predefined filters" = "没有预定义过滤器"  # new
+"No predefined filters" = "没有预定过滤"  # new
 "No recent searches" = "没有最近的搜索"  # new
 "None" = "无"  # klogg
 "Not a line number" = "不是行号"  # new
@@ -359,12 +360,12 @@ name = "简体中文"
 "Open Last sizes: \"{value}\" is not 1 to {count} numbers of MB from {min} to {max}" = "“打开末尾”的大小：“{value}”不是 1 到 {count} 个介于 {min} 和 {max} 之间的 MB 数"  # new
 "Open Last {size}" = "打开末尾 {size}"  # new
 "Open Recent" = "最近打开"  # klogg, edited
-"Open archive" = "打开归档"  # new
+"Open archive" = "打开压缩包"  # new
 "Open containing folder" = "打开所在文件夹"  # klogg, edited
 "Open download page" = "打开下载页面"  # new
 "Open file" = "打开文件"  # klogg
 "Open file from URL" = "从 URL 打开文件"  # klogg, edited
-"Open file from archive" = "从归档中打开文件"  # klogg, edited
+"Open file from archive" = "从压缩包中打开文件"  # klogg
 "Open file in editor" = "在编辑器中打开文件"  # klogg, edited
 "Open from Clipboard" = "从剪贴板打开"  # klogg
 "Open from URL" = "从 URL 打开"  # klogg, edited
@@ -390,9 +391,9 @@ name = "简体中文"
 "Pattern" = "模式"  # klogg, edited
 "Pattern: {pattern}" = "模式：{pattern}"  # new
 "Polling interval: \"{value}\" is not a number of milliseconds from {min} to {max}" = "轮询间隔：“{value}”不是 {min} 到 {max} 之间的毫秒数"  # new
-"Predefined Filters…" = "预定义过滤器…"  # klogg, edited
-"Predefined filters" = "预定义过滤器"  # klogg, edited
-"Predefined filters ({count})" = "预定义过滤器（{count}）"  # new
+"Predefined Filters…" = "预定过滤…"  # klogg, edited
+"Predefined filters" = "预定过滤"  # klogg, edited
+"Predefined filters ({count})" = "预定过滤（{count}）"  # new
 "Preferences" = "首选项"  # klogg
 "Press new key combination" = "请按下新的组合键"  # new
 "Previous" = "上一个"  # new
@@ -444,8 +445,8 @@ name = "简体中文"
 "Sample" = "预览"  # new
 "Save" = "保存"  # new
 "Save Session As…" = "会话另存为…"  # new
-"Save as predefined filter" = "保存为预定义过滤器"  # new
-"Save search as filter…" = "将搜索保存为过滤器…"  # new
+"Save as predefined filter" = "保存为预定过滤"  # new
+"Save search as filter…" = "将搜索保存为过滤…"  # new
 "Save selected to file…" = "保存选中内容到文件…"  # klogg
 "Save session" = "保存会话"  # new
 "Save splitter position" = "保存分隔条位置"  # klogg, edited
@@ -585,7 +586,7 @@ name = "简体中文"
 "kloggr {version} is available" = "kloggr {version} 已发布"  # new
 "kloggr — scratchpad" = "kloggr — 暂存器"  # new
 "last {size}" = "最后 {size}"  # new
-"no predefined filters in it" = "其中没有预定义过滤器"  # new
+"no predefined filters in it" = "其中没有预定过滤"  # new
 "or drop a file here" = "或将文件拖放到此处"  # new
 "part" = "部分"  # new
 "showing from line {line} ({count} lines hidden)" = "从第 {line} 行起显示（隐藏了 {count} 行）"  # new
@@ -597,7 +598,7 @@ name = "简体中文"
 "{count} lines hidden" = "隐藏了 {count} 行"  # new
 "{count} lines selected" = "已选中 {count} 行"  # new
 "{count} matches" = "{count} 个匹配"  # new
-"{count} predefined filter(s)" = "{count} 个预定义过滤器"  # new
+"{count} predefined filter(s)" = "{count} 个预定过滤"  # new
 "{count} search(es) of the history" = "{count} 条搜索历史"  # new
 "{file} is empty" = "{file} 为空"  # new
 "{file} — indexing {percent}%" = "{file} — 正在建立索引 {percent}%"  # new

@@ -298,7 +298,7 @@ Gaps found by comparing kloggr 0.2.0 with klogg's shortcuts, menus, options, com
 - [x] Log file with a verbosity level (klogg `-l/--log`, `-d/--debug`, Options > Advanced logging)
 
 Optional:
-- [x] Translations (klogg ships Simplified and Traditional Chinese): the framework only (`tr!`, TOML catalogs, Options > General > Language, `docs/translating.md`); no catalog ships yet
+- [x] Translations (klogg ships Simplified and Traditional Chinese): the framework (`tr!`, TOML catalogs, Options > General > Language, `docs/translating.md`), and zh-CN and zh-TW catalogs shipped as drafts (#78)
 - [x] ~~Minimize to tray (klogg `view.minimizeToTray`)~~: not done, no GPUI tray API and GTK on Linux (`docs/decisions.md`)
 - [x] Font bold and antialiasing options (klogg `mainFont.bold`, `mainFont.antialiasing`): Bold font, and Text smoothing System/Subpixel/Grayscale (`docs/decisions.md`)
 - [x] Mouse wheel modifiers: Alt + wheel scrolls sideways as in klogg, Shift + wheel too; no page-per-notch wheel (`docs/decisions.md`)
