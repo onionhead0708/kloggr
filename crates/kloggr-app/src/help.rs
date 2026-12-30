@@ -7,6 +7,9 @@
 //! system filled in.
 
 use std::ops::Range;
+use std::sync::LazyLock;
+
+use base64::Engine as _;
 
 use crate::tr;
 use gpui::prelude::FluentBuilder as _;
@@ -26,6 +29,47 @@ actions!(help, [ShowDocumentation, ReportIssue, About]);
 
 /// The user guide shown by Help > Documentation.
 pub const GUIDE: &str = include_str!("../../../docs/user-guide.md");
+
+/// The guide's screenshots, built in like the guide: each one's path as the
+/// guide writes it (relative to `docs/`) and its PNG bytes (see
+/// [`shown_guide`]). Taken with
+/// `scripts/screenshots.sh`.
+pub const SCREENSHOTS: [(&str, &[u8]); 4] = [
+    (
+        "screenshots/main-window.png",
+        include_bytes!("../../../docs/screenshots/main-window.png"),
+    ),
+    (
+        "screenshots/quick-find.png",
+        include_bytes!("../../../docs/screenshots/quick-find.png"),
+    ),
+    (
+        "screenshots/highlighters.png",
+        include_bytes!("../../../docs/screenshots/highlighters.png"),
+    ),
+    (
+        "screenshots/dark-style.png",
+        include_bytes!("../../../docs/screenshots/dark-style.png"),
+    ),
+];
+
+/// The guide as Help > Documentation shows it: [`GUIDE`] with each
+/// screenshot's path replaced by its bytes as a `data:` URL, which the text
+/// view decodes once. The files themselves aren't installed with kloggr.
+pub fn shown_guide() -> &'static str {
+    static SHOWN: LazyLock<String> = LazyLock::new(|| {
+        let mut text = GUIDE.to_owned();
+        for (path, png) in SCREENSHOTS {
+            let url = format!(
+                "data:image/png;base64,{}",
+                base64::engine::general_purpose::STANDARD.encode(png)
+            );
+            text = text.replace(&format!("]({path})"), &format!("]({url})"));
+        }
+        text
+    });
+    &SHOWN
+}
 
 /// The documentation window's title.
 fn documentation_title() -> SharedString {
@@ -125,7 +169,7 @@ pub struct Documentation {
 impl Documentation {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let text = cx.new(|cx| {
-            TextViewState::markdown(GUIDE, cx)
+            TextViewState::markdown(shown_guide(), cx)
                 .selectable(true)
                 .scrollable(true)
         });
@@ -144,7 +188,7 @@ impl Documentation {
             ];
         Self {
             text,
-            headings: headings(GUIDE),
+            headings: headings(shown_guide()),
             find,
             finding: false,
             matches: Vec::new(),
@@ -470,6 +514,92 @@ pub fn about(window: &mut Window, cx: &mut App) {
 mod tests {
     use super::*;
     use gpui::{TestAppContext, VisualTestContext};
+
+    /// The image paths of `markdown` (`![alt](path)`), in order.
+    fn image_paths(markdown: &str) -> Vec<&str> {
+        markdown
+            .match_indices("![")
+            .filter_map(|(at, _)| {
+                let rest = &markdown[at..];
+                let open = rest.find("](")? + 2;
+                let close = rest[open..].find(')')?;
+                Some(&rest[open..open + close])
+            })
+            .collect()
+    }
+
+    #[test]
+    fn image_paths_of_markdown() {
+        let md = "text ![a](one.png) and ![b c](dir/two.png)\n![broken](x";
+        assert_eq!(image_paths(md), vec!["one.png", "dir/two.png"]);
+    }
+
+    /// Each image of the guide is built in, and each built-in screenshot is
+    /// in the guide, a PNG, and the file of the same name in `docs/`.
+    #[test]
+    fn the_guide_shows_the_built_in_screenshots() {
+        let used = image_paths(GUIDE);
+        assert!(!used.is_empty());
+        for path in &used {
+            assert!(
+                SCREENSHOTS.iter().any(|(p, _)| p == path),
+                "{path} is in the guide but not in SCREENSHOTS"
+            );
+        }
+        let docs = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs");
+        for (path, png) in SCREENSHOTS {
+            assert!(used.contains(&path), "{path} isn't in the guide");
+            assert!(png.starts_with(b"\x89PNG"), "{path} isn't a PNG");
+            assert_eq!(std::fs::read(docs.join(path)).unwrap(), png);
+        }
+        // Every screenshot in docs/screenshots is built in.
+        for entry in std::fs::read_dir(docs.join("screenshots")).unwrap() {
+            let name = entry.unwrap().file_name().into_string().unwrap();
+            let path = format!("screenshots/{name}");
+            assert!(
+                SCREENSHOTS.iter().any(|(p, _)| *p == path),
+                "{path} isn't in SCREENSHOTS"
+            );
+        }
+    }
+
+    /// The shown guide has the same headings, and every image is a data URL.
+    #[test]
+    fn the_shown_guide_embeds_the_screenshots() {
+        let shown = shown_guide();
+        let titles = |md| {
+            headings(md)
+                .into_iter()
+                .map(|h| h.title)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(titles(shown), titles(GUIDE));
+        let images = image_paths(shown);
+        assert_eq!(images.len(), image_paths(GUIDE).len());
+        for url in images {
+            assert!(
+                url.starts_with("data:image/png;base64,"),
+                "{}",
+                &url[..40.min(url.len())]
+            );
+        }
+    }
+
+    /// The README's images are the guide's screenshots.
+    #[test]
+    fn readme_images_exist() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let readme = std::fs::read_to_string(root.join("README.md")).unwrap();
+        let used = image_paths(&readme);
+        assert!(!used.is_empty());
+        for path in used {
+            let built_in = path.strip_prefix("docs/").unwrap_or(path);
+            assert!(
+                SCREENSHOTS.iter().any(|(p, _)| *p == built_in),
+                "README image {path} isn't a screenshot of the guide"
+            );
+        }
+    }
 
     #[test]
     fn headings_of_the_guide() {

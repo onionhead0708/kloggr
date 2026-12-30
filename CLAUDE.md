@@ -90,6 +90,7 @@ cargo run -p kloggr-grep --release -- -n PATTERN FILE  # command-line search (--
 scripts/package-linux.sh         # tarball, .deb (and AppImage with appimagetool) in target/package/
 scripts/package-windows.sh       # Windows .zip and .msi (Git Bash on Windows, WiX 5); CI runs it
 scripts/package-macos.sh         # macOS universal .dmg (on a Mac); CI runs it
+scripts/screenshots.sh           # docs/screenshots/ from the release build under Xvfb (README, user guide, built into Help)
 ```
 
 ### Visual check (headless)
@@ -116,6 +117,12 @@ check new shortcuts in the real app too (see `docs/decisions/20261110-070215-col
   join several with `convert a.png b.png -append all.png`.
 - Use a fresh `KLOGGR_CONFIG_DIR` in the scratchpad; a second `kloggr <file>` launched with
   the same dir passes the file to the running window (single instance).
+- The screenshots in `docs/screenshots/` are built into the app for Help > Documentation
+  (`help::SCREENSHOTS`, shown as `data:` URLs). After a visible change to what they show,
+  run `scripts/screenshots.sh` again and check the pictures; a new one needs an entry in
+  `SCREENSHOTS` (a test checks the guide, the README and the folder agree).
+- Menus under Xvfb: `click` on a menu title doesn't open it; use `mousemove`, then
+  `mousedown 1` and `mouseup 1` with short sleeps, for the title and for the item.
 
 ## Lessons (GPUI, tests, GitHub)
 
