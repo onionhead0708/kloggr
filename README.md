@@ -8,6 +8,8 @@ behaviour and keyboard commands closely.
 > Status: early. Linux is the main platform. Windows and macOS builds are
 > made by CI but tested less, and they are not code-signed (see below).
 
+![kloggr showing a log with highlighted log levels, the lines matching ERROR|WARN in the filtered view, and the overview bar](docs/screenshots/main-window.png)
+
 ## Why kloggr?
 
 I've been a big fan of [glogg](https://github.com/nickbnf/glogg) and later
@@ -56,6 +58,16 @@ So I rebuilt klogg in Rust. That's where the name comes from: **kloggr**,
   ([`docs/translating.md`](docs/translating.md)).
 
 Differences from klogg are listed in [`docs/decisions.md`](docs/decisions.md).
+
+| Quick find | Dark style and boolean search |
+|---|---|
+| ![Quick find for "timeout", at the second of 80 occurrences](docs/screenshots/quick-find.png) | ![The dark style, with the boolean search "PaymentClient" and not "authorized"](docs/screenshots/dark-style.png) |
+
+![The Highlighters dialog with the built-in "Log levels" set](docs/screenshots/highlighters.png)
+
+The [user guide](docs/user-guide.md) describes every feature; it is also in
+the app, under **Help > Documentation**. The screenshots are taken with
+`scripts/screenshots.sh`.
 
 ## Install
 
