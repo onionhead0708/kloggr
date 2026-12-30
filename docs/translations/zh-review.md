@@ -55,7 +55,8 @@ writes 隻 for 只, 臺 for 台). 著色 and 於 are correct in Taiwan.
 | note (#136) | 笔记 | 筆記 | 备注 / 備註 is another choice |
 | separator (#90) | 分隔线 | 分隔線 | |
 | archive | 压缩包 | 壓縮檔 | zh-CN: owner's choice (2026-12-30) |
-| auto refresh | 自动刷新 | 自動更新 | zh-TW: owner's choice (2026-12-30). 更新 is also "Updates" (new versions), in other places |
+| auto refresh | 自动刷新 | 自動更新 | zh-TW: owner's choice (2026-12-30) |
+| update check (new versions) | 更新, 检查新版本 | 檢查更新 | zh-TW: owner's choice (2026-12-30), so that it doesn't read as auto refresh (自動更新) |
 | quick find | 快速查找 | 快速尋找 | |
 | search limits | 搜索限制 | 搜尋限制 | klogg's term; 搜索范围 (range) is another choice |
 | regex, regular expression | 正则表达式 | 正規表示式 | Taiwan also writes 正規表達式 (klogg) |
@@ -137,7 +138,7 @@ writes 隻 for 只, 臺 for 台). 著色 and 於 are correct in Taiwan.
 | 53 | Central European | 中欧语言 | 中歐語言 | new |  |
 | 54 | Change… | 更改… | 更改… | new |  |
 | 55 | Check files at an interval (for network shares) | 定时检查文件（用于网络共享） | 定時檢查檔案（用於網路共用） | new |  |
-| 56 | Check for new versions once a week | 每周检查一次新版本 | 每週檢查一次新版本 | new |  |
+| 56 | Check for new versions once a week | 每周检查一次新版本 | 每週自動檢查一次更新 | new |  |
 | 57 | Chinese | 中文 | 中文 | new |  |
 | 58 | Clear | 清除 | 清除 | new |  |
 | 59 | Clear All Lines So Far | 清除目前为止的所有行 | 清除目前為止的所有行 | new |  |
@@ -622,7 +623,7 @@ writes 隻 for 只, 臺 for 台). 著色 and 於 are correct in Taiwan.
 | 538 | URL | URL | URL | new |  |
 | 539 | URL to download | 要下载的 URL | 要下載的 URL | klogg, edited | 下载文件的URL: / 下載檔案的URL： |
 | 540 | Unicode | Unicode | Unicode | new |  |
-| 541 | Updates | 更新 | 更新 | new |  |
+| 541 | Updates | 更新 | 檢查更新 | new |  |
 | 542 | Use regex | 使用正则表达式 | 使用正規表示式 | klogg, edited | 使用正则匹配 / 使用正規表達式 |
 | 543 | Use regex (Alt+5) | 使用正则表达式（Alt+5） | 使用正規表示式（Alt+5） | new |  |
 | 544 | Use the system's change notifications | 使用系统的变更通知 | 使用系統的變更通知 | new |  |
