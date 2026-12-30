@@ -176,17 +176,22 @@ check new shortcuts in the real app too (see `docs/decisions/20261110-070215-col
     `gh api -X PATCH repos/OWNER/REPO/issues/N -f status="In progress"`. Projects v2 and
     `users/...` endpoints are refused; don't use labels as a stand-in.
   - Milestone: every new PR, and each issue it implements or fixes, goes in the next release's
-    milestone: the open milestone with the lowest version, now **v0.6.0 (number 2)**. Look it up
-    with `gh api repos/OWNER/REPO/milestones --jq '.[]|[.number,.title]|@tsv'` and set it with
-    `-X PATCH .../issues/N -F milestone=2` (PRs are issues too). After a release, close its
-    milestone, move its open issues to a new one for the next version, and update this line.
-    - **Low- and medium-effort** work goes in the lowest open milestone: now v0.6.0, and after
-      the v0.6.0 release, whichever is then the lowest open one.
-    - **High-effort** issues target **v0.7.0 (number 3)** (`gh api repos/OWNER/REPO/milestones/3`).
-      A high-effort issue and its PR go in it only once the issue is closed, never when it's
-      planned or started.
-    - **#83** (screenshots in the README and user guide) waits until the high-effort work is
-      done, since the screens will change. It has no milestone until then.
+    milestone: the open milestone with the lowest version, now **v0.7.0 (number 3)** (v0.6.0
+    was released on 2026-12-30). Look it up with
+    `gh api repos/OWNER/REPO/milestones --jq '.[]|[.number,.title]|@tsv'` and set it with
+    `-X PATCH .../issues/N -F milestone=3` (PRs are issues too). After a release, close its
+    milestone, move its open issues to the next one, and update this line.
+    - **Low- and medium-effort** work goes in the lowest open milestone, now v0.7.0.
+    - **High-effort** issues also target **v0.7.0 (number 3)**. A high-effort issue and its PR
+      go in it only once the issue is closed, never when it's planned or started.
+    - The screenshots (#83, done) will change with the high-effort work: run
+      `scripts/screenshots.sh` again after a visible change (see Visual check).
+  - **Releasing** (v0.5.0, v0.6.0): bump `version` in the root `Cargo.toml` (and `Cargo.lock`
+    with `cargo update -w`) in a "Release X.Y.Z" PR, merge it, then the owner pushes the
+    tag: a cloud session can't push tags or create, edit or publish releases (403). The
+    `v*` tag runs `release.yml`, which publishes the packages with generated notes; write
+    the notes in a file for the owner to paste over them. Then close the milestone and
+    update the Milestone line above.
   - Open a PR with `gh api repos/OWNER/REPO/pulls -f title=… -f head=… -f base=master
     -F body=@file.md`; close as not planned with `-f state=closed -f state_reason=not_planned`.
 - **CI**: the `other (macos-15)` job sometimes never gets a runner (queued 15 min, then

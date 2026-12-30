@@ -156,8 +156,8 @@ PR description as held or rejected.
   (REST can't upload images to a PR). Delete the branch once the PRs are reviewed.
 - A change asked for after its PR merged goes in a new small PR from master.
 - Put the PR and each issue it implements in the next release's milestone: the open one with
-  the lowest version, now v0.6.0 (`-F milestone=2`; see "Milestone" in `CLAUDE.md`, and check
-  the list if a release has happened since).
+  the lowest version, now v0.7.0 (`-F milestone=3`; see "Milestone" in `CLAUDE.md` for the
+  high-effort rule, and check the list if a release has happened since).
 - PR to `master` with a `Closes #N` line per implemented issue, an outcome table (each
   issue: done, held or rejected, and what changed) and what was checked. Don't merge it.
 - Comment on each implemented issue (see "Closing an issue" in `CLAUDE.md`): what was
