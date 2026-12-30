@@ -62,7 +62,7 @@ changes, and say in the new one which entry it replaces.
 - [20261227-134634](decisions/20261227-134634-file-names-that-aren-t-valid-unicode.md) File names that aren't valid Unicode
 - [20261227-134633](decisions/20261227-134633-predefined-filters-that-are-boolean-expressions.md) Predefined filters that are boolean expressions
 - [20261227-122515](decisions/20261227-122515-linux-title-bar-with-the-icon-and-title-menus-on.md) Linux title bar with the icon and title, menus on their own row
-- [20261113-082756](decisions/20261113-082756-translations-toml-catalogs-keyed-by-the-english.md) Translations: TOML catalogs keyed by the English text, none shipped yet
+- [20261113-082756](decisions/20261113-082756-translations-toml-catalogs-keyed-by-the-english.md) Translations: TOML catalogs keyed by the English text; Chinese ships as drafts
 - [20261113-081244](decisions/20261113-081244-no-tray-icon.md) No tray icon
 - [20261113-070351](decisions/20261113-070351-text-smoothing-instead-of-force-antialiasing.md) Text smoothing instead of "force antialiasing"
 - [20261113-070050](decisions/20261113-070050-mouse-wheel-shift-and-alt-scroll-sideways.md) Mouse wheel: Shift and Alt scroll sideways, nothing scrolls by pages
