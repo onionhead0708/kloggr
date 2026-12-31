@@ -499,8 +499,13 @@ impl Crawler {
         else {
             return;
         };
-        // More bytes, not only more lines: the last line may have grown.
-        if self.options.auto_refresh && !self.is_searching() && log.byte_len() > bytes {
+        // More bytes, not only more lines: the last line may have grown. A
+        // search within results is a snapshot (#20).
+        if self.options.auto_refresh
+            && self.within.is_empty()
+            && !self.is_searching()
+            && log.byte_len() > bytes
+        {
             self.run_from(pattern, Some(lines.saturating_sub(1)), cx);
         }
     }

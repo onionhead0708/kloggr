@@ -16,6 +16,32 @@ use kloggr_core::search::{FilteredLines, Matcher, Pattern};
 use kloggr_core::settings::SavedSearch;
 
 use crate::crawler::{Crawler, CrawlerEvent, SearchInfo, SearchOptions, results_title};
+
+/// A results tab's pattern, as the session keeps it.
+fn saved_search(p: &Pattern) -> SavedSearch {
+    SavedSearch {
+        text: p.text.clone(),
+        without: p.without.clone(),
+        match_case: p.case_sensitive,
+        regex: !p.plain_text,
+        inverse: p.exclude,
+        boolean: p.boolean,
+        within: Vec::new(),
+    }
+}
+
+/// The pattern of a search kept in the session (without its `within`).
+fn saved_pattern(search: &SavedSearch) -> Pattern {
+    SearchOptions {
+        match_case: search.match_case,
+        regex: search.regex,
+        inverse: search.inverse,
+        boolean: search.boolean,
+        auto_refresh: false,
+    }
+    .pattern(&search.text)
+    .without(search.without.clone())
+}
 use crate::log_view::{LogView, LogViewEvent};
 use crate::preferences::Preferences;
 use crate::quick_find::Target;
@@ -28,6 +54,9 @@ pub(crate) struct Results {
     pub(crate) title: String,
     /// The search state of the tab while another one is current.
     pattern: Option<Pattern>,
+    /// What the tab searches within (`Crawler::within`), while another one
+    /// is current.
+    within: Vec<Pattern>,
     searched: Option<(usize, usize)>,
     info: SearchInfo,
     /// Restored from the session and not searched yet: its search runs when
@@ -88,6 +117,7 @@ impl Results {
             view,
             title: String::new(),
             pattern: None,
+            within: Vec::new(),
             searched: None,
             info: SearchInfo::default(),
             unrun: false,
@@ -147,21 +177,16 @@ impl Crawler {
         let mut searches = Vec::new();
         let mut current = 0;
         for (i, r) in self.results.iter().enumerate() {
-            let pattern = if i == self.current_results {
+            let (pattern, within) = if i == self.current_results {
                 current = searches.len();
-                self.last_pattern.as_ref()
+                (self.last_pattern.as_ref(), &self.within)
             } else {
-                r.pattern.as_ref()
+                (r.pattern.as_ref(), &r.within)
             };
             if let Some(p) = pattern {
-                searches.push(SavedSearch {
-                    text: p.text.clone(),
-                    without: p.without.clone(),
-                    match_case: p.case_sensitive,
-                    regex: !p.plain_text,
-                    inverse: p.exclude,
-                    boolean: p.boolean,
-                });
+                let mut search = saved_search(p);
+                search.within = within.iter().map(saved_search).collect();
+                searches.push(search);
             }
         }
         let current = current.min(searches.len().saturating_sub(1));
@@ -190,22 +215,21 @@ impl Crawler {
             self.results.push(results);
         }
         for (i, search) in searches.into_iter().enumerate() {
-            let pattern = SearchOptions {
-                match_case: search.match_case,
-                regex: search.regex,
-                inverse: search.inverse,
-                boolean: search.boolean,
-                auto_refresh: false,
-            }
-            .pattern(&search.text)
-            .without(search.without.clone());
+            let pattern = saved_pattern(&search);
+            let within: Vec<Pattern> = search.within.iter().map(saved_pattern).collect();
             let tab = &mut self.results[i];
-            tab.title = results_title(&search.text, &search.without);
+            tab.title = results_title(
+                &search.text,
+                &search.without,
+                within.last().map(|p| p.text.as_str()),
+            );
             tab.unrun = true;
             if i == self.current_results {
                 self.last_pattern = Some(pattern);
+                self.within = within;
             } else {
                 tab.pattern = Some(pattern);
+                tab.within = within;
             }
         }
         // Puts the tab's pattern in the search bar, and runs it.
@@ -234,12 +258,15 @@ impl Crawler {
         });
         let current = &mut self.results[self.current_results];
         current.pattern = self.last_pattern.take();
+        current.within = std::mem::take(&mut self.within);
         current.searched = self.searched.take();
         current.info = std::mem::take(&mut self.info);
 
         self.current_results = index;
         let next = &mut self.results[index];
         self.last_pattern = next.pattern.take();
+        self.within = std::mem::take(&mut next.within);
+        self.within_lines = None;
         self.searched = next.searched.take();
         self.info = std::mem::take(&mut next.info);
         self.filter = next.filter.clone();
@@ -315,6 +342,38 @@ impl Crawler {
             self.current_results -= 1;
         }
         cx.notify();
+    }
+
+    /// Whether Search within results can run: the current tab has finished
+    /// a search with matches (#20).
+    pub(crate) fn can_search_within(&self, cx: &gpui::App) -> bool {
+        self.log.is_some()
+            && !self.is_searching()
+            && self.last_pattern.is_some()
+            && !self.filter.read(cx).matches().is_empty()
+    }
+
+    /// Search within results (#20, klogg issues #409, #574, #780): searches
+    /// the current tab's matches for the text in the search box, in a new
+    /// tab. Like `grep a | grep b`; the line numbers stay the file's. The new
+    /// tab is a snapshot: it doesn't follow its parent or auto-refresh, and
+    /// the session keeps the searches it amounts to, not a link to its parent.
+    pub(crate) fn search_within_results(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let text = self.input.read(cx).value().to_string();
+        if text.is_empty() || !self.can_search_within(cx) {
+            return;
+        }
+        let Some(parent) = self.last_pattern.clone() else {
+            return;
+        };
+        let mut within = self.within.clone();
+        within.push(parent);
+        let lines = self.filter.read(cx).matches().clone();
+        self.keep_results = false;
+        self.new_results(window, cx);
+        self.within = within;
+        self.within_lines = Some(lines);
+        self.start_search(window, cx);
     }
 
     /// Drops the other tabs: their line numbers are wrong once the file is
