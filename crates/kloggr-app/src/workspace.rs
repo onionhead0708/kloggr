@@ -1829,7 +1829,8 @@ impl Workspace {
                 .child(text.clone())
                 .debug_selector(|| "search-count".into())
                 .when(info.error, |count| {
-                    count.tooltip(move |window, cx| Tooltip::new(text.clone()).build(window, cx))
+                    let tip: SharedString = info.detail.map_or(text, Into::into);
+                    count.tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
                 }),
         )
     }
