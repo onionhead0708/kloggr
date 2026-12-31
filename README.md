@@ -7,3 +7,4 @@ Real app under Xvfb at 2x, light theme. Not to be merged.
 - pr147/: Export result and the count in the status bar (#147)
 - pr20/: Search within results and the split Search button (#20)
 - pr11/: Search in all open files (#11)
+- pr30b/: the watch list (#30 part 2)
