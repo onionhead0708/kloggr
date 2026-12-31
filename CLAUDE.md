@@ -181,9 +181,9 @@ check new shortcuts in the real app too (see `docs/decisions/20261110-070215-col
     `gh api repos/OWNER/REPO/milestones --jq '.[]|[.number,.title]|@tsv'` and set it with
     `-X PATCH .../issues/N -F milestone=3` (PRs are issues too). After a release, close its
     milestone, move its open issues to the next one, and update this line.
-    - **Low- and medium-effort** work goes in the lowest open milestone, now v0.7.0.
-    - **High-effort** issues also target **v0.7.0 (number 3)**. A high-effort issue and its PR
-      go in it only once the issue is closed, never when it's planned or started.
+    - Every issue the owner **approves for implementation**, whatever its effort label, goes in
+      that milestone **when it is approved** (not when it is closed), and so does its PR.
+      Issues that are rejected, on hold (`on-hold`) or not yet decided get no milestone.
     - The screenshots (#83, done) will change with the high-effort work: run
       `scripts/screenshots.sh` again after a visible change (see Visual check).
   - **Releasing** (v0.5.0, v0.6.0): bump `version` in the root `Cargo.toml` (and `Cargo.lock`
