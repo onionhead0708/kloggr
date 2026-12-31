@@ -1,3 +1,6 @@
-# Screenshots for the #22 pull request
+# Screenshots for the hbatch1 pull requests
 
 Real app under Xvfb at 2x, light theme. Not to be merged.
+
+- pr22/: #149, groups of predefined filters (#22)
+- pr30/: new matches (#30, part 1)
