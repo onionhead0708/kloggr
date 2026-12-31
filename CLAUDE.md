@@ -171,6 +171,8 @@ check new shortcuts in the real app too (see `docs/decisions/20261110-070215-col
 - **cargo**: `cargo test --workspace` stops at the first crate that fails, so run the
   other crates (`--exclude kloggr-app`) too when one test fails. Clippy's
   `single_range_in_vec_init` rejects `[0..3]` in asserts: write `vec![0..3]`.
+  As an argument (`&[1..5]`, even `&vec![1..5]`) it is rejected too: pass
+  `std::slice::from_ref(&(1..5))`.
   `serde_json` is a dependency of `kloggr-core` only: app tests check JSON output as text.
 - **Several worktrees, one `CARGO_TARGET_DIR`** (to share the build): building another
   worktree can leave `target/debug/kloggr` linked from the wrong sources. Before a visual
