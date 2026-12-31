@@ -65,8 +65,15 @@ actions!(
         EditSearchHistory,
         SaveSearchAsFilter,
         EditPredefinedFilters,
+        SearchAllFiles,
+        SearchWithinResults,
     ]
 );
+
+/// PROTOTYPE (design review, not for merging): where the match count goes.
+pub(crate) fn proto_count_in_status() -> bool {
+    std::env::var("KLOGGR_PROTO_COUNT").is_ok_and(|v| v == "status")
+}
 
 /// Runs a search from the history (the search box's dropdown).
 #[derive(Clone, PartialEq, Debug, Action)]
@@ -101,8 +108,15 @@ pub fn shortcuts() -> Vec<Shortcut> {
             "qf.focus_search",
             msg!("Set focus to search input"),
             crawler,
-            &["secondary-s", "secondary-shift-f"],
+            &["secondary-s"],
             FocusSearch,
+        ),
+        Shortcut::new(
+            "crawler.search_all_files",
+            msg!("Search in all open files"),
+            None,
+            &["secondary-shift-f"],
+            SearchAllFiles,
         ),
         Shortcut::new(
             "crawler.change_visibility_type",
@@ -1635,6 +1649,64 @@ impl Crawler {
                 .primary()
                 .on_click(cx.listener(|this, _, window, cx| this.start_search(window, cx)))
         };
+        // PROTOTYPE: the split button (#11, #20).
+        let no_results = self.filter.read(cx).matches().is_empty();
+        let one_tab = std::env::var("KLOGGR_PROTO_TABS").is_ok_and(|v| v == "1");
+        let focus = self.input.focus_handle(cx);
+        let action_button: gpui::AnyElement = if self.searching {
+            action_button.into_any_element()
+        } else {
+            gpui_component::button::DropdownButton::new("search-split")
+                .button(action_button)
+                .primary()
+                .small()
+                .dropdown_menu(move |menu, _, _| {
+                    menu.action_context(focus.clone())
+                        .menu_with_disabled(
+                            tr!("Search in all open files"),
+                            Box::new(SearchAllFiles),
+                            one_tab,
+                        )
+                        .menu_with_disabled(
+                            tr!("Search within results"),
+                            Box::new(SearchWithinResults),
+                            no_results,
+                        )
+                })
+                .into_any_element()
+        };
+        // A thin divider between the halves, as in the owner's reference.
+        let divider = cx.theme().primary_foreground.opacity(0.3);
+        let action_button =
+            div()
+                .relative()
+                .flex_none()
+                .child(action_button)
+                .when(!self.searching, |d| {
+                    d.child(
+                        div()
+                            .absolute()
+                            .top(px(4.))
+                            .bottom(px(4.))
+                            .left(px(24.))
+                            .w(px(1.))
+                            .bg(divider),
+                    )
+                });
+        let count = (!proto_count_in_status() && !self.info.text.is_empty()).then(|| {
+            let theme = cx.theme();
+            div()
+                .id("match-count")
+                .flex_none()
+                .pl_2()
+                .text_sm()
+                .text_color(if self.info.error {
+                    theme.danger
+                } else {
+                    theme.muted_foreground
+                })
+                .child(self.info.text.clone())
+        });
         let empty = self.search_text(cx).is_empty();
         let clear = Button::new("clear-search")
             .icon(Lucide::X)
@@ -1823,6 +1895,7 @@ impl Crawler {
                         this.main.update(cx, |v, cx| v.jump_to_separator(true, cx))
                     })),
             )
+            .children(count)
     }
 }
 
@@ -1922,7 +1995,7 @@ impl Render for Crawler {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let (border, danger, muted_fg) = (theme.border, theme.danger, theme.muted_foreground);
-        let info = (!self.info.text.is_empty()).then(|| {
+        let info = (false && !self.info.text.is_empty()).then(|| {
             div()
                 .px_2()
                 .text_sm()
@@ -2073,6 +2146,8 @@ impl Render for Crawler {
                     saved_searches::save_as_filter(text, this.options.regex, window, cx);
                 }
             }))
+            .on_action(cx.listener(|_, _: &SearchAllFiles, _, _| {}))
+            .on_action(cx.listener(|_, _: &SearchWithinResults, _, _| {}))
             .on_action(cx.listener(|_, _: &EditPredefinedFilters, window, cx| {
                 saved_searches::edit_filters(window, cx)
             }))

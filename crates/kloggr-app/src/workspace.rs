@@ -21,7 +21,7 @@ use gpui::{
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::input::{Input, InputEvent, InputState};
-use gpui_component::menu::{AppMenuBar, ContextMenuExt, PopupMenu};
+use gpui_component::menu::{AppMenuBar, ContextMenuExt, DropdownMenu as _, PopupMenu};
 use gpui_component::tab::{Tab as GuiTab, TabBar};
 use gpui_component::tooltip::Tooltip;
 use gpui_component::{ActiveTheme, Disableable, GlobalState, Sizable, WindowExt};
@@ -51,6 +51,17 @@ use crate::shortcuts::Shortcut;
 use crate::switcher;
 use crate::{log_view, part, quick_find};
 use crate::{msg, tr};
+
+// PROTOTYPE (#147): the Export result menu's commands, no-ops here.
+actions!(
+    proto,
+    [
+        ExportToClipboard,
+        ExportToFile,
+        ExportSelectionToClipboard,
+        ExportSelectionToFile
+    ]
+);
 
 actions!(
     workspace,
@@ -2624,6 +2635,10 @@ impl Render for Workspace {
             .size_full()
             .flex()
             .flex_col()
+            .on_action(cx.listener(|_, _: &ExportToClipboard, _, _| {}))
+            .on_action(cx.listener(|_, _: &ExportToFile, _, _| {}))
+            .on_action(cx.listener(|_, _: &ExportSelectionToClipboard, _, _| {}))
+            .on_action(cx.listener(|_, _: &ExportSelectionToFile, _, _| {}))
             .on_action(cx.listener(|this, _: &Open, window, cx| this.prompt_open(window, cx)))
             .on_action(cx.listener(|this, a: &OpenRecent, window, cx| {
                 this.open_recent(a.path.clone(), window, cx)
@@ -2885,8 +2900,75 @@ impl Render for Workspace {
                                 })
                             }),
                     )
-                    .child(div().flex_none().child(self.position_status(cx))),
+                    .child(div().flex_none().child(self.position_status(cx)))
+                    .children(self.proto_export(cx)),
             )
+    }
+}
+
+impl Workspace {
+    /// PROTOTYPE (#147): the match count and the Export result button at
+    /// the right end of the status line.
+    fn proto_export(&self, cx: &App) -> Vec<gpui::AnyElement> {
+        let Some(crawler) = self.crawler() else {
+            return Vec::new();
+        };
+        let c = crawler.read(cx);
+        let no_results = c.filter.read(cx).matches().is_empty();
+        let selected = c
+            .filtered
+            .read(cx)
+            .selection()
+            .lines()
+            .filter(|_| std::env::var("KLOGGR_PROTO_NOSEL").is_err())
+            .map_or(0, |r| r.end() - r.start() + 1);
+        let no_selection = selected == 0;
+        let lines = match selected {
+            0 => String::new(),
+            1 => " (1 line)".to_string(),
+            n => format!(" ({n} lines)"),
+        };
+        let focus = c.filtered.focus_handle(cx);
+        let info = c.info.clone();
+        let muted = cx.theme().muted_foreground;
+        let danger = cx.theme().danger;
+        let mut out = Vec::new();
+        if crate::crawler::proto_count_in_status() && !info.text.is_empty() {
+            out.push(
+                div()
+                    .id("status-count")
+                    .flex_none()
+                    .text_color(if info.error { danger } else { muted })
+                    .child(info.text)
+                    .into_any_element(),
+            );
+        }
+        out.push(
+            Button::new("export-result")
+                .label(tr!("Export result"))
+                .xsmall()
+                .ghost()
+                .dropdown_caret(true)
+                .disabled(no_results)
+                .dropdown_menu_with_anchor(gpui::Anchor::BottomRight, move |menu, _, _| {
+                    menu.action_context(focus.clone())
+                        .menu(tr!("Export to clipboard"), Box::new(ExportToClipboard))
+                        .menu(tr!("Export to file…"), Box::new(ExportToFile))
+                        .separator()
+                        .menu_with_disabled(
+                            format!("{}{lines}", tr!("Export selection to clipboard")),
+                            Box::new(ExportSelectionToClipboard),
+                            no_selection,
+                        )
+                        .menu_with_disabled(
+                            format!("{}{lines}…", tr!("Export selection to file")),
+                            Box::new(ExportSelectionToFile),
+                            no_selection,
+                        )
+                })
+                .into_any_element(),
+        );
+        out
     }
 }
 
@@ -3588,7 +3670,7 @@ mod tests {
                 }
                 std::thread::sleep(std::time::Duration::from_millis(10));
             }
-            crawler.read_with(cx, |c, cx| c.filter().read(cx).matches().iter().collect())
+            crawler.read_with(cx, |c, cx| c.filter.read(cx).matches().iter().collect())
         };
         assert!(matches(cx).is_empty());
 
@@ -3606,7 +3688,7 @@ mod tests {
         assert_eq!(wait_indexed(&ws, cx), 5);
         assert!(ws.read_with(cx, |ws, _| ws.status().contains("5 lines")));
         let marks = |cx: &mut VisualTestContext| -> Vec<usize> {
-            crawler.read_with(cx, |c, cx| c.filter().read(cx).marks().iter().collect())
+            crawler.read_with(cx, |c, cx| c.filter.read(cx).marks().iter().collect())
         };
         assert_eq!(marks(cx), [1]);
         assert_eq!(matches(cx), [4]);
@@ -3709,7 +3791,7 @@ mod tests {
         cx.simulate_prompt_answer("Clear");
         assert_eq!(wait_indexed(&ws, cx), 0);
         assert_eq!(std::fs::metadata(&path).unwrap().len(), 0);
-        assert!(crawler.read_with(cx, |c, cx| c.filter().read(cx).marks().is_empty()));
+        assert!(crawler.read_with(cx, |c, cx| c.filter.read(cx).marks().is_empty()));
         assert!(ws.read_with(cx, |ws, _| ws.status().contains("0 lines")));
     }
 
@@ -4103,7 +4185,7 @@ mod tests {
         let crawler = ws2.read_with(cx, |ws, _| ws.tabs[1].crawler.clone());
         wait_until(cx, |cx| {
             crawler.read_with(cx, |c, cx| {
-                c.filter().read(cx).matches().iter().collect::<Vec<_>>() == [2]
+                c.filter.read(cx).matches().iter().collect::<Vec<_>>() == [2]
             })
         });
         assert_eq!(ws.read_with(cx, |ws, _| ws.tabs.len()), 2);
@@ -4449,7 +4531,7 @@ mod tests {
         assert!(ws.read_with(cx, |ws, _| {
             ws.status().contains("displayed as windows-1252")
         }));
-        assert!(crawler.read_with(cx, |c, cx| c.filter().read(cx).marks().contains(1)));
+        assert!(crawler.read_with(cx, |c, cx| c.filter.read(cx).marks().contains(1)));
         assert_eq!(
             Session::load(&fx.config()).open_files[0]
                 .context
@@ -4464,7 +4546,7 @@ mod tests {
         });
         cx.run_until_parked();
         assert_eq!(wait_indexed(&ws, cx), 1);
-        assert!(crawler.read_with(cx, |c, cx| c.filter().read(cx).marks().is_empty()));
+        assert!(crawler.read_with(cx, |c, cx| c.filter.read(cx).marks().is_empty()));
 
         // Auto goes back to the detected encoding.
         cx.dispatch_action(SetEncoding { name: None });
@@ -4662,7 +4744,7 @@ mod tests {
         };
         let matches = |crawler: &Entity<Crawler>, cx: &mut VisualTestContext| {
             crawler.read_with(cx, |c, cx| {
-                c.filter().read(cx).matches().iter().collect::<Vec<_>>()
+                c.filter.read(cx).matches().iter().collect::<Vec<_>>()
             })
         };
         let state = |crawler: &Entity<Crawler>, cx: &mut VisualTestContext| {

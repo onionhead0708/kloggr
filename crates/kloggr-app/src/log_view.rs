@@ -29,6 +29,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use gpui::prelude::FluentBuilder as _;
 use gpui::{
     App, Bounds, ClipboardItem, Context, CursorStyle, Element, ElementId, Entity, EventEmitter,
     FocusHandle, Focusable, Font, GlobalElementId, Hitbox, HitboxBehavior, Hsla,
@@ -893,7 +894,6 @@ impl LogView {
         cx.notify();
     }
 
-    #[cfg(test)]
     pub fn selection(&self) -> &Selection {
         &self.selection
     }
@@ -2344,6 +2344,7 @@ impl LogView {
         let no_text = text.is_none();
         let (focus, nothing_selected) = (this.focus.clone(), this.selection == Selection::None);
         let frozen = this.freeze.enabled;
+        let filtered = this.filtered;
         let wrapping = this.wrapping;
         let limited = this.search_limits != (0..usize::MAX);
         let selection_started = this.selection_start.is_some();
@@ -2431,13 +2432,16 @@ impl LogView {
                     nothing_selected || !selection_started,
                 )
             })
-            .submenu(tr!("Save"), window, cx, move |menu, _, _| {
-                menu.menu(tr!("Save to file…"), Box::new(SaveToFile))
-                    .menu_with_disabled(
-                        tr!("Save selected to file…"),
-                        Box::new(SaveSelectedToFile),
-                        nothing_selected,
-                    )
+            // PROTOTYPE (#147): no Save items in the results view.
+            .when(!filtered, |menu| {
+                menu.submenu(tr!("Save"), window, cx, move |menu, _, _| {
+                    menu.menu(tr!("Save to file…"), Box::new(SaveToFile))
+                        .menu_with_disabled(
+                            tr!("Save selected to file…"),
+                            Box::new(SaveSelectedToFile),
+                            nothing_selected,
+                        )
+                })
             })
             .separator()
             .menu_with_check_and_disabled(
