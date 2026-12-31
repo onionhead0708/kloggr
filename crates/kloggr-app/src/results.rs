@@ -83,6 +83,8 @@ impl Results {
                         // following; here only the main view stops
                         // tailing, and the file is still followed (#49).
                         this.current_line = line;
+                        // A match on a hidden line shows it (#10).
+                        this.unhide_line(line, cx);
                         this.main.update(cx, |v, cx| v.show_line_match(line, cx));
                     }
                     &LogViewEvent::FollowChanged(on) => this.view_follow_changed(on, cx),

@@ -110,8 +110,8 @@ it, Close to the left and Close to the right can be given keys in
 For very large files, or to start afresh on a log that keeps growing, a tab
 can show only part of its file. The lines are numbered from 1 where the part
 starts. A muted header at the top of both views says what is left out, for
-example `⋯ 9.9 GiB skipped · Show whole file` or `⋯ 2,481 lines hidden ·
-Show whole file`. The header is not a line: it has no number, and it isn't
+example `⋯ 9.9 GiB skipped · Show whole file` or `⋯ 2,481 earlier lines
+not shown · Show whole file`. The header is not a line: it has no number, and it isn't
 searched, selected or copied. The tab's name gets a suffix (`app.log [last
 100 MB]`, `deploy.log [from line 2,482]`), and the status line says what is
 shown.
@@ -414,6 +414,7 @@ find box, Ctrl+C, Ctrl+X and Ctrl+V copy, cut and paste its text.
 | Ctrl+Enter, `{`, `}` | insert a separator, previous separator, next separator |
 | `+` / `-` | make the main view bigger or smaller |
 | `w` | text wrap |
+| Ctrl+H | hide the matching lines, or show them all (see View menu; Ctrl+H on macOS too) |
 | Space | switch between the main and filtered views |
 | Ctrl+S | focus the search box |
 | F5 | reload the file |
@@ -564,6 +565,41 @@ Turns the overview, line numbers in each view, and text wrap on or off.
 **Freeze Columns** keeps the start of each line in place while scrolling
 horizontally; drag the separator to choose how many columns. Text wrap
 shows long lines over several rows (at most one screen per line).
+
+### Hide matching lines
+
+**View > Hide Matching Lines…** opens a bar above the main view: type a
+pattern, such as `DEBUG|heartbeat`, and press Enter. The main view leaves
+out every line that matches, so the rest of the log reads in order without
+the noise.
+
+```
+ Hide lines matching: [DEBUG|heartbeat   ] Aa .*  ☐ Search hidden lines  [Hide]  1,402 lines hidden  ✕
+ 1202  2026-12-30 10:02:11.120 INFO  [http-7] GET /api/orders 200 12ms
+ ─────────────────────────────────────────────────────── 1 hidden line ──
+ 1204  2026-12-30 10:02:11.502 WARN  [http-9] slow query: 1840ms orders.find
+```
+
+- A thin line, labelled "1 hidden line" or "N hidden lines" at the right,
+  shows where lines are left out, and the line numbers jump.
+- **Ctrl+H** (Ctrl+H on macOS too, where Cmd+H hides the application), or
+  the bar's **Hide** button, shows every line again and hides them again,
+  without searching anew. **✕** shows every line and closes the bar; the
+  pattern stays for Ctrl+H.
+- **Aa** and **.\*** are the pattern's case and regular expression options,
+  as in the search bar.
+- **The search skips hidden lines**: the results list only the lines
+  shown, and the status bar says how many matches it left out, for example
+  "0 matches found (1,402 in hidden lines)". Tick **Search hidden lines** to
+  find them too; opening such a result shows its line in the main view.
+- Quick find, Go to Line and copying work on the lines shown; Go to Line on
+  a hidden line selects the next one shown.
+- While following a file, new lines are checked as they arrive.
+- The pattern, Hide and Search hidden lines are kept per file in the
+  session.
+
+"Hidden" is used only for these lines. The header of a tab showing part of
+a file says "earlier lines not shown" instead (see Showing part of a file).
 
 ## Notes
 

@@ -261,6 +261,24 @@ impl Drop for QuickFind {
     }
 }
 
+/// The rows quick find searches, owned for a worker.
+enum TargetRows {
+    All,
+    Lines(search::LineSet),
+    /// The main view without its hidden lines (#10).
+    Shown(std::sync::Arc<search::HiddenLines>),
+}
+
+impl TargetRows {
+    fn rows(&self) -> Rows<'_> {
+        match self {
+            TargetRows::All => Rows::All,
+            TargetRows::Lines(set) => Rows::Lines(set),
+            TargetRows::Shown(hidden) => Rows::Shown(hidden),
+        }
+    }
+}
+
 impl Crawler {
     pub(crate) fn target_view(&self, target: Target) -> &Entity<LogView> {
         match target {
@@ -353,10 +371,14 @@ impl Crawler {
     }
 
     /// The rows of `target`, for a worker.
-    fn target_rows(&self, target: Target, cx: &gpui::App) -> Option<search::LineSet> {
+    fn target_rows(&self, target: Target, cx: &gpui::App) -> TargetRows {
         match target {
-            Target::Main => None,
-            Target::Filtered => Some(self.filter.read(cx).rows().clone()),
+            // Without its hidden lines (#10).
+            Target::Main => match &self.hide.lines {
+                Some(hidden) => TargetRows::Shown(hidden.clone()),
+                None => TargetRows::All,
+            },
+            Target::Filtered => TargetRows::Lines(self.filter.read(cx).rows().clone()),
         }
     }
 
@@ -368,7 +390,7 @@ impl Crawler {
             return;
         };
         let rows = self.target_rows(target, cx);
-        let row_count = rows.as_ref().map_or_else(|| log.line_count(), |r| r.len());
+        let row_count = rows.rows().count(&log);
         let limit = Preferences::get(cx).search.quickfind_count_limit;
         if let Some(count) = &self.qf.count
             && count.target == target
@@ -388,7 +410,7 @@ impl Crawler {
             {
                 let (matcher, cancel) = (matcher.clone(), cancel.clone());
                 move || {
-                    let rows = rows.as_ref().map_or(Rows::All, Rows::Lines);
+                    let rows = rows.rows();
                     let result = find::count(&log, rows, &matcher, limit, &cancel, |p| {
                         tx.send_blocking(Err(p)).ok();
                     });
@@ -446,7 +468,7 @@ impl Crawler {
             self.qf.not_found = true;
         }
         let rows = self.target_rows(*target, cx);
-        let rows = rows.as_ref().map_or(Rows::All, Rows::Lines);
+        let rows = rows.rows();
         self.qf.position = counts.position(&log, rows, &count.matcher, found);
     }
 
@@ -561,17 +583,14 @@ impl Crawler {
         let (Some(log), Some(matcher)) = (self.log.clone(), self.qf.matcher.clone()) else {
             return;
         };
-        let rows = match target {
-            Target::Main => None,
-            Target::Filtered => Some(self.filter.read(cx).rows().clone()),
-        };
+        let rows = self.target_rows(target, cx);
         let (tx, rx) = async_channel::unbounded();
         let cancel = self.qf.cancel.clone();
         self.qf.running = true;
         background::spawn_blocking(
             "kloggr-quick-find",
             move || {
-                let rows = rows.as_ref().map_or(Rows::All, Rows::Lines);
+                let rows = rows.rows();
                 let result = find::find(&log, rows, &matcher, origin, direction, &cancel, |p| {
                     tx.send_blocking(FindEvent::Progress(p)).ok();
                 });

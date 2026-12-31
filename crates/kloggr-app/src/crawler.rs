@@ -217,6 +217,21 @@ pub fn shortcuts() -> Vec<Shortcut> {
             &[],
             SearchWithinResults,
         ),
+        // #10: Ctrl+H on macOS too, where Cmd+H hides the application.
+        Shortcut::new(
+            "crawler.toggle_hidden_lines",
+            msg!("Toggle hidden lines"),
+            crawler,
+            &["ctrl-h"],
+            crate::hide::ToggleHiddenLines,
+        ),
+        Shortcut::new(
+            "crawler.hide_matching_lines",
+            msg!("Hide matching lines"),
+            crawler,
+            &[],
+            crate::hide::HideMatchingLines,
+        ),
         Shortcut::new(
             "mainwindow.freeze_main",
             msg!("Freeze columns in main view"),
@@ -330,6 +345,8 @@ enum SearchEvent {
     Batch(SearchProgress, Vec<usize>),
     /// The records of the matches of the last batch (#16).
     Records(Vec<std::ops::Range<usize>>),
+    /// Matches left out on hidden lines (#10).
+    Hidden(usize),
     Done(Result<(), Cancelled>),
 }
 
@@ -353,6 +370,8 @@ pub enum CrawlerEvent {
     SearchAllFiles(AllFilesSearch),
     /// A watch of the watch list with Notify matched new lines (#30).
     WatchNotify(WatchNotice),
+    /// Something kept in the session changed (the hide pattern, #10).
+    SessionChanged,
 }
 
 /// A desktop notification asked by the watch list (#30).
@@ -399,6 +418,14 @@ pub struct Crawler {
     /// Whole records (#16): each match shows its whole record. The search
     /// bar's box, like the context fields (not per file).
     pub(crate) whole_records: bool,
+    /// Hide matching lines (#10).
+    pub(crate) hide: crate::hide::Hide,
+    pub(crate) _hide_subscription: Option<Subscription>,
+    /// What the last search left out: the hide pattern, unless it searched
+    /// hidden lines too.
+    pub(crate) searched_skipping: Option<Arc<Matcher>>,
+    /// Matches the last search left out on hidden lines.
+    pub(crate) hidden_matches: usize,
     /// Earlier searches starting with what is typed, under the search box
     /// (klogg: the search box's `QCompleter`), and the one chosen with the
     /// arrow keys.
@@ -656,6 +683,10 @@ impl Crawler {
             context_after,
             context: defaults,
             whole_records: Preferences::get(cx).search.whole_records,
+            hide: Default::default(),
+            _hide_subscription: None,
+            searched_skipping: None,
+            hidden_matches: 0,
             suggestions: Vec::new(),
             suggested: None,
             options: SearchOptions::default(),
@@ -734,6 +765,7 @@ impl Crawler {
         self.current_line = 0;
         self.main.update(cx, |v, cx| v.set_log(log.clone(), cx));
         self.filtered.update(cx, |v, cx| v.set_log(log, cx));
+        self.apply_hide(cx);
         self.set_separators(Arc::default(), cx);
         self.info = SearchInfo::default();
         self.searched = None;
@@ -943,6 +975,7 @@ impl Crawler {
                 .collect(),
             part: self.saved_part(),
             watch_paused: !self.watch_this_file,
+            hide: self.saved_hide(),
         }
     }
 
@@ -968,6 +1001,7 @@ impl Crawler {
         }
         self.set_follow(context.follow, cx);
         self.watch_this_file = !context.watch_paused;
+        self.set_saved_hide(context.hide, cx);
         self.set_highlighter_sets(context.highlighter_sets, cx);
         self.color_lines =
             ColorLines::from_pairs(context.color_lines.iter().map(|c| (c.line, c.color)));
@@ -1296,6 +1330,7 @@ impl Crawler {
         if !self.updating {
             self.new_matches = None;
             self.searched = None;
+            self.hidden_matches = 0;
             self.filter.update(cx, |f, cx| {
                 f.clear_matches();
                 cx.notify();
@@ -1341,6 +1376,9 @@ impl Crawler {
         // Whole records (#16); an update first finds the last match's
         // record again, which new lines can make longer.
         let records = self.record_finder(cx);
+        // Hidden lines (#10): matches on them are left out and counted.
+        let skipped = self.hide.skipped();
+        self.searched_skipping = skipped.clone();
         let last_match = if self.updating {
             self.filter.read(cx).matches().max()
         } else {
@@ -1374,8 +1412,23 @@ impl Crawler {
                     find_records(&[last]);
                 }
                 let send = |p, found: &[usize]| {
-                    tx.send_blocking(SearchEvent::Batch(p, found.to_vec())).ok();
-                    find_records(found);
+                    let found: Vec<usize> = match &skipped {
+                        Some(hide) => {
+                            let kept: Vec<usize> = found
+                                .iter()
+                                .copied()
+                                .filter(|&l| !search::line_matches(&log, hide, l))
+                                .collect();
+                            let left_out = found.len() - kept.len();
+                            if left_out > 0 {
+                                tx.send_blocking(SearchEvent::Hidden(left_out)).ok();
+                            }
+                            kept
+                        }
+                        None => found.to_vec(),
+                    };
+                    find_records(&found);
+                    tx.send_blocking(SearchEvent::Batch(p, found)).ok();
                 };
                 let result = match within {
                     None => search::search(&log, &matcher, range, &cancel, send),
@@ -1431,6 +1484,7 @@ impl Crawler {
                 )
                 .to_string();
             }
+            SearchEvent::Hidden(n) => self.hidden_matches += n,
             SearchEvent::Records(records) => {
                 self.filter.update(cx, |f, cx| {
                     f.add_records(&records);
@@ -1884,11 +1938,12 @@ impl Crawler {
         .detach();
     }
 
-    /// "N matches found", and with whole records the lines they show.
-    fn count_text(&self, cx: &gpui::App) -> String {
+    /// "N matches found", with whole records the lines they show, and the
+    /// matches left out on hidden lines (#10).
+    pub(crate) fn count_text(&self, cx: &gpui::App) -> String {
         let filter = self.filter.read(cx);
         let matches = matches_text(filter.matches().len());
-        if self.whole_records {
+        let text = if self.whole_records {
             tr!(
                 "{matches} found ({lines} lines)",
                 matches = matches,
@@ -1897,6 +1952,15 @@ impl Crawler {
             .to_string()
         } else {
             tr!("{matches} found", matches = matches).to_string()
+        };
+        if self.hidden_matches > 0 {
+            let hidden = tr!(
+                "({count} in hidden lines)",
+                count = crate::part::grouped(self.hidden_matches)
+            );
+            format!("{text} {hidden}")
+        } else {
+            text
         }
     }
 
@@ -2346,6 +2410,7 @@ fn matches_text(n: usize) -> String {
 
 impl Render for Crawler {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let hide_bar = self.render_hide_bar(window, cx);
         let theme = cx.theme();
         let border = theme.border;
         let bottom = div()
@@ -2490,6 +2555,16 @@ impl Render for Crawler {
                     this.search_all_files(window, cx)
                 }),
             )
+            .on_action(
+                cx.listener(|this, _: &crate::hide::HideMatchingLines, window, cx| {
+                    this.show_hide_bar(window, cx)
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &crate::hide::ToggleHiddenLines, window, cx| {
+                    this.toggle_hidden_lines(window, cx)
+                }),
+            )
             .on_action(cx.listener(|this, _: &SearchWithinResults, window, cx| {
                 this.search_within_results(window, cx)
             }))
@@ -2516,7 +2591,14 @@ impl Render for Crawler {
             .child({
                 let views = v_resizable("crawler-split")
                     .with_state(&self.split)
-                    .child(resizable_panel().child(self.main.clone()))
+                    .child(
+                        resizable_panel().child(
+                            gpui_component::v_flex()
+                                .size_full()
+                                .children(hide_bar)
+                                .child(div().flex_1().min_h_0().child(self.main.clone())),
+                        ),
+                    )
                     .child(
                         resizable_panel()
                             .size(px(self.filtered_height))
@@ -3429,6 +3511,86 @@ mod tests {
         assert_eq!(info(&crawler, cx).text, shown);
     }
 
+    /// Hide matching lines (#10): the main view leaves them out, the
+    /// search skips them unless Search hidden lines, Ctrl+H shows them
+    /// all, new lines are checked, and the session keeps the pattern.
+    #[gpui::test]
+    fn hide_matching_lines(cx: &mut TestAppContext) {
+        let log = TempLog::new("hide", 12);
+        let (crawler, cx) = crawler(cx, &log);
+        let main = crawler.read_with(cx, |c, _| c.main_view().clone());
+        let shown = |cx: &mut VisualTestContext| main.read_with(cx, |v, cx| v.shown_lines(cx));
+        let every: Vec<usize> = (0..12).collect();
+        let kept: Vec<usize> = (0..12).filter(|i| i % 3 != 2).collect();
+        // Lines "line 2 a.b", "line 5 a.b", ... are hidden.
+        crawler.update_in(cx, |c, window, cx| {
+            c.show_hide_bar(window, cx);
+            c.hide.saved.text = "a.b".into();
+            c.hide.saved.regex = false;
+            c.set_hide_on(true, cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(shown(cx), kept);
+        let text = crawler.read_with(cx, |c, _| c.hidden_text());
+        assert_eq!(text, "4 lines hidden");
+        // Selecting a hidden line selects the next shown one; copy maps
+        // rows to lines.
+        main.update(cx, |v, cx| v.show_line(5, cx));
+        let copied = main.read_with(cx, |v, cx| v.selected_text_for_test(cx));
+        assert_eq!(copied.as_deref(), Some("line 6 ERROR"));
+        // The search skips them and says how many it left out.
+        let all_lines = SearchOptions::default();
+        assert_eq!(search(&crawler, cx, "line", all_lines), kept);
+        assert_eq!(
+            info(&crawler, cx).text,
+            "8 matches found (4 in hidden lines)"
+        );
+        // Search hidden lines: everything; opening one shows its line.
+        crawler.update(cx, |c, cx| c.change_hide(|s| s.search_hidden = true, cx));
+        cx.run_until_parked();
+        assert_eq!(matches(&crawler, cx), every);
+        crawler.update(cx, |c, cx| c.unhide_line(2, cx));
+        assert!(shown(cx).contains(&2));
+        crawler.update(cx, |c, cx| c.change_hide(|s| s.search_hidden = false, cx));
+        cx.run_until_parked();
+        // Ctrl+H shows every line, and the search runs again; again hides.
+        cx.dispatch_action(crate::hide::ToggleHiddenLines);
+        cx.run_until_parked();
+        assert_eq!(shown(cx), every);
+        assert_eq!(matches(&crawler, cx), every);
+        cx.dispatch_action(crate::hide::ToggleHiddenLines);
+        cx.run_until_parked();
+        assert_eq!(shown(cx), kept);
+        assert_eq!(matches(&crawler, cx), kept);
+        // New lines are checked as the file grows.
+        crawler.update(cx, |c, cx| c.set_follow(true, cx));
+        append(&log, "line 12 a.b\nline 13 ERROR\n");
+        file_changed(&crawler, cx);
+        cx.run_until_parked();
+        assert!(!shown(cx).contains(&12) && shown(cx).contains(&13));
+        // The session keeps the pattern; a bad one is an error.
+        let saved = crawler.read_with(cx, |c, cx| c.context(cx).hide).unwrap();
+        assert_eq!(
+            (saved.text.as_str(), saved.on, saved.regex),
+            ("a.b", true, false)
+        );
+        crawler.update(cx, |c, cx| {
+            c.hide.saved.regex = true;
+            c.hide.saved.text = "(".into();
+            c.apply_hide(cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(shown(cx).len(), 14);
+        assert!(
+            crawler
+                .read_with(cx, |c, _| c.hidden_text())
+                .starts_with("Error")
+        );
+        // ✕: every line, the bar closed.
+        crawler.update(cx, |c, cx| c.close_hide_bar(cx));
+        assert!(crawler.read_with(cx, |c, _| !c.hide.bar && !c.hide.saved.on));
+    }
+
     /// Whole records (#16): each match shows its record, dimmed like
     /// context lines; on after a search, the records are found then; a
     /// followed file's last record grows with its new lines.
@@ -3844,7 +4006,7 @@ mod tests {
             labels,
             (
                 Some("from line 7".into()),
-                Some("6 lines hidden".into()),
+                Some("6 earlier lines not shown".into()),
                 true
             )
         );
@@ -3880,7 +4042,7 @@ mod tests {
         assert_eq!(line_count(&crawler, cx), 0);
         assert_eq!(
             crawler.read_with(cx, |c, _| c.part_header()),
-            Some("12 lines hidden".into())
+            Some("12 earlier lines not shown".into())
         );
         use std::io::Write as _;
         std::fs::OpenOptions::new()
