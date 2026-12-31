@@ -205,9 +205,12 @@ check new shortcuts in the real app too (see `docs/decisions/20261110-070215-col
   (e.g. klogg's settings, #133), open it directly when it exists and fall back to the picker.
 - **Qt settings on macOS** are a plist (`~/Library/Preferences/com.<org>.<app>.plist`):
   Qt maps `/` in keys to `.`, and a literal `.` to `·` (`kloggr-core::klogg_import`).
-- **Flaky under load**: `crash::tests::hook_saves_a_report` and
-  `file::tests::saves_lines_as_they_are` can fail while another build runs at the same
-  time; re-run them alone before looking for a bug.
+- **Flaky under load**: `crash::tests::hook_saves_a_report` can fail while another
+  build runs at the same time; re-run it alone before looking for a bug.
+  `file::tests::saves_lines_as_they_are` wasn't flaky but racy: it looked for any
+  `*saved.log.kloggr-part` in the shared temp folder, which matched another test's
+  part file in a parallel nextest process (fixed in #156). Tests sharing
+  `std::env::temp_dir()` must check only their own file names (they carry the pid).
 - **GitHub from a cloud session** (only `gh api` REST, repository-scoped):
   - Issue status (Draft, Backlog, Todo, In progress, In review): read `.status`, set with
     `gh api -X PATCH repos/OWNER/REPO/issues/N -f status="In progress"`. Projects v2 and
