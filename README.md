@@ -9,3 +9,4 @@ Real app under Xvfb at 2x, light theme. Not to be merged.
 - pr11/: Search in all open files (#11)
 - pr30b/: the watch list (#30 part 2)
 - pr16/: whole records (#16)
+- pr10/: hide matching lines (#10)
