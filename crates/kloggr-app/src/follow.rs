@@ -155,6 +155,17 @@ enum Change {
     Replaced,
 }
 
+/// The lines of `log` that are complete: all of them, but the last if it
+/// has no line feed yet (text appended to it would continue it).
+pub(crate) fn complete_lines(log: &LogFile) -> usize {
+    let n = log.line_count();
+    if log.ends_with_line_feed() {
+        n
+    } else {
+        n.saturating_sub(1)
+    }
+}
+
 /// Checks the file and, if it grew, makes the new snapshot (on a worker
 /// thread).
 fn reload(log: &LogFile) -> Option<Change> {
@@ -255,8 +266,13 @@ impl Crawler {
                 }
                 self.refresh_search(cx);
                 self.update_notes(cx);
+                self.check_watches(cx);
             }
-            Change::Replaced => self.reindex(cx),
+            Change::Replaced => {
+                // Rotated or rewritten: new content for the watch list.
+                self.watch_rotated = true;
+                self.reindex(cx)
+            }
         }
         cx.notify();
     }
@@ -415,6 +431,14 @@ impl Crawler {
             Some(pattern) if keep || self.options.auto_refresh => self.run(pattern, cx),
             _ => self.last_pattern = None,
         }
+        // The watch list: a rotated file is checked from its start once;
+        // after Reload, Clear Before or another part, only new lines are.
+        self.watched_to = if std::mem::take(&mut self.watch_rotated) {
+            0
+        } else {
+            complete_lines(&log)
+        };
+        self.check_watches(cx);
     }
 
     /// View > Stop (klogg: `stopLoading`): stops the search, keeping the

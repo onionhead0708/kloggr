@@ -131,6 +131,10 @@ pub struct FileContext {
     /// The part of the file shown (Open Last #57, Clear Before #61);
     /// `None`: the whole file.
     pub part: Option<SavedPart>,
+    /// The tab's "Watch this file" is off: the watch list doesn't check
+    /// it (#30).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub watch_paused: bool,
 }
 
 /// The part of a file shown, as kept in the session.
@@ -216,6 +220,7 @@ impl Default for FileContext {
             current_search: 0,
             search_limits: None,
             part: None,
+            watch_paused: false,
         }
     }
 }

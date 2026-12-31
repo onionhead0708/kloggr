@@ -1033,6 +1033,9 @@ impl LogView {
         let row = self.row_of(line, cx).min(last);
         self.cursor = row;
         self.selection = Selection::Line(row);
+        // Rows added since the last layout (the watch list stops following
+        // at a new line, #30).
+        self.viewport.set_line_count(last + 1);
         self.viewport.reveal_line(row);
         // Moved off the bottom: this view stops tailing; the file is still
         // followed (#49).
