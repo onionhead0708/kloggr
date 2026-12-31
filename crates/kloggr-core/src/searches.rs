@@ -305,6 +305,14 @@ pub fn checked_filters(current: &str, filters: &[PredefinedFilter], mode: Mode) 
         }
         return checked;
     }
+    // The whole search made of filters, even those with the separator in
+    // them, such as `NXDOMAIN|SERVFAIL` (#22).
+    if !sep.is_empty() && !current.is_empty() {
+        let mut checked = vec![false; filters.len()];
+        if split_pieces(current, &pieces, sep, &mut checked) {
+            return checked;
+        }
+    }
     let parts: Vec<&str> = if sep.is_empty() {
         vec![current]
     } else {
@@ -510,6 +518,22 @@ mod tests {
             checked_filters(&search, &filters, REGEX),
             [true, true, true]
         );
+        // A filter with `|` in it is recognized too.
+        let filters = [
+            filter("Errors", "ERROR|FATAL", true),
+            filter("DNS", "NXDOMAIN|SERVFAIL", true),
+            filter("Warn", "WARN", true),
+        ];
+        let search = "ERROR|FATAL|NXDOMAIN|SERVFAIL";
+        assert_eq!(
+            checked_filters(search, &filters, REGEX),
+            [true, true, false]
+        );
+        // Not all filters: the pieces that are filters, as before.
+        assert_eq!(
+            checked_filters("WARN|other", &filters, REGEX),
+            [false, false, true]
+        );
     }
 
     #[test]
@@ -568,10 +592,15 @@ mod tests {
         ];
         let search = from_filters([&filters[0], &filters[1]], REGEX);
         assert_eq!(search, r"ERROR|FATAL|a\.b");
-        // A filter's own `|` isn't told apart from the separator in regex
-        // mode, as in klogg; Dots is recognized.
+        // A filter's own `|` is told apart from the separator in regex mode
+        // when the whole search is made of filters (klogg doesn't: #22).
         assert_eq!(
             checked_filters(&search, &filters, REGEX),
+            [true, true, false]
+        );
+        // Otherwise only the filters without `|` are recognized, as in klogg.
+        assert_eq!(
+            checked_filters(r"ERROR|FATAL|a\.b|x", &filters, REGEX),
             [false, true, false]
         );
         let search = from_filters([&filters[0], &filters[2]], BOOLEAN);
