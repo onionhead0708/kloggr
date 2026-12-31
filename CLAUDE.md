@@ -192,6 +192,12 @@ check new shortcuts in the real app too (see `docs/decisions/20261110-070215-col
     `v*` tag runs `release.yml`, which publishes the packages with generated notes; write
     the notes in a file for the owner to paste over them. Then close the milestone and
     update the Milestone line above.
+  - **Rulesets** (since 2026-12-31): `master` can't be deleted or force-pushed, and every
+    change goes through a pull request (0 approvals, so a PR opened as the owner can be
+    merged with `gh api -X PUT .../pulls/N/merge -f merge_method=merge`; no status checks
+    are required, since CI skips docs-only PRs and macOS runners are scarce). `v*` tags
+    can't be deleted or force-pushed: a wrong release tag is fixed with a new version, not
+    by moving the tag. Repository admins bypass both.
   - Open a PR with `gh api repos/OWNER/REPO/pulls -f title=… -f head=… -f base=master
     -F body=@file.md`; close as not planned with `-f state=closed -f state_reason=not_planned`.
 - **CI**: the `other (macos-15)` job sometimes never gets a runner (queued 15 min, then
