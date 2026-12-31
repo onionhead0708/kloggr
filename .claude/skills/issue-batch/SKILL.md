@@ -86,6 +86,9 @@ or clone github.com/variar/klogg into the scratchpad (`--depth 1`). `cargo nexte
   `gh api repos/onionhead0708/kloggr/issues/N/comments --jq '.[].body'`.
 - `docs/decisions.md`, and the previous batch's PR diff for conventions.
 - Branch from the latest `origin/master`.
+- When picking a batch, skip issues labelled `on-hold`. An issue the owner parks as a
+  nice-to-have gets `on-hold`, status Backlog, no milestone, and a comment saying when to
+  look at it again.
 
 ## 2. Mark the issues as started
 
@@ -146,8 +149,14 @@ PR description as held or rejected.
 - If master moved (e.g. the previous batch's PR merged), merge or rebase on it and keep both
   sides in the template and the `docs/decisions.md` index (regenerate both; decision
   files themselves don't conflict).
+- High-effort work with UI changes: before building, show the owner the design as
+  screenshots of a throwaway prototype branch (not a PR; say so in its commit), with the
+  questions numbered, and build only what the owner approved. Each approved issue goes in
+  the milestone when approved.
 - A batch built as several PRs: one worktree per PR (`git worktree add`), one shared
-  `CARGO_TARGET_DIR`. A PR that needs another's code targets that PR's branch and says it
+  `CARGO_TARGET_DIR`. PRs that touch the same code (e.g. the search bar and status bar)
+  are simpler as a chain, each targeting the previous one's branch, in the order the owner
+  will merge them; say so at the top of each body. A PR that needs another's code targets that PR's branch and says it
   is stacked. After each merge, merge master into the batch's other open PRs (see
   "Stacked and sibling PRs" in `CLAUDE.md`).
 - Screenshots: before (master) and after, cropped, committed to the orphan branch

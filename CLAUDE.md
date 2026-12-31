@@ -144,6 +144,26 @@ check new shortcuts in the real app too (see `docs/decisions/20261110-070215-col
   above the other views. gpui-component's `Button` has no `.disabled()` method in 0.8.0
   (it is a field); `Entity<T>::focus_handle` and `cx.new` need `Focusable` and
   `AppContext` in scope. `Preferences::set` takes `Option<&mut Window>`.
+- **gpui-component widgets** (0.8.0): a split button is `DropdownButton::new(id).button(b)
+  .dropdown_menu(..)`; it has no `debug_selector`, so wrap it in a `div` for tests. A menu
+  item without an action is `PopupMenuItem::new(label).on_click(..).disabled(..)` (with
+  `.item(..)`); `Button::dropdown_menu_with_anchor` needs `DropdownMenu as _`, and `.when` on
+  a `PopupMenu` needs `gpui::prelude::FluentBuilder as _`. An `Input`'s focus style
+  overrides `border_color`: add `.focus_bordered(false)` to keep a red error border.
+- **GPUI platform APIs** (0.3.9): `Window::request_attention()` (X11 urgency, Dock bounce,
+  taskbar flash; nothing on Wayland), `window.is_window_active()`,
+  `cx.observe_window_activation`. Desktop notifications: `App::show_system_notification`
+  (same `tag` replaces), `on_system_notification_response` (one handler per app), and
+  `set_app_identity` at start (Windows toasts need the id; kloggr uses the macOS bundle id).
+  Linux sends them over D-Bus (`notify-rust`); the cloud container has no notification
+  daemon, so they can't be seen here. macOS shows them only from the `.app`.
+- **Log view viewport**: its line count is updated at layout only, so revealing a row added
+  since (e.g. a line that just arrived) needs `Viewport::set_line_count` first
+  (`LogView::show_line` does it).
+- **Error messages in the status bar**: regex errors span several lines (with a caret);
+  show the last line and put the whole message in a tooltip, or the bar grows.
+- **Shortcut names**: GPUI keystrokes are written `secondary-shift-f` (Ctrl, or Cmd on
+  macOS): grep for `secondary-` to find a binding, not `ctrl-shift-f`.
 - **Colours** in kloggr's options and highlighters parse as `#RRGGBB` or `#AARRGGBB`
   (alpha first, as in Qt), not CSS `#RRGGBBAA`.
 - **Options dialog**: the View tab has two columns (appearance, then tabs/marks); the left
@@ -164,6 +184,19 @@ check new shortcuts in the real app too (see `docs/decisions/20261110-070215-col
   wider than their anchor: crop generously. A catalog to try goes in
   `$KLOGGR_CONFIG_DIR/translations/`, with `[general] language = "zh-CN"` in `settings.toml`;
   CJK text needs `fonts-noto-cjk`.
+- **Screenshots for PRs and designs** at 2×: `Xvfb :99 -screen 0 2800x1800x24` and
+  `GPUI_X11_SCALE_FACTOR=2` on kloggr; halve a full screenshot to read coordinates, then
+  double them for xdotool. `scripts/screenshots.sh` clicks fixed positions: when a change
+  moves rows (e.g. a line removed above the results), fix the clicks and look at every
+  picture. A re-run changes pixels through the sample file's date in the status bar, so
+  `compare -metric AE old.png new.png /dev/null` (0: unchanged) tells a real change; restore
+  the pictures a PR doesn't change. `xterm` can take the focus to make the window inactive;
+  `xprop` isn't installed.
+- **Orphan screenshot branch in a worktree**: after `git worktree add --detach` and
+  `git checkout --orphan B`, clear the copied index and files with
+  `git rm -rqf --cached . && git clean -fdq` before adding the pictures. Link them from the
+  PR as `https://raw.githubusercontent.com/OWNER/REPO/<commit sha>/DIR/NAME.png` (public
+  repository), pinned to the commit so later pushes don't change them.
 - **GPUI path prompts** can't open in a given folder: to read a file at a known place
   (e.g. klogg's settings, #133), open it directly when it exists and fall back to the picker.
 - **Qt settings on macOS** are a plist (`~/Library/Preferences/com.<org>.<app>.plist`):
