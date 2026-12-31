@@ -8,3 +8,4 @@ Real app under Xvfb at 2x, light theme. Not to be merged.
 - pr20/: Search within results and the split Search button (#20)
 - pr11/: Search in all open files (#11)
 - pr30b/: the watch list (#30 part 2)
+- pr16/: whole records (#16)
