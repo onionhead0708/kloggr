@@ -40,7 +40,7 @@ use crate::shortcuts::Shortcut;
 use crate::{msg, tr};
 use kloggr_core::highlight::{ColorLabels, ColorLines};
 use kloggr_core::search::find::Direction;
-use kloggr_core::searches::{self as compose, Mode};
+use kloggr_core::searches::{self as compose, Mode, PredefinedFilter};
 
 actions!(
     crawler,
@@ -81,6 +81,14 @@ pub struct UseSearch {
 #[action(namespace = crawler, no_json)]
 pub struct TogglePredefinedFilter {
     pub index: usize,
+}
+
+/// The "All of" item of a group of predefined filters (#22): checks all its
+/// filters, or unchecks them when they are all checked.
+#[derive(Clone, PartialEq, Debug, Action)]
+#[action(namespace = crawler, no_json)]
+pub struct TogglePredefinedFilterGroup {
+    pub group: String,
 }
 
 pub(crate) const CONTEXT: &str = "Crawler";
@@ -1386,13 +1394,51 @@ impl Crawler {
     }
 
     fn toggle_filter(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.change_filters(
+            |checked, _| match checked.get_mut(index) {
+                Some(on) => {
+                    *on = !*on;
+                    true
+                }
+                None => false,
+            },
+            window,
+            cx,
+        );
+    }
+
+    /// Checks or unchecks all the filters of `group` (#22).
+    fn toggle_filter_group(&mut self, group: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.change_filters(
+            |checked, filters| {
+                let (_, groups) = compose::filter_groups(filters);
+                match groups.iter().find(|(g, _)| g == group) {
+                    Some((_, members)) => {
+                        compose::toggle_group(checked, members);
+                        true
+                    }
+                    None => false,
+                }
+            },
+            window,
+            cx,
+        );
+    }
+
+    /// Sets the search to the predefined filters checked after `change`,
+    /// which is given those checked now; nothing if it returns false.
+    fn change_filters(
+        &mut self,
+        change: impl FnOnce(&mut Vec<bool>, &[PredefinedFilter]) -> bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let filters = SavedSearches::get(cx).filters;
         let mode = self.search_mode();
         let mut checked = compose::checked_filters(&self.search_text(cx), &filters, mode);
-        let Some(on) = checked.get_mut(index) else {
+        if !change(&mut checked, &filters) {
             return;
-        };
-        *on = !*on;
+        }
         let search = compose::from_filters(
             filters
                 .iter()
@@ -1469,7 +1515,7 @@ impl Crawler {
             .small()
             .outline()
             .dropdown_caret(true)
-            .dropdown_menu(move |menu, _, cx| {
+            .dropdown_menu(move |menu, window, cx| {
                 let filters = SavedSearches::get(cx).filters;
                 let checked = this
                     .upgrade()
@@ -1482,13 +1528,51 @@ impl Crawler {
                 if filters.is_empty() {
                     menu = menu.label(tr!("No predefined filters"));
                 }
-                for (index, f) in filters.iter().enumerate() {
-                    let on = checked.get(index).copied().unwrap_or(false);
+                let is_on = |index: usize| checked.get(index).copied().unwrap_or(false);
+                // Filters without a group, then a submenu per group (#22).
+                let (single, groups) = compose::filter_groups(&filters);
+                for &index in &single {
                     menu = menu.menu_with_check(
-                        f.name.clone(),
-                        on,
+                        filters[index].name.clone(),
+                        is_on(index),
                         Box::new(TogglePredefinedFilter { index }),
                     );
+                }
+                if !single.is_empty() && !groups.is_empty() {
+                    menu = menu.separator();
+                }
+                for (group, members) in groups {
+                    let items: Vec<(usize, String, bool)> = members
+                        .iter()
+                        .map(|&i| (i, filters[i].name.clone(), is_on(i)))
+                        .collect();
+                    let on = items.iter().filter(|(_, _, on)| *on).count();
+                    let all = on == items.len();
+                    // How many of its filters are checked, when some are.
+                    let label = if on == 0 {
+                        group.clone()
+                    } else {
+                        format!("{group} ({on}/{})", items.len())
+                    };
+                    menu = menu.submenu(label, window, cx, move |mut sub, _, _| {
+                        sub = sub
+                            .menu_with_check(
+                                tr!("All of \"{group}\"", group = group),
+                                all,
+                                Box::new(TogglePredefinedFilterGroup {
+                                    group: group.clone(),
+                                }),
+                            )
+                            .separator();
+                        for (index, name, on) in &items {
+                            sub = sub.menu_with_check(
+                                name.clone(),
+                                *on,
+                                Box::new(TogglePredefinedFilter { index: *index }),
+                            );
+                        }
+                        sub
+                    });
                 }
                 menu.separator()
                     .menu(tr!("Save search as filter…"), Box::new(SaveSearchAsFilter))
@@ -2061,6 +2145,11 @@ impl Render for Crawler {
             .on_action(cx.listener(|this, a: &TogglePredefinedFilter, window, cx| {
                 this.toggle_filter(a.index, window, cx)
             }))
+            .on_action(
+                cx.listener(|this, a: &TogglePredefinedFilterGroup, window, cx| {
+                    this.toggle_filter_group(&a.group, window, cx)
+                }),
+            )
             .on_action(cx.listener(|_, _: &ClearSearchHistory, _, cx| {
                 SavedSearches::update(cx, |s| s.history.clear())
             }))
@@ -3634,7 +3723,6 @@ mod tests {
     #[gpui::test]
     fn selection_into_search_filters_and_history(cx: &mut TestAppContext) {
         use kloggr_core::search::find::Found;
-        use kloggr_core::searches::PredefinedFilter;
         let log = TempLog::new("compose", 9);
         let (crawler, cx) = crawler(cx, &log);
         cx.update(|_, cx| SavedSearches::init(None, cx));
@@ -3671,11 +3759,19 @@ mod tests {
                         name: "Errors".into(),
                         pattern: "ERROR".into(),
                         regex: true,
+                        group: String::new(),
                     },
                     PredefinedFilter {
                         name: "Dots".into(),
                         pattern: "a.b".into(),
                         regex: false,
+                        group: "Odd".into(),
+                    },
+                    PredefinedFilter {
+                        name: "Lines".into(),
+                        pattern: "line".into(),
+                        regex: true,
+                        group: "Odd".into(),
                     },
                 ]
             })
@@ -3689,6 +3785,16 @@ mod tests {
             assert_eq!(c.search_text(cx), r"ERROR|a\.b");
             c.toggle_filter(0, window, cx);
             assert_eq!(c.search_text(cx), r"a\.b");
+            // A group (#22): one checked, so all get checked; then none.
+            c.toggle_filter(0, window, cx);
+            c.toggle_filter_group("Odd", window, cx);
+            assert_eq!(c.search_text(cx), r"ERROR|a\.b|line");
+            c.toggle_filter_group("Odd", window, cx);
+            assert_eq!(c.search_text(cx), "ERROR");
+            c.toggle_filter_group("None such", window, cx);
+            assert_eq!(c.search_text(cx), "ERROR");
+            c.toggle_filter(0, window, cx);
+            c.toggle_filter(1, window, cx);
         });
 
         // Searches go into the history; picking one runs it.
