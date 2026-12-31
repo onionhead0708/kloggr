@@ -36,7 +36,8 @@ use kloggr_core::{archive, download, named_sessions};
 use crate::archives;
 use crate::background;
 use crate::crawler::{
-    Crawler, CrawlerEvent, EditPredefinedFilters, ToggleFreezeFiltered, ToggleFreezeMain,
+    AllFilesSearch, Crawler, CrawlerEvent, EditPredefinedFilters, ToggleFreezeFiltered,
+    ToggleFreezeMain,
 };
 use crate::follow::{
     ClearSeparators, InsertSeparator, NextSeparator, PreviousSeparator, Reload, Stop, ToggleFollow,
@@ -438,6 +439,9 @@ struct Tab {
     /// Its search found new matches while it was in the background: a red
     /// dot instead (#30; klogg: the "new filtered data" tab icon).
     new_matches: bool,
+    /// Searched by Search in all open files from another tab: its match
+    /// count shows on the tab until it is shown (#11).
+    all_files: bool,
     /// Stops the tab's indexing thread.
     cancel: Arc<AtomicBool>,
     _indexing: Option<Task<()>>,
@@ -1531,6 +1535,10 @@ impl Workspace {
                     CrawlerEvent::NewMatches => {
                         this.new_matches(&crawler, window, cx);
                     }
+                    CrawlerEvent::SearchAllFiles(search) => {
+                        this.search_all_files(&crawler, search, window, cx);
+                        return;
+                    }
                     CrawlerEvent::NewData => {
                         let active = this.crawler().cloned();
                         if let Some(tab) = this.tabs.iter_mut().find(|t| t.crawler == crawler)
@@ -1621,13 +1629,90 @@ impl Workspace {
             crawler,
             new_data: false,
             new_matches: false,
+            all_files: false,
             cancel,
             _indexing: Some(task),
             _events: events,
         });
         self.error = None;
+        self.update_other_files(cx);
         let index = self.tabs.len() - 1;
         self.activate(index, window, cx);
+    }
+
+    /// Tells each tab whether other files are open, for Search in all open
+    /// files (#11).
+    fn update_other_files(&self, cx: &mut Context<Self>) {
+        let others = self.tabs.len() > 1;
+        for tab in &self.tabs {
+            tab.crawler.update(cx, |c, cx| {
+                if c.other_files != others {
+                    c.other_files = others;
+                    cx.notify();
+                }
+            });
+        }
+    }
+
+    /// Search in all open files (#11; klogg issue #41, not in klogg): runs
+    /// the search of tab `from` in every other tab, in a new results tab or
+    /// replacing its search (Options > General). Each searches on its own
+    /// worker; the tabs show their match counts until they are shown.
+    fn search_all_files(
+        &mut self,
+        from: &Entity<Crawler>,
+        search: &AllFilesSearch,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let new_tab = Preferences::get(cx).search.all_files_new_tab;
+        let others: Vec<Entity<Crawler>> = self
+            .tabs
+            .iter_mut()
+            .filter(|t| &t.crawler != from)
+            .map(|t| {
+                t.all_files = true;
+                t.crawler.clone()
+            })
+            .collect();
+        for crawler in others {
+            crawler.update(cx, |c, cx| {
+                c.run_all_files_search(search, new_tab, window, cx)
+            });
+        }
+        cx.notify();
+    }
+
+    /// The match count on a tab searched by Search in all open files
+    /// (#11): "…" while it searches, blue when it found something.
+    fn all_files_count(&self, tab: &Tab, cx: &App) -> Option<impl IntoElement + use<>> {
+        if !tab.all_files {
+            return None;
+        }
+        let crawler = tab.crawler.read(cx);
+        let theme = cx.theme();
+        let (text, color) = if crawler.is_searching() || crawler.log.is_none() {
+            ("…".to_owned(), theme.muted_foreground)
+        } else {
+            let n = crawler.filter.read(cx).matches().len();
+            let color = if n > 0 {
+                theme.blue
+            } else {
+                theme.muted_foreground
+            };
+            (n.to_string(), color)
+        };
+        Some(
+            div()
+                .flex_none()
+                .px_1()
+                .rounded_sm()
+                .border_1()
+                .border_color(color)
+                .text_xs()
+                .text_color(color)
+                .child(text),
+        )
     }
 
     fn add_recent(&mut self, path: &Path, cx: &mut Context<Self>) {
@@ -1743,6 +1828,7 @@ impl Workspace {
         self.error = None;
         tab.new_data = false;
         tab.new_matches = false;
+        tab.all_files = false;
         let id = tab.crawler.entity_id();
         if self.mru_cycle.is_none() {
             self.mru.retain(|&m| m != id);
@@ -1929,6 +2015,7 @@ impl Workspace {
             return;
         }
         self.tabs.remove(index);
+        self.update_other_files(cx);
         if self.tabs.is_empty() {
             self.active = 0;
             window.focus(&self.focus, cx);
@@ -2591,6 +2678,7 @@ impl Workspace {
                     div().size(px(6.)).rounded_full().bg(color)
                 }))
                 .child(self.tab_text(tab, cx))
+                .children(self.all_files_count(tab, cx))
                 .when(tooltips, |label| {
                     let path: SharedString = tab.path.display().to_string().into();
                     label.tooltip(move |window, cx| Tooltip::new(path.clone()).build(window, cx))
@@ -4715,6 +4803,85 @@ mod tests {
     /// New matches of an auto-refreshed search (#30): a red dot on the
     /// background tab, the status bar badge, and while the window is in the
     /// background, a mark in its title.
+    /// Search in all open files (#11): the other tabs run the search, in a
+    /// new results tab if they had one, and show their counts until shown.
+    #[gpui::test]
+    fn search_in_all_open_files(cx: &mut TestAppContext) {
+        let fx = Fixture::new("allfiles");
+        let (ws, cx) = workspace(cx, fx.config());
+        let crawlers: Vec<Entity<Crawler>> = [("a.log", 3), ("b.log", 4), ("c.log", 1)]
+            .into_iter()
+            .map(|(name, lines)| {
+                let path = fx.log(name, lines);
+                ws.update_in(cx, |ws, window, cx| ws.open(path, window, cx));
+                wait_indexed(&ws, cx);
+                ws.read_with(cx, |ws, _| ws.tabs.last().unwrap().crawler.clone())
+            })
+            .collect();
+        let search = |c: &Entity<Crawler>, text: &str, cx: &mut VisualTestContext| {
+            c.update_in(cx, |c, window, cx| {
+                c.set_search_text(text, window, cx);
+                c.start_search(window, cx);
+            });
+            cx.run_until_parked();
+        };
+        let state = |c: &Entity<Crawler>, cx: &mut VisualTestContext| {
+            c.read_with(cx, |c, cx| {
+                let titles: Vec<String> = c.results.iter().map(|r| r.title.clone()).collect();
+                (titles, c.filter.read(cx).matches().len())
+            })
+        };
+        // b.log has searched before; c.log hasn't.
+        search(&crawlers[1], "0", cx);
+        // From a.log, which is shown.
+        ws.update_in(cx, |ws, window, cx| ws.activate(0, window, cx));
+        crawlers[0].update_in(cx, |c, window, cx| {
+            assert!(c.other_files);
+            c.set_search_text("log [12]$", window, cx);
+            c.search_all_files(window, cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            state(&crawlers[0], cx),
+            (vec!["Find \"log [12]$\"".into()], 2)
+        );
+        assert_eq!(
+            state(&crawlers[1], cx),
+            (vec!["Find \"0\"".into(), "Find \"log [12]$\"".into()], 2)
+        );
+        assert_eq!(
+            state(&crawlers[2], cx),
+            (vec!["Find \"log [12]$\"".into()], 0)
+        );
+        ws.read_with(cx, |ws, _| {
+            let marked: Vec<bool> = ws.tabs.iter().map(|t| t.all_files).collect();
+            assert_eq!(marked, [false, true, true]);
+        });
+        // Shown: the count goes.
+        ws.update_in(cx, |ws, window, cx| ws.activate(1, window, cx));
+        assert!(!ws.read_with(cx, |ws, _| ws.tabs[1].all_files));
+        // The option off: each tab's current search is replaced.
+        cx.update(|_, cx| {
+            let mut o = Preferences::get(cx).clone();
+            o.search.all_files_new_tab = false;
+            Preferences::set(o, None, cx);
+        });
+        crawlers[1].update_in(cx, |c, window, cx| {
+            c.set_search_text("log 3", window, cx);
+            c.search_all_files(window, cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(state(&crawlers[0], cx), (vec!["Find \"log 3\"".into()], 0));
+        assert_eq!(state(&crawlers[1], cx).1, 1);
+        assert_eq!(state(&crawlers[2], cx), (vec!["Find \"log 3\"".into()], 0));
+        // One tab left: the command is off.
+        ws.update_in(cx, |ws, window, cx| {
+            ws.close_tab(2, window, cx);
+            ws.close_tab(1, window, cx);
+        });
+        assert!(!crawlers[0].read_with(cx, |c, _| c.other_files));
+    }
+
     #[gpui::test]
     fn new_matches_are_shown(cx: &mut TestAppContext) {
         let fx = Fixture::new("newmatches");

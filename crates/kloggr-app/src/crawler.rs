@@ -67,6 +67,7 @@ actions!(
         EditSearchHistory,
         SaveSearchAsFilter,
         SearchWithinResults,
+        SearchAllFiles,
         EditPredefinedFilters,
     ]
 );
@@ -344,6 +345,16 @@ pub enum CrawlerEvent {
     /// Open this file in a new tab: the selection written by Open
     /// selection in new tab (issue #69).
     OpenFile(std::path::PathBuf),
+    /// Search in all open files (#11): run this tab's search in the others.
+    SearchAllFiles(AllFilesSearch),
+}
+
+/// The search that Search in all open files runs in each tab (#11).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AllFilesSearch {
+    pub(crate) text: String,
+    pub(crate) without: String,
+    pub(crate) options: SearchOptions,
 }
 
 impl gpui::EventEmitter<CrawlerEvent> for Crawler {}
@@ -383,6 +394,9 @@ pub struct Crawler {
     /// The lines `within` amounts to, when already known: the parent tab's
     /// matches, for the first search of a new tab.
     pub(crate) within_lines: Option<LineSet>,
+    /// Other files are open in the window: Search in all open files can
+    /// run (#11; set by the workspace).
+    pub(crate) other_files: bool,
     searching: bool,
     /// When the running search started, for the log.
     search_started: std::time::Instant,
@@ -614,6 +628,7 @@ impl Crawler {
             last_pattern: None,
             within: Vec::new(),
             within_lines: None,
+            other_files: false,
             searching: false,
             search_started: std::time::Instant::now(),
             current_line: 0,
@@ -981,7 +996,6 @@ impl Crawler {
             .update(cx, |f, _| f.toggle_marks([line], usize::MAX));
     }
 
-    #[cfg(test)]
     pub fn set_search_text(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.input
             .update(cx, |input, cx| input.set_value(text.to_owned(), window, cx));
@@ -1012,6 +1026,51 @@ impl Crawler {
             let focus = self.filtered.focus_handle(cx);
             window.focus(&focus, cx);
         }
+    }
+
+    /// Search in all open files (#11, klogg issue #41): searches here as
+    /// Search does, and asks the workspace to run the same search in the
+    /// other tabs.
+    pub(crate) fn search_all_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let text = self.search_text(cx);
+        if text.is_empty() || !self.other_files {
+            return;
+        }
+        let search = AllFilesSearch {
+            text,
+            without: self.exclusion(cx),
+            options: self.options,
+        };
+        self.start_search(window, cx);
+        cx.emit(CrawlerEvent::SearchAllFiles(search));
+    }
+
+    /// Runs the search of another tab's Search in all open files (#11): in
+    /// a new results tab, or replacing this tab's search (and what it
+    /// searched within, #20). A tab that hasn't searched yet uses its tab.
+    pub(crate) fn run_all_files_search(
+        &mut self,
+        search: &AllFilesSearch,
+        new_tab: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.options = search.options;
+        self.set_search_text(&search.text, window, cx);
+        self.show_exclude = !search.without.is_empty();
+        if self.show_exclude {
+            let without = search.without.clone();
+            self.exclude_input
+                .update(cx, |input, cx| input.set_value(without, window, cx));
+        }
+        let searched = self.last_pattern.is_some() || !self.within.is_empty();
+        if new_tab && searched {
+            self.keep_results = true;
+        } else {
+            self.within.clear();
+            self.within_lines = None;
+        }
+        self.start_search(window, cx);
     }
 
     fn clear_search(&mut self, cx: &mut Context<Self>) {
@@ -1768,18 +1827,26 @@ impl Crawler {
         let action_button: gpui::AnyElement = if self.searching {
             action_button.into_any_element()
         } else {
-            let within_off = !self.can_search_within(cx) || self.search_text(cx).is_empty();
+            let no_text = self.search_text(cx).is_empty();
+            let within_off = !self.can_search_within(cx) || no_text;
+            let all_off = !self.other_files || no_text;
             let focus = self.input.focus_handle(cx);
             DropdownButton::new("search-split")
                 .button(action_button)
                 .primary()
                 .small()
                 .dropdown_menu(move |menu, _, _| {
-                    menu.action_context(focus.clone()).menu_with_disabled(
-                        tr!("Search within results"),
-                        Box::new(SearchWithinResults),
-                        within_off,
-                    )
+                    menu.action_context(focus.clone())
+                        .menu_with_disabled(
+                            tr!("Search in all open files"),
+                            Box::new(SearchAllFiles),
+                            all_off,
+                        )
+                        .menu_with_disabled(
+                            tr!("Search within results"),
+                            Box::new(SearchWithinResults),
+                            within_off,
+                        )
                 })
                 .into_any_element()
         };
@@ -2240,6 +2307,11 @@ impl Render for Crawler {
             .on_action(cx.listener(|_, _: &EditSearchHistory, window, cx| {
                 saved_searches::edit_history(window, cx)
             }))
+            .on_action(
+                cx.listener(|this, _: &SearchAllFiles, window, cx| {
+                    this.search_all_files(window, cx)
+                }),
+            )
             .on_action(cx.listener(|this, _: &SearchWithinResults, window, cx| {
                 this.search_within_results(window, cx)
             }))

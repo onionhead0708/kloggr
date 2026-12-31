@@ -749,6 +749,13 @@ impl OptionsEditor {
                 cx,
             ))
             .child(self.check(
+                "all-files-new-tab",
+                tr!("Search in all open files opens new results tabs"),
+                o.search.all_files_new_tab,
+                |o, v| o.search.all_files_new_tab = v,
+                cx,
+            ))
+            .child(self.check(
                 "highlight",
                 tr!("Highlight matches"),
                 o.search.highlight_matches,

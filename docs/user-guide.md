@@ -200,10 +200,23 @@ text, boolean, Inverse). Enter in either field searches. Turning Exclude off
 hides the field and excludes nothing; its text stays for the next time.
 A results tab remembers its exclusion.
 
-### Search within results
+### Search in all open files
 
 The arrow on the right half of the **Search** button opens a menu with
-**Search within results**: it searches the current results tab's matches
+two more ways to search. **Search in all open files** runs the search in
+the search bar, with its options and exclusion, in every open tab of the
+window. The tab you are in searches as Search does. Each other tab shows
+its match count after its name (*…* while it searches), so you can see
+which files have it; the count goes when you show the tab. By default each
+other tab that has searched before keeps its search and gets a new results
+tab for this one. Turn off **Options > General > Search in all open files
+opens new results tabs** to replace each tab's current search instead. The
+command is greyed while one file is open or the search box is empty, and
+has no shortcut: Ctrl+Shift+F focuses the search box, as in klogg.
+
+### Search within results
+
+The same menu has **Search within results**: it searches the current results tab's matches
 for the text in the search box, and shows what it finds in a new tab, like
 `grep Timeout | grep orders`. For example, search `Timeout`, then type
 `orders` and choose Search within results: the new tab, *Find "orders" in
