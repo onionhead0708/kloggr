@@ -79,7 +79,7 @@ Architecture: $debarch
 Maintainer: kloggr developers
 Installed-Size: $size
 Depends: $depends
-Recommends: mesa-vulkan-drivers | vulkan-icd, fonts-dejavu-core | fonts-noto-core
+Recommends: mesa-vulkan-drivers | vulkan-icd, fonts-dejavu-core | fonts-noto-core, fonts-noto-cjk
 Section: utils
 Priority: optional
 Description: fast viewer for very large log files

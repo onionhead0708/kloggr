@@ -22,7 +22,11 @@ use gpui::SharedString;
 use kloggr_core::i18n::{Catalog, choose};
 
 /// Catalogs built into the app: `include_str!("../locales/<tag>.toml")`.
-pub const BUILT_IN: &[&str] = &[];
+/// The Chinese catalogs are drafts (#78), named so in the language list.
+pub const BUILT_IN: &[&str] = &[
+    include_str!("../locales/zh-CN.toml"),
+    include_str!("../locales/zh-TW.toml"),
+];
 
 /// The folder of the configuration folder with extra catalogs.
 pub const FOLDER: &str = "translations";
@@ -323,6 +327,52 @@ mod tests {
                     "placeholder {name:?} in {m:?}"
                 );
                 rest = &rest[end + 1..];
+            }
+        }
+    }
+
+    #[test]
+    fn chinese_catalogs_are_built_in_as_drafts() {
+        let names: Vec<(String, String)> = available(None)
+            .into_iter()
+            .map(|c| (c.language, c.name))
+            .collect();
+        assert_eq!(
+            names,
+            [
+                ("zh-CN".to_owned(), "简体中文 (draft)".to_owned()),
+                ("zh-TW".to_owned(), "繁體中文 (draft)".to_owned()),
+            ]
+        );
+    }
+
+    #[test]
+    fn built_in_catalogs_are_complete() {
+        // Every message translated, with the same placeholders: a new
+        // message needs an entry in each catalog (docs/translating.md).
+        fn placeholders(s: &str) -> Vec<&str> {
+            let mut names: Vec<&str> = s
+                .split('{')
+                .skip(1)
+                .filter_map(|p| p.split_once('}').map(|(name, _)| name))
+                .collect();
+            names.sort_unstable();
+            names
+        }
+        for text in BUILT_IN {
+            let catalog = Catalog::parse(text).unwrap();
+            assert_eq!(catalog.len(), MESSAGES.len(), "{}", catalog.language);
+            for m in MESSAGES.iter() {
+                let t = catalog
+                    .get(m)
+                    .unwrap_or_else(|| panic!("{}: no {m:?}", catalog.language));
+                assert!(!t.is_empty(), "{}: empty {m:?}", catalog.language);
+                assert_eq!(
+                    placeholders(t),
+                    placeholders(m),
+                    "{}: {m:?}",
+                    catalog.language
+                );
             }
         }
     }

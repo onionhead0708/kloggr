@@ -131,6 +131,9 @@ pub fn fill(template: &str, args: &[(&str, &dyn std::fmt::Display)]) -> String {
     out
 }
 
+/// Script and region subtags of Traditional, then Simplified Chinese.
+const CHINESE_SCRIPTS: [[&str; 4]; 2] = [["hant", "tw", "hk", "mo"], ["hans", "cn", "sg", "my"]];
+
 /// The catalog among `catalogs` for the language `wanted` (a BCP 47 tag,
 /// any case, `_` or `-`): the same tag, else the same language without its
 /// region (`"zh-TW"` finds `"zh"`, `"de"` finds `"de-DE"`). `None` for
@@ -143,19 +146,39 @@ pub fn choose<'a>(catalogs: &'a [Catalog], wanted: &str) -> Option<&'a Catalog> 
     if wanted.is_empty() || primary(&wanted) == "en" {
         return None;
     }
+    let script_or_region = wanted.split('-').skip(1).collect::<Vec<_>>();
+    let parts_of = |tag: &str| {
+        norm(tag)
+            .split('-')
+            .skip(1)
+            .map(str::to_owned)
+            .collect::<Vec<_>>()
+    };
     catalogs
         .iter()
         .find(|c| norm(&c.language) == wanted)
         .or_else(|| {
             // zh-Hant-TW / zh-TW should prefer a Traditional catalog.
-            let script_or_region = wanted.split('-').skip(1).collect::<Vec<_>>();
             catalogs.iter().find(|c| {
-                let tag = norm(&c.language);
-                primary(&tag) == primary(&wanted)
-                    && tag
-                        .split('-')
-                        .skip(1)
-                        .any(|part| script_or_region.contains(&part))
+                primary(&norm(&c.language)) == primary(&wanted)
+                    && parts_of(&c.language)
+                        .iter()
+                        .any(|part| script_or_region.contains(&part.as_str()))
+            })
+        })
+        .or_else(|| {
+            // Chinese by script (#78): Hong Kong and Macau write Traditional
+            // Chinese like Taiwan, Singapore and Malaysia Simplified like
+            // the mainland.
+            let group = CHINESE_SCRIPTS
+                .iter()
+                .find(|g| script_or_region.iter().any(|p| g.contains(p)))?;
+            (primary(&wanted) == "zh").then_some(())?;
+            catalogs.iter().find(|c| {
+                primary(&norm(&c.language)) == "zh"
+                    && parts_of(&c.language)
+                        .iter()
+                        .any(|part| group.contains(&part.as_str()))
             })
         })
         .or_else(|| {
@@ -235,7 +258,21 @@ name = "Deutsch"
         assert_eq!(pick("zh-CN"), Some("zh-CN"));
         assert_eq!(pick("zh_TW"), Some("zh-TW"));
         assert_eq!(pick("zh-Hant-TW"), Some("zh-TW"));
-        assert_eq!(pick("zh-HK"), Some("zh-CN"), "first of the language");
+        assert_eq!(pick("zh-HK"), Some("zh-TW"), "Traditional");
+        assert_eq!(pick("zh_HK.UTF-8"), Some("zh-TW"));
+        assert_eq!(pick("zh-MO"), Some("zh-TW"));
+        assert_eq!(pick("zh-Hant"), Some("zh-TW"));
+        assert_eq!(pick("zh-Hant-HK"), Some("zh-TW"));
+        assert_eq!(pick("zh-Hans"), Some("zh-CN"));
+        assert_eq!(pick("zh-SG"), Some("zh-CN"), "Simplified");
+        assert_eq!(pick("zh_CN.UTF-8"), Some("zh-CN"));
+        assert_eq!(pick("zh"), Some("zh-CN"), "first of the language");
+        let simplified = [catalog("zh-CN")];
+        assert_eq!(
+            choose(&simplified, "zh-HK").map(|c| c.language.as_str()),
+            Some("zh-CN"),
+            "better than English"
+        );
         assert_eq!(pick("pt-BR"), Some("pt"));
         assert_eq!(pick("en-US"), None);
         assert_eq!(pick("fr"), None);

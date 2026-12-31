@@ -116,11 +116,15 @@ owner before that part is built; record the answer on the issue.
 - New search bar icons are SVGs in `icons.rs` (`ExtraIcons`). Compare them with the
   neighbouring buttons: the Follow and Next separator icons looked alike and were redrawn
   in #131.
-- Translations (#78, once #141 merges): `locales/drafts/*.toml` must list every message of the template
-  (test `draft_catalogs_are_complete`), so a new `tr!` string also needs a zh-CN and a
-  zh-TW entry (marked `# new`), or a built-in catalog once they ship. OpenCC (`pip install
-  opencc`, config `s2twp`) gives a first zh-TW from zh-CN; then fix the Taiwan terms
-  listed in `docs/translations-review-zh.md` (in Taiwan 列 is a row: columns are 欄).
+- Translations: every built-in catalog (`locales/zh-CN.toml`, `zh-TW.toml`, drafts) must
+  list every message of the template (test `built_in_catalogs_are_complete`), so a new
+  `tr!` string also needs a zh-CN and a zh-TW entry (marked `# new`), using the terms of
+  `docs/translations/zh-review.md`. OpenCC (`pip install opencc`, config `s2twp`) gives a
+  first zh-TW from zh-CN; then put in the Taiwan terms and fix its over-conversions (隻 for
+  只, 臺 for 台; 著色 and 於 are right). In Taiwan 列 is a row: columns are 欄.
+- Review files for the owner: an `.xlsx` (`pip install openpyxl`), not a CSV: Excel opens
+  a CSV without a UTF-8 BOM as the wrong encoding. Keep `docs/translations/zh-review.xlsx`
+  in step with the catalogs when terms change.
 - Check visible behaviour and shortcuts in the real app under Xvfb (`CLAUDE.md`, Visual
   check), including `xdotool windowfocus` before testing modifier keys.
 
@@ -152,8 +156,8 @@ PR description as held or rejected.
   (REST can't upload images to a PR). Delete the branch once the PRs are reviewed.
 - A change asked for after its PR merged goes in a new small PR from master.
 - Put the PR and each issue it implements in the next release's milestone: the open one with
-  the lowest version, now v0.6.0 (`-F milestone=2`; see "Milestone" in `CLAUDE.md`, and check
-  the list if a release has happened since).
+  the lowest version, now v0.7.0 (`-F milestone=3`; see "Milestone" in `CLAUDE.md` for the
+  high-effort rule, and check the list if a release has happened since).
 - PR to `master` with a `Closes #N` line per implemented issue, an outcome table (each
   issue: done, held or rejected, and what changed) and what was checked. Don't merge it.
 - Comment on each implemented issue (see "Closing an issue" in `CLAUDE.md`): what was

@@ -50,6 +50,8 @@ bottom one, the *filtered view*, shows the result of the search typed in the
 bar between them. Lines that match are listed in file order and get a bullet
 in the margin of both views.
 
+![The main window: the file at the top, the lines matching ERROR|WARN below, and the overview bar on the right](screenshots/main-window.png)
+
 The status line at the bottom shows the file's name (hover over it for the
 full path), size, modification time, number of lines and encoding, or the progress of indexing, searching and
 saving. On the right it shows where the selection is (the line, and the
@@ -287,6 +289,8 @@ it isn't found. Counting stops at 10000 occurrences ("3 of 10000+"); change
 the limit in **Options > General > Quick find > Count up to**, or
 run a search to see them all.
 
+![Quick find for "timeout", at the second of 80 occurrences](screenshots/quick-find.png)
+
 ### The overview bar
 
 The bar at the right of the main view shows where the matches (red) and marks
@@ -480,6 +484,8 @@ or to tell kinds of events apart. They are grouped in *sets*. The check box
 before each set in **Tools > Highlighters…** turns it on for every file
 (Space toggles the selected set). Several sets can be on.
 
+![The Highlighters dialog with the built-in "Log levels" set](screenshots/highlighters.png)
+
 **Tools > Highlighters** and the **Highlighters** submenu of the log view's
 context menu choose the sets of the current file only: check or uncheck
 sets there, **None** turns them all off for this file, and **Default** goes
@@ -614,9 +620,21 @@ style's own colour. Settings that only apply when another is on (the log
 levels, extracting without asking, the watch interval) are greyed out while
 it is off.
 
-kloggr's interface is in English; translations can be added as catalogs in
-the configuration folder's `translations` folder and chosen under
-**Options > General > Language** (see `docs/translating.md` in the source).
+**Options > View > Style** chooses light or dark colours, or **System** to
+follow the desktop's appearance:
+
+![The dark style, with the boolean search "PaymentClient" and not "authorized"](screenshots/dark-style.png)
+
+kloggr's interface is in English, Simplified Chinese or Traditional Chinese,
+chosen under **Options > General > Language** (from the next start). The
+Chinese translations are drafts, shown as "简体中文 (draft)" and
+"繁體中文 (draft)": improvements are welcome (`docs/translating.md` in the
+source). Other languages can be added as catalogs in the configuration
+folder's `translations` folder. With
+**System** chosen, a Chinese system finds the catalog of its script: Hong
+Kong, Macau and `zh-Hant` use Traditional Chinese, Singapore and `zh-Hans`
+Simplified Chinese. Chinese text needs a CJK font: on Linux, install
+`fonts-noto-cjk` (the `.deb` package recommends it).
 
 Settings are kept in `settings.toml` in kloggr's configuration folder
 (`~/.config/kloggr` on Linux, `%APPDATA%\kloggr\config` on Windows,

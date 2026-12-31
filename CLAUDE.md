@@ -90,6 +90,7 @@ cargo run -p kloggr-grep --release -- -n PATTERN FILE  # command-line search (--
 scripts/package-linux.sh         # tarball, .deb (and AppImage with appimagetool) in target/package/
 scripts/package-windows.sh       # Windows .zip and .msi (Git Bash on Windows, WiX 5); CI runs it
 scripts/package-macos.sh         # macOS universal .dmg (on a Mac); CI runs it
+scripts/screenshots.sh           # docs/screenshots/ from the release build under Xvfb (README, user guide, built into Help)
 ```
 
 ### Visual check (headless)
@@ -116,6 +117,12 @@ check new shortcuts in the real app too (see `docs/decisions/20261110-070215-col
   join several with `convert a.png b.png -append all.png`.
 - Use a fresh `KLOGGR_CONFIG_DIR` in the scratchpad; a second `kloggr <file>` launched with
   the same dir passes the file to the running window (single instance).
+- The screenshots in `docs/screenshots/` are built into the app for Help > Documentation
+  (`help::SCREENSHOTS`, shown as `data:` URLs). After a visible change to what they show,
+  run `scripts/screenshots.sh` again and check the pictures; a new one needs an entry in
+  `SCREENSHOTS` (a test checks the guide, the README and the folder agree).
+- Menus under Xvfb: `click` on a menu title doesn't open it; use `mousemove`, then
+  `mousedown 1` and `mouseup 1` with short sleeps, for the title and for the item.
 
 ## Lessons (GPUI, tests, GitHub)
 
@@ -169,17 +176,28 @@ check new shortcuts in the real app too (see `docs/decisions/20261110-070215-col
     `gh api -X PATCH repos/OWNER/REPO/issues/N -f status="In progress"`. Projects v2 and
     `users/...` endpoints are refused; don't use labels as a stand-in.
   - Milestone: every new PR, and each issue it implements or fixes, goes in the next release's
-    milestone: the open milestone with the lowest version, now **v0.6.0 (number 2)**. Look it up
-    with `gh api repos/OWNER/REPO/milestones --jq '.[]|[.number,.title]|@tsv'` and set it with
-    `-X PATCH .../issues/N -F milestone=2` (PRs are issues too). After a release, close its
-    milestone, move its open issues to a new one for the next version, and update this line.
-    - **Low- and medium-effort** work goes in the lowest open milestone: now v0.6.0, and after
-      the v0.6.0 release, whichever is then the lowest open one.
-    - **High-effort** issues target **v0.7.0 (number 3)** (`gh api repos/OWNER/REPO/milestones/3`).
-      A high-effort issue and its PR go in it only once the issue is closed, never when it's
-      planned or started.
-    - **#83** (screenshots in the README and user guide) waits until the high-effort work is
-      done, since the screens will change. It has no milestone until then.
+    milestone: the open milestone with the lowest version, now **v0.7.0 (number 3)** (v0.6.0
+    was released on 2026-12-30). Look it up with
+    `gh api repos/OWNER/REPO/milestones --jq '.[]|[.number,.title]|@tsv'` and set it with
+    `-X PATCH .../issues/N -F milestone=3` (PRs are issues too). After a release, close its
+    milestone, move its open issues to the next one, and update this line.
+    - **Low- and medium-effort** work goes in the lowest open milestone, now v0.7.0.
+    - **High-effort** issues also target **v0.7.0 (number 3)**. A high-effort issue and its PR
+      go in it only once the issue is closed, never when it's planned or started.
+    - The screenshots (#83, done) will change with the high-effort work: run
+      `scripts/screenshots.sh` again after a visible change (see Visual check).
+  - **Releasing** (v0.5.0, v0.6.0): bump `version` in the root `Cargo.toml` (and `Cargo.lock`
+    with `cargo update -w`) in a "Release X.Y.Z" PR, merge it, then the owner pushes the
+    tag: a cloud session can't push tags or create, edit or publish releases (403). The
+    `v*` tag runs `release.yml`, which publishes the packages with generated notes; write
+    the notes in a file for the owner to paste over them. Then close the milestone and
+    update the Milestone line above.
+  - **Rulesets** (since 2026-12-31): `master` can't be deleted or force-pushed, and every
+    change goes through a pull request (0 approvals, so a PR opened as the owner can be
+    merged with `gh api -X PUT .../pulls/N/merge -f merge_method=merge`; no status checks
+    are required, since CI skips docs-only PRs and macOS runners are scarce). `v*` tags
+    can't be deleted or force-pushed: a wrong release tag is fixed with a new version, not
+    by moving the tag. Repository admins bypass both.
   - Open a PR with `gh api repos/OWNER/REPO/pulls -f title=… -f head=… -f base=master
     -F body=@file.md`; close as not planned with `-f state=closed -f state_reason=not_planned`.
 - **CI**: the `other (macos-15)` job sometimes never gets a runner (queued 15 min, then
@@ -298,7 +316,7 @@ Gaps found by comparing kloggr 0.2.0 with klogg's shortcuts, menus, options, com
 - [x] Log file with a verbosity level (klogg `-l/--log`, `-d/--debug`, Options > Advanced logging)
 
 Optional:
-- [x] Translations (klogg ships Simplified and Traditional Chinese): the framework only (`tr!`, TOML catalogs, Options > General > Language, `docs/translating.md`); no catalog ships yet
+- [x] Translations (klogg ships Simplified and Traditional Chinese): the framework (`tr!`, TOML catalogs, Options > General > Language, `docs/translating.md`), and zh-CN and zh-TW catalogs shipped as drafts (#78)
 - [x] ~~Minimize to tray (klogg `view.minimizeToTray`)~~: not done, no GPUI tray API and GTK on Linux (`docs/decisions.md`)
 - [x] Font bold and antialiasing options (klogg `mainFont.bold`, `mainFont.antialiasing`): Bold font, and Text smoothing System/Subpixel/Grayscale (`docs/decisions.md`)
 - [x] Mouse wheel modifiers: Alt + wheel scrolls sideways as in klogg, Shift + wheel too; no page-per-notch wheel (`docs/decisions.md`)
