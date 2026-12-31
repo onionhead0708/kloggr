@@ -872,7 +872,8 @@ impl Crawler {
         &self.filter
     }
 
-    #[cfg(test)]
+    /// The search's state, "259 matches found": shown in the status bar
+    /// (#147).
     pub fn info(&self) -> &SearchInfo {
         &self.info
     }
@@ -1788,7 +1789,15 @@ impl Crawler {
                             this.suggestion_key(event, window, cx)
                         }),
                     )
-                    .child(Input::new(&self.input).small())
+                    // A pattern that doesn't parse: red, the message is in
+                    // the status bar (#147).
+                    .child(
+                        Input::new(&self.input)
+                            .small()
+                            .when(self.info.error, |input| {
+                                input.border_color(cx.theme().danger).focus_bordered(false)
+                            }),
+                    )
                     .children(self.render_suggestions(cx)),
             )
             .child(self.history_button(cx))
@@ -1959,14 +1968,7 @@ fn matches_text(n: usize) -> String {
 impl Render for Crawler {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
-        let (border, danger, muted_fg) = (theme.border, theme.danger, theme.muted_foreground);
-        let info = (!self.info.text.is_empty()).then(|| {
-            div()
-                .px_2()
-                .text_sm()
-                .text_color(if self.info.error { danger } else { muted_fg })
-                .child(self.info.text.clone())
-        });
+        let border = theme.border;
         let bottom = div()
             .size_full()
             .flex()
@@ -1975,7 +1977,6 @@ impl Render for Crawler {
             .border_color(border)
             .child(self.render_search_bar(window, cx))
             .children(self.render_exclude_row(cx))
-            .children(info)
             .children(self.render_results_tabs(cx))
             .child(div().flex_1().min_h_0().child(self.filtered.clone()));
         div()
