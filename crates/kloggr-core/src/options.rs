@@ -230,6 +230,15 @@ pub struct Search {
     pub context_before: usize,
     /// Lines shown after each match, like `grep -A`.
     pub context_after: usize,
+    /// Whole records (#16): each match shows the multi-line record it is
+    /// in. The search bar's default, changed there for the current search;
+    /// not in klogg, off by default.
+    pub whole_records: bool,
+    /// The regular expression a record's first line matches (by default, a
+    /// line starting with a date).
+    pub record_start: String,
+    /// A record is cut after this many lines.
+    pub record_lines: usize,
 }
 
 /// The context lines a search can show before or after each match.
@@ -264,6 +273,9 @@ impl Default for Search {
             quickfind_count_limit: QUICKFIND_COUNT_LIMIT,
             context_before: 0,
             context_after: 0,
+            whole_records: false,
+            record_start: crate::search::records::DEFAULT_RECORD_START.to_owned(),
+            record_lines: crate::search::records::DEFAULT_RECORD_LINES,
         }
     }
 }
@@ -597,6 +609,8 @@ mod tests {
         assert!(o.general.run_restored_searches);
         assert!(o.general.new_matches_title_mark && o.general.new_matches_attention);
         assert!(o.search.all_files_new_tab);
+        assert!(!o.search.whole_records);
+        assert_eq!(o.search.record_lines, 1000);
         assert!(!o.view.mark_lines && o.view.mark_color.is_none());
         assert!(o.view.selection_color.is_none());
         assert!(o.view.view_background.is_none() && o.view.view_foreground.is_none());

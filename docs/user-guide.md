@@ -173,7 +173,7 @@ characters where they are drawn.
 
 Type a pattern in the search bar and press Enter. From left to right, as in
 klogg, the bar has: the menu of the lines shown below (see Marks), the
-context lines (see below), the option buttons, **Filters**, the search box with its recent searches, **✕**
+context lines and **Whole records** (see below), the option buttons, **Filters**, the search box with its recent searches, **✕**
 (clear the search box; the results stay), **Search** with its drop-down
 arrow (Stop while a search runs) and **Pin**; then kloggr's **Exclude** button, **Follow** and the
 three separator buttons (see Live files). The buttons are icons; each one's
@@ -244,6 +244,44 @@ while following a file; the match count and the overview bar count only the
 matches. With **Marks** shown alone there is no context. Empty is 0. The
 fields start from **Options > General > Context lines**, apply to every
 results tab of the file, and are not saved with the file or the session.
+
+### Whole records
+
+Many logs write one event over several lines: a line starting with a date,
+then lines without one, such as a stack trace. Tick **Whole records**, after
+the context fields, and each match shows its whole *record* in the filtered
+view: from the line starting with a date to the next such line.
+
+```
+2026-12-30 11:02:44,120 ERROR [worker-2] Order 4471 failed      ● the match
+java.lang.IllegalStateException: stock is negative for item 88    dimmed
+    at com.example.orders.Stock.take(Stock.java:52)               dimmed
+Caused by: java.sql.SQLException: deadlock detected               dimmed
+2026-12-30 11:02:44,301 INFO  [worker-2] Order 4472 placed       next record
+```
+
+It works both ways: searching `deadlock` shows the same record from its
+first line. The other lines of a record are drawn dimmed, like context lines,
+and the status bar adds how many lines the results show ("1 match found
+(4 lines)"); the match count counts the matching lines only. While following
+a file, new lines that continue the last record are added to it.
+
+- **Options > General > Record start** is the regular expression a record's
+  first line matches. The default, `^\d{4}-\d\d-\d\d[ T]\d\d:\d\d`, is
+  a line starting with a date such as `2026-12-30 11:02` or
+  `2026-12-30T11:02`. For other logs, for example: `^\[\d{4}-\d\d-\d\d`
+  for `[2026-12-30 …]`, `^[A-Z][a-z]{2} [ \d]\d \d\d:` for syslog's
+  `Dec 30 11:02:44`, `^\d\d-\d\d \d\d:\d\d` for Android logcat.
+- **Longest record** (1,000 lines by default) cuts a record there.
+- A line with no record start in the 1,000 lines before it, or past the
+  cut, is shown alone; in a file where no line matches the record start,
+  Whole records changes nothing.
+- The search pattern still matches one line at a time: `Exception.*deadlock`
+  doesn't match across the lines of a record (search either word), and
+  highlighters colour line by line.
+- The box applies to every results tab of the file and starts from
+  **Options > General > Whole records**, off by default; like the context
+  fields, it is not saved with the file.
 
 The search pattern's matches are highlighted in light blue in both views
 (quick find's in yellow); **Options > General > Match highlight colour**
@@ -674,7 +712,8 @@ it. Ctrl+N adds a tab; the text of the current tab has the keyboard focus.
   the next start; see below), check for new
   versions once a week, write a log file (and how detailed), the default search options, match highlighting and
   its colour, search history size, the context lines before and after each
-  match for new files (empty is 0), and quick find options.
+  match for new files (empty is 0), Whole records with its record start and
+  longest record (see Searching), and quick find options.
 - **View**: font (family, chosen from the installed fonts with the
   monospaced ones first; size; bold), text smoothing (the system's
   choice, subpixel or grayscale, for every window), overview bar, line
