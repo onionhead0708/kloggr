@@ -292,6 +292,19 @@ check new shortcuts in the real app too (see `docs/decisions/20261110-070215-col
   in conflict: merge master into each (no rebase), keep both sides, regenerate the template
   (never merge it by hand), and run fmt, clippy and the tests before pushing. Decision
   files don't conflict: `docs/decisions.md` has no list of them since 2027-01-01.
+  A branch from before then brings its old list back on a clean merge: take master's
+  (`git checkout origin/master -- docs/decisions.md`), or the decisions test fails.
+- **A clean merge can still be wrong**: when master splits a function in two (#160 made
+  `close_tab` call a new `remove_tab`, shared with moving a tab), git puts a branch's
+  hunk in whichever half kept its context, with no conflict. #159's stdin capture
+  deletion landed in `remove_tab`, so moving a stdin tab would have ended its input.
+  After merging, grep for the branch's new code in functions that master changed, and
+  have a test that fails if it sits in the wrong one (`a_moved_stdin_tab_keeps_its_input`).
+  Two branches adding methods at the same place do conflict: keep both.
+- **Prompt answers come later**: a confirmation prompt's answer arrives after other
+  events may have changed the state (another tab's `share`, another kloggr's save).
+  Act on what the prompt showed: keep its ids and delete only those (Clear all, #167),
+  and test it by changing the state while the prompt is pending.
 - **Owner decisions relayed by another session**: auto mode may refuse to record them on
   GitHub (e.g. editing a triage comment to add a `**Decision (owner, …)**` line). Ask the
   owner in this session, or give the coordinator the exact text to add.
