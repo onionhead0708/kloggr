@@ -15,14 +15,16 @@ use gpui::{
     Pixels, Render, StatefulInteractiveElement, Styled, Subscription, Task, Window, actions, div,
     px,
 };
-use gpui_component::button::{Button, ButtonVariants};
+use gpui_component::button::{Button, ButtonVariants, DropdownButton};
 use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::menu::{DropdownMenu, PopupMenu};
 use gpui_component::resizable::{ResizableState, h_resizable, resizable_panel, v_resizable};
 use gpui_component::tab::{Tab, TabBar};
 use gpui_component::tooltip::Tooltip;
 use gpui_component::{ActiveTheme, Disableable, Icon, IconName, Sizable};
-use kloggr_core::search::{self, FilteredLines, Matcher, Pattern, SearchProgress, Visibility};
+use kloggr_core::search::{
+    self, FilteredLines, LineSet, Matcher, Pattern, SearchProgress, Visibility,
+};
 use kloggr_core::settings::{ColoredLine, FileContext, FrozenView, SavedSearch, SearchLimits};
 use kloggr_core::{Cancelled, Encoding, LogFile};
 
@@ -64,6 +66,7 @@ actions!(
         ClearSearchHistory,
         EditSearchHistory,
         SaveSearchAsFilter,
+        SearchWithinResults,
         EditPredefinedFilters,
     ]
 );
@@ -205,6 +208,13 @@ pub fn shortcuts() -> Vec<Shortcut> {
             DecreaseTopView,
         ),
         Shortcut::new(
+            "crawler.search_within_results",
+            msg!("Search within results"),
+            crawler,
+            &[],
+            SearchWithinResults,
+        ),
+        Shortcut::new(
             "mainwindow.freeze_main",
             msg!("Freeze columns in main view"),
             crawler,
@@ -275,6 +285,33 @@ pub struct SearchInfo {
     pub detail: Option<String>,
 }
 
+/// The lines a search within results scans (#20): `known` if given, else
+/// the lines in `range` that every search of `chain` matches, the first
+/// over the file and each next one within the lines before it.
+fn within_lines(
+    log: &LogFile,
+    known: Option<LineSet>,
+    chain: &[Matcher],
+    range: std::ops::Range<usize>,
+    cancel: &std::sync::atomic::AtomicBool,
+) -> Result<LineSet, Cancelled> {
+    if let Some(lines) = known {
+        return Ok(lines);
+    }
+    let Some((first, rest)) = chain.split_first() else {
+        return Ok(LineSet::new());
+    };
+    let mut lines = search::search_all(log, first, range, cancel)?;
+    for matcher in rest {
+        let mut next = LineSet::new();
+        search::search_lines(log, matcher, &lines, cancel, |_, found| {
+            next.append_sorted(found)
+        })?;
+        lines = next;
+    }
+    Ok(lines)
+}
+
 /// The gist of an error message, on one line: the regex crate's last line
 /// ("error: unclosed group").
 fn error_gist(message: &str) -> String {
@@ -339,6 +376,13 @@ pub struct Crawler {
     pub(crate) info: SearchInfo,
     /// The pattern of the last search started, re-run when a file is opened.
     pub(crate) last_pattern: Option<Pattern>,
+    /// Search within results (#20): the current tab searches only the
+    /// lines all of these match, outermost first; empty for the whole file.
+    /// A snapshot: auto-refresh doesn't add to it.
+    pub(crate) within: Vec<Pattern>,
+    /// The lines `within` amounts to, when already known: the parent tab's
+    /// matches, for the first search of a new tab.
+    pub(crate) within_lines: Option<LineSet>,
     searching: bool,
     /// When the running search started, for the log.
     search_started: std::time::Instant,
@@ -568,6 +612,8 @@ impl Crawler {
             options: SearchOptions::default(),
             info: SearchInfo::default(),
             last_pattern: None,
+            within: Vec::new(),
+            within_lines: None,
             searching: false,
             search_started: std::time::Instant::now(),
             current_line: 0,
@@ -954,7 +1000,9 @@ impl Crawler {
             self.new_results(window, cx);
         }
         let without = self.exclusion(cx);
-        self.results[self.current_results].title = results_title(&text, &without);
+        let parent = self.within.last().map(|p| p.text.clone());
+        self.results[self.current_results].title =
+            results_title(&text, &without, parent.as_deref());
         // klogg: `savedSearches_->addRecent`.
         SavedSearches::update(cx, |s| s.add_recent(&text));
         self.run(self.options.pattern(&text).without(without), cx);
@@ -1187,12 +1235,32 @@ impl Crawler {
         let (tx, rx) = async_channel::unbounded();
         let cancel = self.cancel.clone();
         let range = from.max(self.search_limits.start)..self.search_limits.end;
+        // Search within results (#20): the lines of the parent searches.
+        let within = (!self.within.is_empty()).then(|| {
+            let known = self.within_lines.take();
+            let chain: Vec<Matcher> = if known.is_some() {
+                Vec::new()
+            } else {
+                self.within
+                    .iter()
+                    .filter_map(|p| Matcher::new(p).ok())
+                    .collect()
+            };
+            (known, chain)
+        });
         background::spawn_blocking(
             "kloggr-search",
             move || {
-                let result = search::search(&log, &matcher, range, &cancel, |p, found| {
+                let send = |p, found: &[usize]| {
                     tx.send_blocking(SearchEvent::Batch(p, found.to_vec())).ok();
-                });
+                };
+                let result = match within {
+                    None => search::search(&log, &matcher, range, &cancel, send),
+                    Some((known, chain)) => within_lines(&log, known, &chain, range, &cancel)
+                        .and_then(|lines| {
+                            search::search_lines(&log, &matcher, &lines, &cancel, send)
+                        }),
+                };
                 tx.send_blocking(SearchEvent::Done(result)).ok();
             },
             cx,
@@ -1695,6 +1763,43 @@ impl Crawler {
                 .primary()
                 .on_click(cx.listener(|this, _, window, cx| this.start_search(window, cx)))
         };
+        // The split Search button (#20, #11): its drop-down has the other
+        // ways to search, joined to it with a thin line between the halves.
+        let action_button: gpui::AnyElement = if self.searching {
+            action_button.into_any_element()
+        } else {
+            let within_off = !self.can_search_within(cx) || self.search_text(cx).is_empty();
+            let focus = self.input.focus_handle(cx);
+            DropdownButton::new("search-split")
+                .button(action_button)
+                .primary()
+                .small()
+                .dropdown_menu(move |menu, _, _| {
+                    menu.action_context(focus.clone()).menu_with_disabled(
+                        tr!("Search within results"),
+                        Box::new(SearchWithinResults),
+                        within_off,
+                    )
+                })
+                .into_any_element()
+        };
+        let divider = cx.theme().primary_foreground.opacity(0.3);
+        let action_button = div()
+            .relative()
+            .flex_none()
+            .debug_selector(|| "search-split".into())
+            .child(action_button)
+            .when(!self.searching, |d| {
+                d.child(
+                    div()
+                        .absolute()
+                        .top(px(4.))
+                        .bottom(px(4.))
+                        .left(px(24.))
+                        .w(px(1.))
+                        .bg(divider),
+                )
+            });
         let empty = self.search_text(cx).is_empty();
         let clear = Button::new("clear-search")
             .icon(Lucide::X)
@@ -1965,8 +2070,10 @@ impl Drop for Crawler {
 
 /// A results tab's text: `Find "pattern"` (klogg's), with the Exclude
 /// field's text when there is one.
-pub(crate) fn results_title(text: &str, without: &str) -> String {
-    if without.is_empty() {
+/// A results tab's title: `Find "text"`, with its exclusion and, for a
+/// search within results (#20), the search it ran within.
+pub(crate) fn results_title(text: &str, without: &str, within: Option<&str>) -> String {
+    let title = if without.is_empty() {
         tr!("Find \"{text}\"", text = text).to_string()
     } else {
         tr!(
@@ -1975,6 +2082,12 @@ pub(crate) fn results_title(text: &str, without: &str) -> String {
             without = without
         )
         .to_string()
+    };
+    match within {
+        Some(parent) => {
+            tr!("{search} in \"{parent}\"", search = title, parent = parent).to_string()
+        }
+        None => title,
     }
 }
 
@@ -2126,6 +2239,9 @@ impl Render for Crawler {
             }))
             .on_action(cx.listener(|_, _: &EditSearchHistory, window, cx| {
                 saved_searches::edit_history(window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &SearchWithinResults, window, cx| {
+                this.search_within_results(window, cx)
             }))
             .on_action(cx.listener(|this, _: &SaveSearchAsFilter, window, cx| {
                 let text = this.search_text(cx);
@@ -3061,6 +3177,79 @@ mod tests {
             assert!(c.input.focus_handle(cx).is_focused(window));
         });
         assert_eq!(info(&crawler, cx).text, shown);
+    }
+
+    /// Search within results (#20): each search scans the matches of the
+    /// tab it was started from, in a new tab with the file's line numbers.
+    #[gpui::test]
+    fn search_within_results(cx: &mut TestAppContext) {
+        let log = TempLog::new("within", 30);
+        let (crawler, cx) = crawler(cx, &log);
+        let ignore_case = SearchOptions {
+            match_case: false,
+            ..SearchOptions::default()
+        };
+        let errors: Vec<usize> = (0..30).filter(|i| i % 3 != 2).collect();
+        assert_eq!(search(&crawler, cx, "error", ignore_case), errors);
+        let within = |text: &str, cx: &mut VisualTestContext| {
+            crawler.update_in(cx, |c, window, cx| {
+                assert!(c.can_search_within(cx));
+                c.set_search_text(text, window, cx);
+                c.search_within_results(window, cx);
+            });
+            cx.run_until_parked();
+            matches(&crawler, cx)
+        };
+        // "1" alone would also find "line 2 a.b"-style lines with a 1.
+        let ones: Vec<usize> = errors
+            .iter()
+            .copied()
+            .filter(|i| i.to_string().contains('1'))
+            .collect();
+        assert_eq!(within("line .*1", cx), ones);
+        crawler.update(cx, |c, _| c.options.match_case = true);
+        let upper: Vec<usize> = ones.iter().copied().filter(|i| i % 3 == 0).collect();
+        assert_eq!(within("ERROR", cx), upper);
+        let titles = |cx: &mut VisualTestContext| -> Vec<String> {
+            crawler.read_with(cx, |c, _| {
+                c.results.iter().map(|r| r.title.clone()).collect()
+            })
+        };
+        assert_eq!(
+            titles(cx),
+            [
+                "Find \"error\"",
+                "Find \"line .*1\" in \"error\"",
+                "Find \"ERROR\" in \"line .*1\""
+            ]
+        );
+        // The session keeps the searches each tab ran within.
+        let (saved, current) = crawler.read_with(cx, |c, _| c.saved_searches());
+        assert_eq!(current, 2);
+        let chain: Vec<&str> = saved[2].within.iter().map(|s| s.text.as_str()).collect();
+        assert_eq!(chain, ["error", "line .*1"]);
+        assert!(!saved[2].within[0].match_case);
+        assert!(saved[0].within.is_empty());
+        // Back to the first tab and again to the last: a new search there
+        // replaces the tab's own ("ERROR") and still searches within the
+        // searches above it, from the file (their lines aren't kept).
+        crawler.update_in(cx, |c, window, cx| c.show_results(0, window, cx));
+        crawler.update_in(cx, |c, window, cx| {
+            assert!(c.within.is_empty());
+            c.show_results(2, window, cx);
+        });
+        assert_eq!(
+            search(&crawler, cx, "line 1", SearchOptions::default()),
+            [1, 10, 12, 13, 15, 16, 18, 19]
+        );
+        assert_eq!(titles(cx)[2], "Find \"line 1\" in \"line .*1\"");
+        // Nothing to search within: an empty tab, or while searching.
+        crawler.update_in(cx, |c, window, cx| {
+            c.set_search_text("nothing here", window, cx);
+            c.start_search(window, cx);
+        });
+        cx.run_until_parked();
+        crawler.read_with(cx, |c, cx| assert!(!c.can_search_within(cx)));
     }
 
     #[gpui::test]

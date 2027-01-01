@@ -177,6 +177,10 @@ pub struct SavedSearch {
     pub regex: bool,
     pub inverse: bool,
     pub boolean: bool,
+    /// Search within results (#20): the searches this one searched within,
+    /// outermost first; empty for a search of the whole file.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub within: Vec<SavedSearch>,
 }
 
 impl Default for SavedSearch {
@@ -188,6 +192,7 @@ impl Default for SavedSearch {
             regex: true,
             inverse: false,
             boolean: false,
+            within: Vec::new(),
         }
     }
 }
@@ -633,6 +638,10 @@ mod tests {
                                 regex: false,
                                 inverse: true,
                                 boolean: true,
+                                within: vec![SavedSearch {
+                                    text: "login".into(),
+                                    ..SavedSearch::default()
+                                }],
                             },
                         ],
                         current_search: 1,

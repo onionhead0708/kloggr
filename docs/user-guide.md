@@ -174,8 +174,8 @@ characters where they are drawn.
 Type a pattern in the search bar and press Enter. From left to right, as in
 klogg, the bar has: the menu of the lines shown below (see Marks), the
 context lines (see below), the option buttons, **Filters**, the search box with its recent searches, **✕**
-(clear the search box; the results stay), **Search** (Stop while a search
-runs) and **Pin**; then kloggr's **Exclude** button, **Follow** and the
+(clear the search box; the results stay), **Search** with its drop-down
+arrow (Stop while a search runs) and **Pin**; then kloggr's **Exclude** button, **Follow** and the
 three separator buttons (see Live files). The buttons are icons; each one's
 tooltip names it. The
 option buttons choose how the pattern is read; a button that is on has a
@@ -199,6 +199,26 @@ a boolean expression, and works with any search (regular expression, plain
 text, boolean, Inverse). Enter in either field searches. Turning Exclude off
 hides the field and excludes nothing; its text stays for the next time.
 A results tab remembers its exclusion.
+
+### Search within results
+
+The arrow on the right half of the **Search** button opens a menu with
+**Search within results**: it searches the current results tab's matches
+for the text in the search box, and shows what it finds in a new tab, like
+`grep Timeout | grep orders`. For example, search `Timeout`, then type
+`orders` and choose Search within results: the new tab, *Find "orders" in
+"Timeout"*, lists the timeouts that mention orders, with their line numbers
+in the file. A click on one shows it in the main view, as for any result.
+Search within results again from that tab to narrow it further.
+
+The new tab is a snapshot. It doesn't change when the first tab's search
+changes, and auto-refresh doesn't add the lines appended to the file.
+Searching again in it (Enter) replaces its own search and still searches
+within the earlier ones. The session keeps it, with the searches it was
+made from. The command searches the matches only, not the context lines or
+marks, and is greyed while a search runs, when the tab has no matches, or
+when the search box is empty. It has no shortcut; one can be set in
+**Options > Shortcuts**.
 
 ### Context lines
 
