@@ -29,6 +29,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use gpui::prelude::FluentBuilder as _;
 use gpui::{
     App, Bounds, ClipboardItem, Context, CursorStyle, Element, ElementId, Entity, EventEmitter,
     FocusHandle, Focusable, Font, GlobalElementId, Hitbox, HitboxBehavior, Hsla,
@@ -1086,7 +1087,12 @@ impl LogView {
     /// Save to file / Save selected to file (klogg: `saveToFile`,
     /// `saveSelectedToFile`): the view's lines (in the filtered view, its
     /// rows) go to a file chosen in a dialog, written on a worker thread.
-    fn save_to_file(&mut self, selected: bool, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn save_to_file(
+        &mut self,
+        selected: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let (Some(log), Some(lines)) = (self.log.clone(), self.lines_to_save(selected, cx)) else {
             return;
         };
@@ -1603,37 +1609,56 @@ impl LogView {
     }
 
     fn selected_text(&self, line_numbers: bool, cx: &App) -> Option<String> {
+        self.text_of(&self.selection, line_numbers, cx)
+    }
+
+    fn text_of(&self, selection: &Selection, line_numbers: bool, cx: &App) -> Option<String> {
         let log = self.log.as_ref()?;
-        if self.selection.is_empty() {
+        if selection.is_empty() {
             return None;
         }
         Some(if self.filtered {
-            self.selection
-                .text_mapped(log, line_numbers, |r| self.line_of(r, cx))
+            selection.text_mapped(log, line_numbers, |r| self.line_of(r, cx))
         } else {
-            self.selection.text(log, line_numbers)
+            selection.text(log, line_numbers)
         })
     }
 
     /// About the size of the selected text, from the line index. Counts up
     /// to just past [`CopyLimits::max`] in the filtered view.
     fn selection_bytes(&self, cx: &App) -> u64 {
+        self.bytes_of(&self.selection, cx)
+    }
+
+    fn bytes_of(&self, selection: &Selection, cx: &App) -> u64 {
         let Some(log) = &self.log else { return 0 };
         if self.filtered {
-            self.selection
-                .byte_len_mapped(log, |r| self.line_of(r, cx), self.limits.max)
+            selection.byte_len_mapped(log, |r| self.line_of(r, cx), self.limits.max)
         } else {
-            self.selection.byte_len(log)
+            selection.byte_len(log)
         }
     }
 
-    /// klogg copies any selection at once, on the UI thread. Here a big one
-    /// asks first and is built on a worker thread; above
-    /// [`CopyLimits::max`] it isn't copied (`docs/decisions.md`).
     /// Selects every row (klogg: `selectAll`).
     pub(crate) fn select_all(&mut self, cx: &mut Context<Self>) {
         if let Some(last) = self.row_count(cx).checked_sub(1) {
             self.select(Selection::range(0, last), cx);
+        }
+    }
+
+    /// How many whole lines are selected; 0 for none or part of a line.
+    pub(crate) fn selected_lines(&self) -> usize {
+        self.selection
+            .lines()
+            .map_or(0, |r| r.end() - r.start() + 1)
+    }
+
+    /// Copies every row of the view, leaving the selection as it is: the
+    /// status bar's Export to clipboard (#147). Asks, and refuses, as Copy
+    /// does for a big selection.
+    pub(crate) fn copy_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(last) = self.row_count(cx).checked_sub(1) {
+            self.copy(Selection::range(0, last), false, window, cx);
         }
     }
 
@@ -1643,9 +1668,22 @@ impl LogView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let bytes = self.selection_bytes(cx);
+        self.copy(self.selection.clone(), line_numbers, window, cx);
+    }
+
+    /// klogg copies any selection at once, on the UI thread. Here a big one
+    /// asks first and is built on a worker thread; above
+    /// [`CopyLimits::max`] it isn't copied (`docs/decisions.md`).
+    fn copy(
+        &mut self,
+        selection: Selection,
+        line_numbers: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let bytes = self.bytes_of(&selection, cx);
         if bytes <= self.limits.ask {
-            if let Some(text) = self.selected_text(line_numbers, cx) {
+            if let Some(text) = self.text_of(&selection, line_numbers, cx) {
                 cx.write_to_clipboard(ClipboardItem::new_string(text));
             }
         } else if bytes > self.limits.max {
@@ -1659,7 +1697,7 @@ impl LogView {
         } else {
             let this = cx.entity().downgrade();
             window.open_alert_dialog(cx, move |alert, _, _| {
-                let this = this.clone();
+                let (this, selection) = (this.clone(), selection.clone());
                 alert
                     .title(tr!("Copy"))
                     .description(tr!(
@@ -1669,8 +1707,11 @@ impl LogView {
                     .show_cancel(true)
                     .ok_text(tr!("Copy"))
                     .on_ok(move |_, _, cx| {
-                        this.update(cx, |v, cx| v.copy_in_background(line_numbers, cx))
-                            .ok();
+                        let selection = selection.clone();
+                        this.update(cx, |v, cx| {
+                            v.copy_in_background(selection, line_numbers, cx)
+                        })
+                        .ok();
                         true
                     })
             });
@@ -1679,11 +1720,15 @@ impl LogView {
 
     /// Builds the selected text on a worker thread, then puts it on the
     /// clipboard.
-    fn copy_in_background(&mut self, line_numbers: bool, cx: &mut Context<Self>) {
-        let (Some(log), Some(rows)) = (self.log.clone(), self.selection.lines()) else {
+    fn copy_in_background(
+        &mut self,
+        selection: Selection,
+        line_numbers: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let (Some(log), Some(rows)) = (self.log.clone(), selection.lines()) else {
             return;
         };
-        let selection = self.selection.clone();
         let first = *rows.start();
         // The filtered view's rows are resolved here: the filter lives on
         // the UI thread.
@@ -2345,6 +2390,7 @@ impl LogView {
         let (focus, nothing_selected) = (this.focus.clone(), this.selection == Selection::None);
         let frozen = this.freeze.enabled;
         let wrapping = this.wrapping;
+        let filtered = this.filtered;
         let limited = this.search_limits != (0..usize::MAX);
         let selection_started = this.selection_start.is_some();
         let styles = Highlighters::color_label_styles(cx);
@@ -2431,13 +2477,17 @@ impl LogView {
                     nothing_selected || !selection_started,
                 )
             })
-            .submenu(tr!("Save"), window, cx, move |menu, _, _| {
-                menu.menu(tr!("Save to file…"), Box::new(SaveToFile))
-                    .menu_with_disabled(
-                        tr!("Save selected to file…"),
-                        Box::new(SaveSelectedToFile),
-                        nothing_selected,
-                    )
+            // The results view's are in the status bar's Export result
+            // (#147).
+            .when(!filtered, |menu| {
+                menu.submenu(tr!("Save"), window, cx, move |menu, _, _| {
+                    menu.menu(tr!("Save to file…"), Box::new(SaveToFile))
+                        .menu_with_disabled(
+                            tr!("Save selected to file…"),
+                            Box::new(SaveSelectedToFile),
+                            nothing_selected,
+                        )
+                })
             })
             .separator()
             .menu_with_check_and_disabled(
@@ -4082,13 +4132,48 @@ mod tests {
         view.update(cx, |v, cx| {
             v.selection = Selection::range(0, 1);
             assert_eq!(v.selection_bytes(cx), 12);
-            v.copy_in_background(true, cx);
+            v.copy_in_background(v.selection.clone(), true, cx);
         });
         cx.run_until_parked();
         assert_eq!(
             cx.read_from_clipboard().and_then(|c| c.text()).as_deref(),
             Some("2: b ERR\n4: d ERR")
         );
+    }
+
+    /// Export result's commands (#147): every row of the results, or the
+    /// selected lines, whatever the selection.
+    #[gpui::test]
+    fn copy_all_rows_keeps_the_selection(cx: &mut TestAppContext) {
+        let (_, cx) = open(cx, "unused2.log", "");
+        let path = temp_log("copyall.log", "a ERR\nb\nc ERR\nd ERR\n");
+        let log = Arc::new(LogFile::open(&path).unwrap());
+        std::fs::remove_file(path).unwrap();
+        let filter = cx.new(|_| FilteredLines::new());
+        filter.update(cx, |f, _| f.add_matches(&[0, 2, 3]));
+        let view = cx.new(|cx| {
+            let mut v = LogView::filtered(cx);
+            v.set_log(Some(log.clone()), cx);
+            v.set_filter(filter.clone(), cx);
+            v
+        });
+        let clipboard =
+            |cx: &mut VisualTestContext| cx.read_from_clipboard().and_then(|c| c.text());
+        cx.update(|window, cx| {
+            view.update(cx, |v, cx| {
+                assert_eq!(v.selected_lines(), 0);
+                v.selection = Selection::range(1, 2);
+                assert_eq!(v.selected_lines(), 2);
+                v.copy_all(window, cx);
+            })
+        });
+        assert_eq!(clipboard(cx).as_deref(), Some("a ERR\nc ERR\nd ERR"));
+        assert_eq!(
+            view.read_with(cx, |v, _| v.selection.clone()),
+            Selection::range(1, 2)
+        );
+        cx.update(|window, cx| view.update(cx, |v, cx| v.copy_selection(false, window, cx)));
+        assert_eq!(clipboard(cx).as_deref(), Some("c ERR\nd ERR"));
     }
 
     #[cfg(any(target_os = "linux", target_os = "freebsd"))]

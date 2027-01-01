@@ -57,7 +57,18 @@ full path), size, modification time, number of lines and encoding, or the progre
 saving. On the right it shows where the selection is (the line, and the
 column you clicked; for part of a line, how many characters are selected;
 for several lines, how many) and how long ago the file last changed
-("changed 12 s ago", for up to a day).
+("changed 12 s ago", for up to a day). Then come the search's count
+("259 matches found", or its progress) and **Export result ▾**, which gets
+the search results out:
+
+- **Export to clipboard** and **Export to file…** take every row of the
+  results view.
+- **Export selection to clipboard** and **Export selection to file…** take
+  only the selected lines; their labels say how many ("(7 lines)"). They are
+  greyed while nothing is selected.
+
+A pattern with an error turns the search box's border red, and the status
+line says what is wrong (hover over it for the whole message).
 
 ## Opening files
 
@@ -404,8 +415,9 @@ than 64 MiB asks first, and more than 1 GiB is refused.
 Right-click a line for more. A right click outside the selection selects the
 clicked line first; inside the selection it is kept.
 
-- **Save > Save to file** writes the visible lines of that view to a new file;
-  **Save selected to file** only the selected ones.
+- **Save > Save to file** (main view) writes the visible lines to a new file;
+  **Save selected to file** only the selected ones. In the results view, use
+  **Export result** in the status line.
 - **Add to search**, **Exclude from search** and **Replace search** change
   the search pattern with the selected text.
 - **Send to scratchpad** and **Replace scratchpad** copy the selection to the

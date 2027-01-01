@@ -263,11 +263,27 @@ impl SearchOptions {
     }
 }
 
-/// The line under the search bar (klogg: `searchInfoLine_`).
+/// The search's state, in the status bar (klogg: `searchInfoLine_`, under
+/// the search bar).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SearchInfo {
+    /// One line.
     pub text: String,
     pub error: bool,
+    /// The whole error message, for the tooltip: the regex crate's spans
+    /// several lines, with a caret under the place (#147).
+    pub detail: Option<String>,
+}
+
+/// The gist of an error message, on one line: the regex crate's last line
+/// ("error: unclosed group").
+fn error_gist(message: &str) -> String {
+    let last = message
+        .lines()
+        .map(str::trim)
+        .rfind(|l| !l.is_empty())
+        .unwrap_or_default();
+    last.strip_prefix("error: ").unwrap_or(last).to_owned()
 }
 
 enum SearchEvent {
@@ -872,7 +888,8 @@ impl Crawler {
         &self.filter
     }
 
-    #[cfg(test)]
+    /// The search's state, "259 matches found": shown in the status bar
+    /// (#147).
     pub fn info(&self) -> &SearchInfo {
         &self.info
     }
@@ -1139,9 +1156,14 @@ impl Crawler {
             Err(e) => {
                 self.last_pattern = None;
                 self.set_search_highlight(None, cx);
+                let message = e.to_string();
                 self.info = SearchInfo {
-                    text: tr!("Error in expression: {error}", error = e).to_string(),
+                    text: tr!("Error in expression: {error}", error = error_gist(&message))
+                        .to_string(),
                     error: true,
+                    detail: message
+                        .contains('\n')
+                        .then(|| tr!("Error in expression: {error}", error = message).to_string()),
                 };
                 cx.notify();
                 return;
@@ -1159,7 +1181,7 @@ impl Crawler {
         self.search_started = std::time::Instant::now();
         self.info = SearchInfo {
             text: tr!("Search in progress…").to_string(),
-            error: false,
+            ..SearchInfo::default()
         };
 
         let (tx, rx) = async_channel::unbounded();
@@ -1788,7 +1810,15 @@ impl Crawler {
                             this.suggestion_key(event, window, cx)
                         }),
                     )
-                    .child(Input::new(&self.input).small())
+                    // A pattern that doesn't parse: red, the message is in
+                    // the status bar (#147).
+                    .child(
+                        Input::new(&self.input)
+                            .small()
+                            .when(self.info.error, |input| {
+                                input.border_color(cx.theme().danger).focus_bordered(false)
+                            }),
+                    )
                     .children(self.render_suggestions(cx)),
             )
             .child(self.history_button(cx))
@@ -1959,14 +1989,7 @@ fn matches_text(n: usize) -> String {
 impl Render for Crawler {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
-        let (border, danger, muted_fg) = (theme.border, theme.danger, theme.muted_foreground);
-        let info = (!self.info.text.is_empty()).then(|| {
-            div()
-                .px_2()
-                .text_sm()
-                .text_color(if self.info.error { danger } else { muted_fg })
-                .child(self.info.text.clone())
-        });
+        let border = theme.border;
         let bottom = div()
             .size_full()
             .flex()
@@ -1975,7 +1998,6 @@ impl Render for Crawler {
             .border_color(border)
             .child(self.render_search_bar(window, cx))
             .children(self.render_exclude_row(cx))
-            .children(info)
             .children(self.render_results_tabs(cx))
             .child(div().flex_1().min_h_0().child(self.filtered.clone()));
         div()
@@ -2277,7 +2299,7 @@ mod tests {
             info(&crawler, cx),
             SearchInfo {
                 text: "10 matches found".into(),
-                error: false
+                ..SearchInfo::default()
             }
         );
         assert!(!crawler.read_with(cx, |c, _| c.is_searching()));
@@ -2329,6 +2351,9 @@ mod tests {
         let info = info(&crawler, cx);
         assert!(info.error, "{info:?}");
         assert!(info.text.starts_with("Error in expression: "), "{info:?}");
+        // One line in the status bar; the whole message in the tooltip.
+        assert_eq!(info.text, "Error in expression: unclosed group");
+        assert!(info.detail.unwrap().contains("a(b"));
 
         search(&crawler, cx, "ERROR", SearchOptions::default());
         assert!(search(&crawler, cx, "", SearchOptions::default()).is_empty());
