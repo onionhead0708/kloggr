@@ -207,6 +207,26 @@ const DARK: [(u8, u8, u8); 16] = [
 ];
 
 /// The colour drawn for `color`, on a dark or a light background.
+/// The colours `s` is drawn with, on a dark background or not (#44).
+/// Reverse video swaps them, the defaults included.
+pub fn colored_span(s: AnsiSpan, dark: bool) -> crate::highlight::Span {
+    let style = s.style;
+    let mut fore = style.fore.map(|c| to_color(c, dark));
+    let mut back = style.back.map(|c| to_color(c, dark));
+    if style.reverse {
+        let (text, background) = if dark {
+            (Color::rgb(0xe0, 0xe0, 0xe0), Color::rgb(0x1e, 0x1e, 0x1e))
+        } else {
+            (Color::rgb(0x20, 0x20, 0x20), Color::rgb(0xff, 0xff, 0xff))
+        };
+        (fore, back) = (Some(back.unwrap_or(background)), Some(fore.unwrap_or(text)));
+    }
+    crate::highlight::Span {
+        range: s.range,
+        colors: crate::highlight::Colors { fore, back },
+    }
+}
+
 pub fn to_color(color: AnsiColor, dark: bool) -> Color {
     let basic = |n: u8| {
         let (r, g, b) = if dark { DARK } else { LIGHT }[usize::from(n & 15)];

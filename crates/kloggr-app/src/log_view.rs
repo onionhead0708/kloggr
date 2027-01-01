@@ -470,7 +470,10 @@ const GUTTER_PAD: Pixels = px(8.);
 const BULLET_WIDTH: Pixels = px(11.);
 /// Lines longer than this (in bytes) get no quick-find highlights: finding
 /// them would decode the whole line on every frame.
-const MAX_HIGHLIGHT_LINE: usize = 256 << 10;
+const MAX_HIGHLIGHT_LINE: usize = kloggr_core::html_export::MAX_COLORED_LINE;
+/// The last Save to file or Export to file was HTML (#43): the next one
+/// suggests a `.html` name.
+static LAST_SAVE_HTML: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// klogg: `OverviewWidth`, `OverviewWidget::LINE_MARGIN`.
 const OVERVIEW_WIDTH: Pixels = px(27.);
 const OVERVIEW_MARGIN: Pixels = px(4.);
@@ -1105,14 +1108,25 @@ impl LogView {
             .extension()
             .map_or_else(String::new, |e| format!(".{}", e.to_string_lossy()));
         let what = if self.filtered { "filtered" } else { "saved" };
+        // HTML with the colours when the name ends in .html or .htm (#43):
+        // GPUI's save dialog has no file types. The last choice is offered
+        // again.
+        let ext = if LAST_SAVE_HTML.load(std::sync::atomic::Ordering::Relaxed) {
+            ".html".to_owned()
+        } else {
+            ext
+        };
         let name = format!("{stem}-{what}{ext}");
         let chosen = cx.prompt_for_new_path(&dir, Some(&name));
         cx.spawn_in(window, async move |this, cx| {
             let Ok(Ok(Some(path))) = chosen.await else {
                 return;
             };
+            let html = kloggr_core::html_export::is_html(&path);
+            LAST_SAVE_HTML.store(html, std::sync::atomic::Ordering::Relaxed);
             this.update_in(cx, |v, window, cx| {
-                v.start_save(log, path, lines, false, window, cx)
+                let html = html.then(|| v.html_coloring(cx));
+                v.start_save_as(log, path, lines, false, html, window, cx)
             })
             .ok();
         })
@@ -1176,6 +1190,57 @@ impl LogView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.start_save_as(log, path, lines, open, None, window, cx);
+    }
+
+    /// The colours an HTML export uses (#43): the view's highlighters,
+    /// color labels, ANSI colours, line colours and theme.
+    pub(crate) fn html_coloring(&self, cx: &App) -> kloggr_core::html_export::Coloring {
+        let rgb = |c: Hsla| {
+            let c = c.to_rgb();
+            let byte = |v: f32| (v.clamp(0., 1.) * 255.).round() as u8;
+            Color {
+                r: byte(c.r),
+                g: byte(c.g),
+                b: byte(c.b),
+                a: byte(c.a),
+            }
+        };
+        let colors = Preferences::view_colors(cx);
+        kloggr_core::html_export::Coloring {
+            highlighters: Highlighters::for_file(
+                self.log.as_deref().map(LogFile::path),
+                self.highlighter_sets.as_deref(),
+                cx,
+            ),
+            labels: self.labels_compiled.clone(),
+            ansi: (Preferences::get(cx).view.ansi == AnsiMode::Colors)
+                .then(|| cx.theme().mode.is_dark()),
+            color_lines: self.color_lines.clone(),
+            line_styles: Highlighters::color_line_styles(cx)
+                .iter()
+                .map(|s| s.colors())
+                .collect(),
+            page: Colors {
+                fore: Some(rgb(colors.text)),
+                back: Some(rgb(colors.background)),
+            },
+        }
+    }
+
+    /// Writes `lines` to `path`: as they are in the file, or with `html`
+    /// as an HTML page with those colours (#43).
+    #[allow(clippy::too_many_arguments)]
+    fn start_save_as(
+        &mut self,
+        log: Arc<LogFile>,
+        path: PathBuf,
+        lines: SaveLines,
+        open: bool,
+        html: Option<kloggr_core::html_export::Coloring>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         // The file is mapped: writing over it would pull it from under the
         // views.
         let same = |a: &Path, b: &Path| {
@@ -1204,15 +1269,26 @@ impl LogView {
                 let progress = |p| {
                     tx.send_blocking(SaveEvent::Progress(p)).ok();
                 };
+                let title = log
+                    .path()
+                    .file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .into_owned();
+                let write = |lines: &mut dyn Iterator<Item = usize>, count: usize| match &html {
+                    Some(coloring) => kloggr_core::html_export::write_html(
+                        &log, &target, lines, count, coloring, &title, &cancel, progress,
+                    ),
+                    None => log.save_lines(&target, lines, count, &cancel, progress),
+                };
                 let result = match lines {
                     SaveLines::Range(r) => {
                         let count = r.len();
-                        log.save_lines(&target, r, count, &cancel, progress)
+                        write(&mut r.into_iter(), count)
                     }
                     SaveLines::Rows(set, r) => {
                         let count = r.len();
-                        let lines = set.iter().skip(r.start).take(count);
-                        log.save_lines(&target, lines, count, &cancel, progress)
+                        write(&mut set.iter().skip(r.start).take(count), count)
                     }
                 };
                 tx.send_blocking(SaveEvent::Done(result)).ok();
@@ -3494,20 +3570,15 @@ fn colored_columns(
     let Some(text) = log.line_text(line) else {
         return (None, Vec::new());
     };
-    let mut found = highlighters.match_line(&text);
-    // ANSI colours (#44) under the highlighters; a whole-line highlighter
-    // replaces them.
-    if let Some(ansi) = ansi
-        && found.line.is_none()
-    {
-        let mut spans = kloggr_core::highlight::Spans::new();
-        spans.extend(log.ansi_spans(line).into_iter().map(|s| ansi.span(s)));
-        if !spans.is_empty() {
-            spans.extend(std::mem::take(&mut found.spans).into_vec());
-            found.spans = spans;
+    let ansi = ansi.map(|a| {
+        move || {
+            log.ansi_spans(line)
+                .into_iter()
+                .map(|s| a.span(s))
+                .collect()
         }
-    }
-    labels.add_matches(&text, &mut found.spans);
+    });
+    let found = kloggr_core::highlight::color_line(&text, highlighters, labels, ansi);
     let columns = text::column_ranges(&text, &found.spans.ranges());
     let spans = found
         .spans
@@ -3532,23 +3603,7 @@ struct AnsiColors {
 
 impl AnsiColors {
     fn span(self, s: kloggr_core::ansi::AnsiSpan) -> kloggr_core::highlight::Span {
-        use kloggr_core::ansi::to_color;
-        let style = s.style;
-        let mut fore = style.fore.map(|c| to_color(c, self.dark));
-        let mut back = style.back.map(|c| to_color(c, self.dark));
-        if style.reverse {
-            // The default colours, swapped.
-            let (text, background) = if self.dark {
-                (Color::rgb(0xe0, 0xe0, 0xe0), Color::rgb(0x1e, 0x1e, 0x1e))
-            } else {
-                (Color::rgb(0x20, 0x20, 0x20), Color::rgb(0xff, 0xff, 0xff))
-            };
-            (fore, back) = (Some(back.unwrap_or(background)), Some(fore.unwrap_or(text)));
-        }
-        kloggr_core::highlight::Span {
-            range: s.range,
-            colors: Colors { fore, back },
-        }
+        kloggr_core::ansi::colored_span(s, self.dark)
     }
 }
 
@@ -4367,6 +4422,31 @@ mod tests {
         cx.simulate_keystrokes("down shift-down");
         assert_eq!(save(true, cx), "line 0 word_0\nline 1 word_1\n");
         assert!(view.read_with(cx, |v, _| v.save_cancel.is_none()));
+        std::fs::remove_file(out).unwrap();
+    }
+
+    /// #43: saved as HTML, with the line colours and no line numbers.
+    #[gpui::test]
+    fn save_as_html(cx: &mut TestAppContext) {
+        let (view, cx) = open(cx, "save-html.log", &numbered(3));
+        let out =
+            std::env::temp_dir().join(format!("kloggr-view-{}-saved.html", std::process::id()));
+        view.update_in(cx, |v, window, cx| {
+            let mut lines = ColorLines::default();
+            lines.set([1], 0);
+            v.color_lines = Arc::new(lines);
+            let coloring = v.html_coloring(cx);
+            assert!(coloring.page.back.is_some());
+            let lines = v.lines_to_save(false, cx).unwrap();
+            let log = v.log.clone().unwrap();
+            v.start_save_as(log, out.clone(), lines, false, Some(coloring), window, cx);
+        });
+        cx.run_until_parked();
+        let html = std::fs::read_to_string(&out).unwrap();
+        assert!(html.contains("save-html.log</title>"), "{html}");
+        assert!(html.contains("<div>line 0 word_0</div>"), "{html}");
+        assert!(html.contains("background:"), "{html}");
+        assert!(html.contains("\">line 1 word_1</div>"), "{html}");
         std::fs::remove_file(out).unwrap();
     }
 
