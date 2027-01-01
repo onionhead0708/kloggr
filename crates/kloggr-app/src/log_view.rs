@@ -507,6 +507,12 @@ impl Layout {
 #[derive(Debug, Clone, Copy)]
 enum MouseGrab {
     Text(Drag),
+    /// Shift + right button pressed on the text (#51): a drag makes a
+    /// block, a click without one opens the context menu.
+    PendingBlock {
+        start: Position,
+        at: Point<Pixels>,
+    },
     /// Dragging a scrollbar thumb; offset of the grab point in the thumb.
     VThumb(Pixels),
     HThumb(Pixels),
@@ -515,6 +521,19 @@ enum MouseGrab {
     /// Dragging the frozen columns separator.
     Separator,
 }
+
+/// The block selection gestures (#51, owner's decision, following Sublime
+/// Text): Option + left button on macOS, Shift + right button elsewhere,
+/// and the middle button on macOS and Windows (on Linux it pastes).
+fn block_with_left(modifiers: &gpui::Modifiers) -> bool {
+    cfg!(target_os = "macos") && modifiers.alt && !modifiers.platform && !modifiers.shift
+}
+
+fn block_with_right(modifiers: &gpui::Modifiers) -> bool {
+    !cfg!(target_os = "macos") && modifiers.shift && !modifiers.control && !modifiers.alt
+}
+
+const BLOCK_WITH_MIDDLE: bool = cfg!(any(target_os = "macos", target_os = "windows"));
 
 pub struct LogView {
     focus: FocusHandle,
@@ -749,6 +768,15 @@ impl LogView {
             Selection::Portion { line, start, end } => {
                 Some((self.line_of(line, cx)?, 1, Some(start..end + 1)))
             }
+            // Several ranges: the first; a block: its whole lines.
+            Selection::Lines { .. } | Selection::Block { .. } => {
+                let rows = self.selection.ranges().into_iter().next()?;
+                let (first, last) = (
+                    self.line_of(*rows.start(), cx)?,
+                    self.line_of(*rows.end(), cx)?,
+                );
+                Some((first, last.saturating_sub(first) + 1, None))
+            }
         }
     }
 
@@ -979,6 +1007,22 @@ impl LogView {
             Selection::Range { start, end, .. } => {
                 tr!("{count} lines selected", count = end - start + 1).to_string()
             }
+            Selection::Lines { .. } => tr!(
+                "{count} lines selected",
+                count = self.selection.line_count()
+            )
+            .to_string(),
+            Selection::Block {
+                top,
+                bottom,
+                left,
+                right,
+            } => tr!(
+                "{lines} lines × {columns} columns selected",
+                lines = bottom - top + 1,
+                columns = right - left + 1
+            )
+            .to_string(),
             Selection::Portion {
                 line: row,
                 start,
@@ -1133,6 +1177,7 @@ impl LogView {
         let name = match &lines {
             SaveLines::Range(r) if r.len() == 1 => format!("{stem} line {}", r.start + 1),
             SaveLines::Range(r) => format!("{stem} lines {}-{}", r.start + 1, r.end),
+            SaveLines::Rows(_, r) if !self.filtered => format!("{stem} {} lines", r.len()),
             SaveLines::Rows(_, r) => format!("{stem} {} filtered lines", r.len()),
         };
         match crate::workspace::Workspace::temp_named("selection", &name, &ext) {
@@ -1149,6 +1194,26 @@ impl LogView {
     }
 
     fn lines_to_save(&self, selected: bool, cx: &App) -> Option<SaveLines> {
+        // Several ranges (#52): the set of their file lines.
+        if selected && let Selection::Lines { .. } = self.selection {
+            let mut lines = kloggr_core::search::LineSet::new();
+            match &self.filter {
+                Some(filter) if self.filtered => {
+                    let rows = filter.read(cx).rows();
+                    for r in self.selection.ranges() {
+                        let count = r.end() - r.start() + 1;
+                        lines.extend(rows.iter().skip(*r.start()).take(count));
+                    }
+                }
+                _ => {
+                    for r in self.selection.ranges() {
+                        lines.insert_range(r);
+                    }
+                }
+            }
+            let count = lines.len();
+            return Some(SaveLines::Rows(lines, 0..count));
+        }
         let rows = if selected {
             let r = self.selection.lines()?;
             *r.start()..r.end() + 1
@@ -1270,6 +1335,10 @@ impl LogView {
                 }
             }
             Selection::Portion { line, .. } => line,
+            Selection::Lines { .. } | Selection::Block { .. } => {
+                let rows = self.selection.lines()?;
+                if last { *rows.end() } else { *rows.start() }
+            }
         };
         self.line_of(row, cx)
     }
@@ -1345,10 +1414,10 @@ impl LogView {
     /// The file lines of the selection: every selected line, or the line of
     /// a selected portion.
     fn selected_file_lines(&self, cx: &App) -> Vec<usize> {
-        let Some(rows) = self.selection.lines() else {
-            return Vec::new();
-        };
-        (*rows.start()..=*rows.end())
+        self.selection
+            .ranges()
+            .into_iter()
+            .flatten()
             .filter_map(|row| self.line_of(row, cx))
             .collect()
     }
@@ -1356,10 +1425,7 @@ impl LogView {
     /// Emits a Color Lines change for the selected lines (#42), at most
     /// [`MAX_COLOR_LINES`] of them.
     fn color_lines_op(&mut self, op: LineOp, window: &mut Window, cx: &mut Context<Self>) {
-        let count = self
-            .selection
-            .lines()
-            .map_or(0, |rows| rows.end() - rows.start() + 1);
+        let count = self.selection.line_count();
         if op != LineOp::ClearAll && count > MAX_COLOR_LINES {
             let text = tr!(
                 "At most {max} lines can be coloured at once.",
@@ -1473,13 +1539,14 @@ impl LogView {
 
     /// Toggles marks on the selected lines (klogg: `markSelected`, `m`).
     fn mark_selection(&mut self, cx: &mut Context<Self>) {
-        let (Some(filter), Some(rows), Some(log)) =
-            (self.filter.clone(), self.selection.lines(), &self.log)
-        else {
+        let (Some(filter), Some(log)) = (self.filter.clone(), &self.log) else {
             return;
         };
         let line_count = log.line_count();
-        let lines: Vec<usize> = rows.filter_map(|r| self.line_of(r, cx)).collect();
+        let lines = self.selected_file_lines(cx);
+        if lines.is_empty() {
+            return;
+        }
         filter.update(cx, |f, cx| {
             f.toggle_marks(lines, line_count);
             cx.notify();
@@ -1797,6 +1864,10 @@ impl LogView {
         window.focus(&self.focus, cx);
         let Some(layout) = self.layout else { return };
         let at = event.position;
+        // The middle button only makes blocks, on the text.
+        if event.button != MouseButton::Left && !layout.text.contains(&at) {
+            return;
+        }
         if layout.overview.is_some_and(|o| o.contains(&at)) {
             self.grab = Some(MouseGrab::Overview);
             self.scroll_to_overview(at, &layout);
@@ -1828,7 +1899,25 @@ impl LogView {
             }
         } else if let Some(pos) = self.position_at(at, &layout, cx) {
             self.cursor = pos.line;
-            if event.modifiers.shift {
+            if event.button != MouseButton::Left || block_with_left(&event.modifiers) {
+                // A block (#51).
+                let (drag, selection) = Drag::start_block(pos);
+                self.dragged = false;
+                self.grab = Some(MouseGrab::Text(drag));
+                self.clicked = Some(pos);
+                self.select(selection, cx);
+            } else if event.modifiers.secondary() {
+                // Ctrl+click (Cmd+click on macOS, where Ctrl+click is the
+                // right click) adds or takes off a line (#52); with Shift,
+                // the lines from the last one clicked.
+                let selection = if event.modifiers.shift {
+                    self.selection.extended_with(pos.line)
+                } else {
+                    self.selection.toggled(pos.line)
+                };
+                self.select(selection, cx);
+                self.update_primary(cx);
+            } else if event.modifiers.shift {
                 self.select(self.selection.extended_to(pos.line), cx);
             } else if event.click_count == 2 {
                 if let Some(word) = self
@@ -1857,10 +1946,11 @@ impl LogView {
     /// selection it is kept. Runs before the menu is built.
     fn on_right_mouse_down(
         &mut self,
-        at: Point<Pixels>,
+        event: &MouseDownEvent,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let at = event.position;
         window.focus(&self.focus, cx);
         let Some(layout) = self.layout else { return };
         if !layout.text.contains(&at) {
@@ -1869,6 +1959,13 @@ impl LogView {
         let Some(pos) = self.position_at(at, &layout, cx) else {
             return;
         };
+        // Shift + right button (#51): the menu waits for the button's
+        // release, so that a drag can make a block instead.
+        if block_with_right(&event.modifiers) {
+            cx.stop_propagation();
+            self.grab = Some(MouseGrab::PendingBlock { start: pos, at });
+            return;
+        }
         let inside = self.selection.is_line_selected(pos.line)
             || self
                 .selection
@@ -1954,11 +2051,33 @@ impl LogView {
         let (Some(layout), Some(grab)) = (self.layout, self.grab.as_mut()) else {
             return;
         };
-        if event.pressed_button != Some(MouseButton::Left) {
+        let button = match grab {
+            MouseGrab::Text(drag) if drag.is_block() => event.pressed_button.is_some(),
+            MouseGrab::PendingBlock { .. } => event.pressed_button == Some(MouseButton::Right),
+            _ => event.pressed_button == Some(MouseButton::Left),
+        };
+        if !button {
             return;
         }
         let at = event.position;
+        if let MouseGrab::PendingBlock { start, .. } = *grab {
+            let Some(pos) = self.position_at(at, &layout, cx) else {
+                return;
+            };
+            if pos == start {
+                return;
+            }
+            let (drag, selection) = Drag::start_block(start);
+            self.cursor = start.line;
+            self.clicked = Some(start);
+            self.select(selection, cx);
+            self.grab = Some(MouseGrab::Text(drag));
+        }
+        let Some(grab) = self.grab.as_mut() else {
+            return;
+        };
         match grab {
+            MouseGrab::PendingBlock { .. } => {}
             MouseGrab::VThumb(offset) => {
                 let free = layout.vtrack.size.height - layout.vthumb.size.height;
                 if free > px(0.) {
@@ -2062,13 +2181,47 @@ impl LogView {
         }
     }
 
-    fn on_mouse_up(&mut self, event: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
+    fn on_mouse_up(&mut self, event: &MouseUpEvent, window: &mut Window, cx: &mut Context<Self>) {
+        // A block drag ends with its own button; a left grab with the left.
+        let ours = match &self.grab {
+            Some(MouseGrab::Text(drag)) if drag.is_block() => {
+                event.button != MouseButton::Left
+                    || block_with_left(&event.modifiers)
+                    || cfg!(target_os = "macos")
+            }
+            Some(MouseGrab::PendingBlock { .. }) => event.button == MouseButton::Right,
+            _ => event.button == MouseButton::Left,
+        };
+        if !ours {
+            return;
+        }
         match self.grab.take() {
-            Some(MouseGrab::Text(_)) => {
+            Some(MouseGrab::PendingBlock { at, .. }) => {
+                // Shift + right click without a drag: the context menu, as
+                // for a plain right click.
+                window.defer(cx, move |window, cx| {
+                    let down = MouseDownEvent {
+                        button: MouseButton::Right,
+                        position: at,
+                        modifiers: gpui::Modifiers::none(),
+                        click_count: 1,
+                        first_mouse: false,
+                    };
+                    window.dispatch_event(gpui::PlatformInput::MouseDown(down), cx);
+                    let up = MouseUpEvent {
+                        button: MouseButton::Right,
+                        position: at,
+                        modifiers: gpui::Modifiers::none(),
+                        click_count: 1,
+                    };
+                    window.dispatch_event(gpui::PlatformInput::MouseUp(up), cx);
+                });
+            }
+            Some(MouseGrab::Text(drag)) => {
                 self.update_primary(cx);
                 // Notes mode (#56): a selection made by dragging makes a
-                // note; a click on noted text selects its note.
-                if self.notes_mode {
+                // note; a click on noted text selects its note. Not blocks.
+                if self.notes_mode && !drag.is_block() {
                     if std::mem::take(&mut self.dragged) {
                         if let Some((first, count, cols)) = self.note_selection(cx) {
                             cx.emit(LogViewEvent::AddNote { first, count, cols });
@@ -3373,7 +3526,9 @@ impl Element for LogElement {
         let hitbox = frame.hitbox.clone();
         let view = self.view.clone();
         window.on_mouse_event(move |e: &MouseDownEvent, phase, window, cx| {
-            if phase.bubble() && e.button == MouseButton::Left && hitbox.is_hovered(window) {
+            let button = e.button == MouseButton::Left
+                || (e.button == MouseButton::Middle && BLOCK_WITH_MIDDLE);
+            if phase.bubble() && button && hitbox.is_hovered(window) {
                 view.update(cx, |v, cx| v.on_mouse_down(e, window, cx));
             }
         });
@@ -3383,7 +3538,7 @@ impl Element for LogElement {
         let view = self.view.clone();
         window.on_mouse_event(move |e: &MouseDownEvent, phase, window, cx| {
             if phase.bubble() && e.button == MouseButton::Right && hitbox.is_hovered(window) {
-                view.update(cx, |v, cx| v.on_right_mouse_down(e.position, window, cx));
+                view.update(cx, |v, cx| v.on_right_mouse_down(e, window, cx));
             }
         });
         let view = self.view.clone();
@@ -3394,7 +3549,7 @@ impl Element for LogElement {
         });
         let view = self.view.clone();
         window.on_mouse_event(move |e: &MouseUpEvent, phase, window, cx| {
-            if phase.bubble() && e.button == MouseButton::Left {
+            if phase.bubble() {
                 view.update(cx, |v, cx| v.on_mouse_up(e, window, cx));
             }
         });
@@ -3908,6 +4063,103 @@ mod tests {
         assert_eq!(status(cx).as_deref(), Some("Line 1, column 9, 11 selected"));
         cx.simulate_keystrokes("shift-down shift-down");
         assert_eq!(status(cx).as_deref(), Some("3 lines selected"));
+    }
+
+    /// #52: Ctrl+click adds a line or takes it off, Ctrl+Shift+click adds
+    /// the lines from the last one; Copy, Mark and Save selected take every
+    /// range.
+    #[gpui::test]
+    fn ctrl_click_selects_several_ranges(cx: &mut TestAppContext) {
+        let (view, cx) = open(cx, "ctrl-click.log", &numbered(20));
+        let l = layout(&view, cx);
+        let ctrl = Modifiers::secondary_key();
+        let ctrl_shift = Modifiers {
+            shift: true,
+            ..Modifiers::secondary_key()
+        };
+        cx.simulate_click(cell(&l, 1., 1.), Modifiers::none());
+        cx.simulate_click(cell(&l, 3., 1.), Modifiers::shift());
+        cx.simulate_click(cell(&l, 6., 1.), ctrl);
+        assert_eq!(selection(&view, cx).ranges(), vec![1..=3, 6..=6]);
+        cx.simulate_click(cell(&l, 8., 1.), ctrl_shift);
+        assert_eq!(selection(&view, cx).ranges(), vec![1..=3, 6..=8]);
+        // Taken off a range.
+        cx.simulate_click(cell(&l, 2., 1.), ctrl);
+        assert_eq!(selection(&view, cx).ranges(), vec![1..=1, 3..=3, 6..=8]);
+        let text = view
+            .read_with(cx, |v, cx| v.selected_text(false, cx))
+            .unwrap();
+        assert_eq!(
+            text,
+            "line 1 word_1\nline 3 word_3\nline 6 word_6\nline 7 word_7\nline 8 word_8"
+        );
+        let status = view.read_with(cx, |v, cx| v.position_status(cx));
+        assert_eq!(status.as_deref(), Some("5 lines selected"));
+        // Save selected: every range.
+        let out = std::env::temp_dir().join(format!("kloggr-view-{}-ranges", std::process::id()));
+        view.update_in(cx, |v, window, cx| {
+            let lines = v.lines_to_save(true, cx).unwrap();
+            let log = v.log.clone().unwrap();
+            v.start_save(log, out.clone(), lines, false, window, cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            std::fs::read_to_string(&out).unwrap(),
+            "line 1 word_1\nline 3 word_3\nline 6 word_6\nline 7 word_7\nline 8 word_8\n"
+        );
+        std::fs::remove_file(out).unwrap();
+        // A plain click: one line again.
+        cx.simulate_click(cell(&l, 5., 1.), Modifiers::none());
+        assert_eq!(selection(&view, cx), Selection::Line(5));
+        cx.simulate_click(cell(&l, 5., 1.), ctrl);
+        assert_eq!(selection(&view, cx), Selection::None);
+    }
+
+    /// #51: Shift + right button dragged makes a block, which Copy takes
+    /// column by column; a Shift + right click without a drag opens the
+    /// menu as a right click does.
+    #[cfg(not(target_os = "macos"))]
+    #[gpui::test]
+    fn shift_right_drag_selects_a_block(cx: &mut TestAppContext) {
+        let (view, cx) = open(cx, "block.log", &numbered(20));
+        let l = layout(&view, cx);
+        let shift = Modifiers::shift();
+        cx.simulate_mouse_down(cell(&l, 2., 5.), MouseButton::Right, shift);
+        cx.simulate_mouse_move(cell(&l, 4., 7.), MouseButton::Right, shift);
+        cx.simulate_mouse_up(cell(&l, 4., 7.), MouseButton::Right, shift);
+        cx.run_until_parked();
+        let block = Selection::Block {
+            top: 2,
+            bottom: 4,
+            left: 5,
+            right: 7,
+        };
+        assert_eq!(selection(&view, cx), block);
+        let text = view
+            .read_with(cx, |v, cx| v.selected_text(false, cx))
+            .unwrap();
+        assert_eq!(text, "2 w\n3 w\n4 w");
+        let status = view.read_with(cx, |v, cx| v.position_status(cx));
+        assert_eq!(status.as_deref(), Some("3 lines × 3 columns selected"));
+        // Other items (Mark, Color lines, Save selected) use its whole lines.
+        let lines = view.read_with(cx, |v, cx| v.selected_file_lines(cx));
+        assert_eq!(lines, [2, 3, 4]);
+        // A right click inside the block keeps it.
+        cx.simulate_mouse_down(cell(&l, 3., 6.), MouseButton::Right, Modifiers::none());
+        cx.simulate_mouse_up(cell(&l, 3., 6.), MouseButton::Right, Modifiers::none());
+        assert_eq!(selection(&view, cx), block);
+        cx.simulate_keystrokes("escape");
+        // A click without a drag: the menu, and the clicked line selected
+        // as for a plain right click outside the selection.
+        cx.simulate_mouse_down(cell(&l, 9., 1.), MouseButton::Right, shift);
+        cx.simulate_mouse_up(cell(&l, 9., 1.), MouseButton::Right, shift);
+        cx.run_until_parked();
+        assert_eq!(selection(&view, cx), Selection::Line(9));
+        let focus = view.read_with(cx, |v, _| v.focus.clone());
+        assert!(
+            !cx.update(|window, _| focus.is_focused(window)),
+            "the menu has the focus"
+        );
     }
 
     #[gpui::test]
