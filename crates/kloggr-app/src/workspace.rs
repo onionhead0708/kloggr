@@ -2418,7 +2418,18 @@ impl Workspace {
     /// Closes tab `index`; the next one, or else the previous one, becomes
     /// current (as in Qt's tab widget).
     fn close_tab(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(path) = self.tabs.get(index).map(|t| t.path.clone()) else {
+            return;
+        };
         self.remove_tab(index, window, cx);
+        // Closing standard input's tab ends the input (#71): the copy stops
+        // when its capture is gone, which closes the pipe. Here, not in
+        // `remove_tab`: a tab moved to another window keeps its input.
+        if kloggr_core::stdin::is_capture(&path) {
+            self.update_session(cx, |s| s.set_tab_name(&path, ""));
+            // Once the tab's views have let go of the file (Windows).
+            cx.defer(move |_| kloggr_core::stdin::remove(&path));
+        }
     }
 
     /// Takes tab `index` away (closed, or moved to another window); the
@@ -2427,17 +2438,8 @@ impl Workspace {
         if index >= self.tabs.len() {
             return;
         }
-        let closed = self.tabs.remove(index);
+        self.tabs.remove(index);
         self.update_other_files(cx);
-        // Closing standard input's tab ends the input (#71): the copy stops
-        // when its capture is gone, which closes the pipe.
-        if kloggr_core::stdin::is_capture(&closed.path) {
-            let path = closed.path.clone();
-            drop(closed);
-            self.update_session(cx, |s| s.set_tab_name(&path, ""));
-            // Once the tab's views have let go of the file (Windows).
-            cx.defer(move |_| kloggr_core::stdin::remove(&path));
-        }
         if self.tabs.is_empty() {
             self.active = 0;
             window.focus(&self.focus, cx);
@@ -4009,6 +4011,48 @@ mod tests {
         ws.update_in(cx, |ws, window, cx| ws.close_tab(0, window, cx));
         cx.run_until_parked();
         assert!(!plain.exists());
+    }
+
+    /// #71 / #66 review: a standard input tab moved to another window keeps
+    /// its capture (the input goes on) and its name; closing it there ends
+    /// the input.
+    #[gpui::test]
+    fn a_moved_stdin_tab_keeps_its_input(cx: &mut TestAppContext) {
+        use kloggr_core::instance::Capture;
+        let fx = Fixture::new("stdin-move");
+        let (ws, cx) = workspace(cx, fx.config());
+        let capture = kloggr_core::stdin::create_capture(&fx.dir).unwrap();
+        std::fs::write(&capture, "a\n").unwrap();
+        ws.update_in(cx, |ws, window, cx| {
+            ws.open_capture(
+                Capture {
+                    path: capture.clone(),
+                    name: Some("build".into()),
+                },
+                window,
+                cx,
+            )
+        });
+        wait_indexed(&ws, cx);
+        ws.update_in(cx, |ws, window, cx| {
+            ws.move_tab_to_window(0, None, window, cx)
+        });
+        cx.run_until_parked();
+        assert!(ws.read_with(cx, |ws, _| ws.tabs.is_empty()));
+        assert!(capture.exists(), "moving the tab doesn't end the input");
+        let ws2 = cx.update(|_, cx| MainWindows::live(cx).last().cloned().unwrap());
+        assert_eq!(
+            ws2.read_with(cx, |ws, _| ws.tab_label(&ws.tabs[0])),
+            "build"
+        );
+        let handle = ws2.read_with(cx, |ws, _| ws.window);
+        handle
+            .update(cx, |_, window, cx| {
+                ws2.update(cx, |ws, cx| ws.close_tab(0, window, cx))
+            })
+            .unwrap();
+        cx.run_until_parked();
+        assert!(!capture.exists(), "closing it in the new window does");
     }
 
     /// #71 review: closing a window while another stays open removes the
