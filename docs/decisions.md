@@ -27,6 +27,7 @@ changes, and say in the new one which entry it replaces.
 <!-- The list below is generated from docs/decisions/: don't edit it by hand. -->
 
 - [20270101-200000](decisions/20270101-200000-block-selection-and-ctrl-click-lines.md) Block selection and Ctrl+click lines
+- [20261231-130342](decisions/20261231-130342-new-matches-badge-title-mark-and-attention.md) New matches: a red tab dot, a status bar badge, a title mark and a request for attention
 - [20261229-170616](decisions/20261229-170616-import-from-klogg-reads-highlighters-filters-and-history.md) Import from klogg reads highlighters, filters and history, not options
 - [20261229-050000](decisions/20261229-050000-notes-on-lines.md) Notes on lines
 - [20261229-040000](decisions/20261229-040000-showing-part-of-a-file-open-last-and-clear-before.md) Showing part of a file: Open Last and Clear Before

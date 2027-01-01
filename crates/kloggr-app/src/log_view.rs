@@ -699,7 +699,7 @@ impl LogView {
         cx.notify();
     }
 
-    #[cfg(test)]
+    /// Whether the view tails the file: then new rows come into view.
     pub fn is_following(&self) -> bool {
         self.following
     }
