@@ -16,7 +16,6 @@ use gpui::{
     px,
 };
 use gpui_component::button::{Button, ButtonVariants, DropdownButton};
-use gpui_component::checkbox::Checkbox;
 use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::menu::{DropdownMenu, PopupMenu};
 use gpui_component::resizable::{ResizableState, h_resizable, resizable_panel, v_resizable};
@@ -43,7 +42,6 @@ use crate::shortcuts::Shortcut;
 use crate::{msg, tr};
 use kloggr_core::highlight::{ColorLabels, ColorLines};
 use kloggr_core::search::find::Direction;
-use kloggr_core::search::records::{DEFAULT_RECORD_START, Records};
 use kloggr_core::searches::{self as compose, Mode};
 
 actions!(
@@ -418,6 +416,9 @@ pub struct Crawler {
     /// Whole records (#16): each match shows its whole record. The search
     /// bar's box, like the context fields (not per file).
     pub(crate) whole_records: bool,
+    /// The record start and longest record shown last in this tab (#16).
+    pub(crate) record_values: Option<(String, usize)>,
+    pub(crate) records_popup: Option<crate::records_toggle::RecordsPopup>,
     /// Hide matching lines (#10).
     pub(crate) hide: crate::hide::Hide,
     pub(crate) _hide_subscription: Option<Subscription>,
@@ -683,6 +684,8 @@ impl Crawler {
             context_after,
             context: defaults,
             whole_records: Preferences::get(cx).search.whole_records,
+            record_values: None,
+            records_popup: None,
             hide: Default::default(),
             _hide_subscription: None,
             searched_skipping: None,
@@ -1891,18 +1894,6 @@ impl Crawler {
         cx.notify();
     }
 
-    /// How records are found, with Whole records on; the default record
-    /// start if the option's isn't a valid regular expression.
-    fn record_finder(&self, cx: &gpui::App) -> Option<Records> {
-        if !self.whole_records {
-            return None;
-        }
-        let search = &Preferences::get(cx).search;
-        Records::new(&search.record_start, search.record_lines)
-            .or_else(|_| Records::new(DEFAULT_RECORD_START, search.record_lines))
-            .ok()
-    }
-
     /// Finds the records of the matches already found, on a worker: Whole
     /// records was turned on after the search.
     fn fill_records(&mut self, cx: &mut Context<Self>) {
@@ -2000,29 +1991,6 @@ impl Crawler {
                 &self.context_after,
                 tr!("Lines shown after each match (like grep -A)"),
             ))
-    }
-
-    /// The Whole records box (#16), after the context fields.
-    fn whole_records_box(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .id("whole-records-box")
-            .flex_none()
-            .debug_selector(|| "whole-records".into())
-            .tooltip(|window, cx| {
-                Tooltip::new(tr!(
-                    "Show each match's whole record: from its line starting with a date to the next one, as with a stack trace (record start in Options > General)"
-                ))
-                .build(window, cx)
-            })
-            .child(
-                Checkbox::new("whole-records")
-                    .label(tr!("Whole records"))
-                    .checked(self.whole_records)
-                    .small()
-                    .on_click(cx.listener(|this, checked: &bool, _, cx| {
-                        this.set_whole_records(*checked, cx)
-                    })),
-            )
     }
 
     /// The Clear button: empties the search box and focuses it (klogg's
@@ -2159,7 +2127,7 @@ impl Crawler {
                     }),
             )
             .child(self.context_fields(cx))
-            .child(self.whole_records_box(cx))
+            .child(self.records_toggle(pressed, cx))
             .child(
                 option(
                     "match-case",
@@ -3643,6 +3611,98 @@ mod tests {
         crawler.update(cx, |c, cx| c.set_whole_records(false, cx));
         assert_eq!(rows(cx), [4, 7]);
         assert_eq!(info(&crawler, cx).text, "2 matches found");
+    }
+
+    /// The Whole records toggle (#16, 2027-01-01): a click while off opens
+    /// the popup, prefilled from the options, then from the values last
+    /// shown; a bad pattern or count can't be shown; Show records turns it
+    /// on with those values and searches again; a click while on turns it
+    /// off at once; Cancel changes nothing; Use as default writes Options.
+    #[gpui::test]
+    fn records_toggle_and_popup(cx: &mut TestAppContext) {
+        use crate::records_toggle::PopupError;
+        let log = TempLog::new("records-toggle", 0);
+        std::fs::write(
+            &log.0,
+            "== 1 start\nERROR one\n  detail\n== 2 next\nINFO two\n",
+        )
+        .unwrap();
+        let (crawler, cx) = crawler(cx, &log);
+        let rows = |cx: &mut VisualTestContext| -> Vec<usize> {
+            crawler.read_with(cx, |c, cx| c.filter().read(cx).rows().iter().collect())
+        };
+        let default = cx.read(|cx| crate::preferences::Preferences::get(cx).search.clone());
+        assert_eq!(search(&crawler, cx, "ERROR", SearchOptions::default()), [1]);
+        // Off: the popup opens with the defaults; nothing is on yet.
+        crawler.update_in(cx, |c, window, cx| c.click_records_toggle(window, cx));
+        crawler.read_with(cx, |c, cx| {
+            assert!(!c.whole_records && c.records_popup.is_some());
+            assert_eq!(
+                c.popup_values(cx),
+                Ok((default.record_start.clone(), default.record_lines))
+            );
+        });
+        // A bad pattern, then a bad count.
+        crawler.update_in(cx, |c, window, cx| {
+            c.fill_records_popup("(", "10", false, window, cx)
+        });
+        assert_eq!(
+            crawler.read_with(cx, |c, cx| c.popup_values(cx)),
+            Err(PopupError::Start)
+        );
+        crawler.update_in(cx, |c, window, cx| {
+            c.fill_records_popup("^==", "1", false, window, cx);
+            c.show_records(window, cx);
+        });
+        assert_eq!(
+            crawler.read_with(cx, |c, cx| c.popup_values(cx)),
+            Err(PopupError::Lines)
+        );
+        assert!(crawler.read_with(cx, |c, _| !c.whole_records));
+        // Cancel: nothing changes.
+        crawler.update(cx, |c, cx| c.close_records_popup(cx));
+        assert!(crawler.read_with(cx, |c, _| c.records_popup.is_none() && !c.whole_records));
+        // Show records: on, with this tab's values.
+        crawler.update_in(cx, |c, window, cx| {
+            c.click_records_toggle(window, cx);
+            c.fill_records_popup("^==", "10", false, window, cx);
+            c.show_records(window, cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(rows(cx), [0, 1, 2]);
+        crawler.read_with(cx, |c, cx| {
+            assert!(c.whole_records && c.records_popup.is_none());
+            assert_eq!(c.record_values(cx), ("^==".to_owned(), 10));
+        });
+        // The options are unchanged without Use as default.
+        assert_eq!(
+            cx.read(|cx| crate::preferences::Preferences::get(cx)
+                .search
+                .record_start
+                .clone()),
+            default.record_start
+        );
+        // A click while on turns it off, with no popup.
+        crawler.update_in(cx, |c, window, cx| c.click_records_toggle(window, cx));
+        assert!(crawler.read_with(cx, |c, _| !c.whole_records && c.records_popup.is_none()));
+        assert_eq!(rows(cx), [1]);
+        // Opened again: the values last shown; Use as default saves them.
+        crawler.update_in(cx, |c, window, cx| c.open_records_popup(window, cx));
+        assert_eq!(
+            crawler.read_with(cx, |c, cx| c.popup_values(cx)),
+            Ok(("^==".to_owned(), 10))
+        );
+        crawler.update_in(cx, |c, window, cx| {
+            c.fill_records_popup("^== ", "20", true, window, cx);
+            c.show_records(window, cx);
+        });
+        cx.run_until_parked();
+        let saved = cx.read(|cx| crate::preferences::Preferences::get(cx).search.clone());
+        assert_eq!(
+            (saved.record_start.as_str(), saved.record_lines),
+            ("^==", 20)
+        );
+        assert_eq!(rows(cx), [0, 1, 2]);
     }
 
     /// Search within results (#20): each search scans the matches of the

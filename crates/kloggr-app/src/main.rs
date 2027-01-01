@@ -24,6 +24,7 @@ mod options_dialog;
 mod part;
 mod preferences;
 mod quick_find;
+mod records_toggle;
 mod results;
 mod saved_searches;
 mod scratchpad;
