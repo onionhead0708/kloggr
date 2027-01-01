@@ -57,7 +57,18 @@ full path), size, modification time, number of lines and encoding, or the progre
 saving. On the right it shows where the selection is (the line, and the
 column you clicked; for part of a line, how many characters are selected;
 for several lines, how many) and how long ago the file last changed
-("changed 12 s ago", for up to a day).
+("changed 12 s ago", for up to a day). Then come the search's count
+("259 matches found", or its progress) and **Export result ▾**, which gets
+the search results out:
+
+- **Export to clipboard** and **Export to file…** take every row of the
+  results view.
+- **Export selection to clipboard** and **Export selection to file…** take
+  only the selected lines; their labels say how many ("(7 lines)"). They are
+  greyed while nothing is selected.
+
+A pattern with an error turns the search box's border red, and the status
+line says what is wrong (hover over it for the whole message).
 
 ## Opening files
 
@@ -362,6 +373,24 @@ with auto-refresh on, they are searched too. When a file is truncated,
 rewritten or rotated, kloggr indexes it again and drops the marks and
 search results. Checking at an interval looks at the file every second by default.
 
+You can tell what changed in a file you aren't looking at:
+
+- A tab in the background gets a blue dot when its file grows, and a **red
+  dot** when its auto-refreshed search finds new matches. Showing the tab
+  removes the dot.
+- The status bar says **● 3 new matches** (in red) when an auto-refresh finds
+  matches you haven't seen yet: in another tab, or while the results view is
+  scrolled away from its end. Click it to show the first of them in both
+  views. Matches that arrive while the results view shows its end, in the
+  active window, are counted as seen. A new search clears the count.
+- While the window is in the background, new matches put a **●** before
+  its title (shown in the taskbar and Alt+Tab), and the window asks for
+  attention once: the taskbar entry flashes, or the Dock icon bounces on
+  macOS. Both stop when the window is active again. Turn them off with
+  **Mark the window title** and **Flash the taskbar** in **Options >
+  General > New matches in the background**. Some Wayland desktops ignore
+  the request for attention.
+
 `f` (or the **Follow** button) follows the end of the file as it grows; the
 button shows whether the file is followed. While it is, each view stays at
 the end and shows the new lines. Scrolling one view up, or moving it to
@@ -394,8 +423,9 @@ than 64 MiB asks first, and more than 1 GiB is refused.
 Right-click a line for more. A right click outside the selection selects the
 clicked line first; inside the selection it is kept.
 
-- **Save > Save to file** writes the visible lines of that view to a new file;
-  **Save selected to file** only the selected ones.
+- **Save > Save to file** (main view) writes the visible lines to a new file;
+  **Save selected to file** only the selected ones. In the results view, use
+  **Export result** in the status line.
 - **Add to search**, **Exclude from search** and **Replace search** change
   the search pattern with the selected text.
 - **Send to scratchpad** and **Replace scratchpad** copy the selection to the
@@ -408,6 +438,11 @@ clicked line first; inside the selection it is kept.
   Options > Shortcuts.
 - **Selection > Set selection start** and **Set selection end** select a range
   of lines that is too long to drag.
+
+To copy lines that aren't next to each other, mark them (`m`, or a click in
+the margin), show only the marks in the filtered view (Alt+2, or the menu at
+the left of the search bar), select them there with Ctrl+A and copy with
+Ctrl+C.
 
 ## Edit menu
 
@@ -527,7 +562,20 @@ Alt+Down move, Ctrl+C and Ctrl+V copy and paste, Up and Down select.
 **Add built-in set** adds a copy of one of the sets that come with kloggr:
 *Log levels* (levels, timestamps, ids and quoted text, in the spirit of VS
 Code's log colouring), *syslog*, *HTTP access log* and *Stack traces* (Java
-and Python). The copy is yours to change. **Import from URL…** downloads a
+and Python). Four more colour each field of a common application log: the
+time, the thread or process, the level (by its value) and the logger or tag:
+
+- *logback / log4j*: `2026-12-31 10:00:01.120 [main] INFO  c.e.App - text`,
+  or log4j 2's default without the date;
+- *Python logging*: `2026-12-31 10:00:01,120 - app.db - ERROR - text`, or
+  the `WARNING:root:text` of `logging.basicConfig()`;
+- *Android logcat* (`threadtime`): `12-31 10:00:01.120  412  413 I Tag: text`;
+- *journalctl* (`short`, `short-precise` or `short-iso`):
+  `Dec 31 10:00:01 host systemd[1]: Started nginx.service.`, with systemd's
+  job results and the `-- Boot … --` lines.
+
+Turn them on in Tools > Highlighters once added; *Android logcat* also
+turns on by itself for files named `logcat…`. The copy is yours to change. **Import from URL…** downloads a
 file of sets (a klogg `.conf` export, kloggr's `highlighters.toml`, or copied
 sets) and adds the sets it holds; **Import…** reads the same formats from a
 file.
@@ -538,7 +586,8 @@ patterns on the file's full path, separated by `;`, such as
 colours even when the set is off in the menu, on top of the active sets;
 other files are not affected. `*` and `?` stay within a folder and `**`
 crosses folders, so a pattern on the name alone starts with `**/`. The
-built-in *syslog* and *HTTP access log* sets come with such patterns. In
+built-in *syslog*, *HTTP access log* and *Android logcat* sets come with such
+patterns. In
 **Tools > Highlighters**, these sets are marked "(by file name)" and are
 checked for matching files. Files
 extracted from an archive are matched by their path in the temporary folder,

@@ -21,7 +21,9 @@ use gpui::{
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::input::{Input, InputEvent, InputState};
-use gpui_component::menu::{AppMenuBar, ContextMenuExt, PopupMenu};
+use gpui_component::menu::{
+    AppMenuBar, ContextMenuExt, DropdownMenu as _, PopupMenu, PopupMenuItem,
+};
 use gpui_component::tab::{Tab as GuiTab, TabBar};
 use gpui_component::tooltip::Tooltip;
 use gpui_component::{ActiveTheme, Disableable, GlobalState, Sizable, WindowExt};
@@ -433,6 +435,9 @@ struct Tab {
     /// The file changed while the tab was in the background (klogg: the
     /// "new data" tab icon).
     new_data: bool,
+    /// Its search found new matches while it was in the background: a red
+    /// dot instead (#30; klogg: the "new filtered data" tab icon).
+    new_matches: bool,
     /// Stops the tab's indexing thread.
     cancel: Arc<AtomicBool>,
     _indexing: Option<Task<()>>,
@@ -531,6 +536,11 @@ pub struct Workspace {
     geometry: Option<WindowGeometry>,
     tabs: Vec<Tab>,
     active: usize,
+    /// New matches arrived while the window was in the background: `●`
+    /// before the title until it is active again (#30).
+    title_mark: bool,
+    /// The window asked for attention since it was last active (#30).
+    attention_asked: bool,
     /// In-window menu bar; `None` on macOS, which uses the native one.
     menu_bar: Option<Entity<AppMenuBar>>,
     /// Where the session is saved; `None` if there is no config directory.
@@ -591,6 +601,13 @@ impl Workspace {
         // the active window's.
         cx.observe_window_activation(window, |this, window, cx| {
             if window.is_window_active() {
+                // Seen: the title loses its mark (#30).
+                this.attention_asked = false;
+                if this.title_mark {
+                    this.title_mark = false;
+                    this.update_title(window);
+                    cx.notify();
+                }
                 let me = cx.entity().downgrade();
                 cx.default_global::<MainWindows>().last_active = Some(me);
                 this.reload_session(cx);
@@ -624,6 +641,8 @@ impl Workspace {
             geometry: Some(geometry_of(window)),
             tabs: Vec::new(),
             active: 0,
+            title_mark: false,
+            attention_asked: false,
             menu_bar: (!cfg!(target_os = "macos")).then(|| AppMenuBar::new(cx)),
             config_dir,
             session,
@@ -1509,6 +1528,9 @@ impl Workspace {
                             this.update_menus(cx);
                         }
                     }
+                    CrawlerEvent::NewMatches => {
+                        this.new_matches(&crawler, window, cx);
+                    }
                     CrawlerEvent::NewData => {
                         let active = this.crawler().cloned();
                         if let Some(tab) = this.tabs.iter_mut().find(|t| t.crawler == crawler)
@@ -1598,6 +1620,7 @@ impl Workspace {
             path,
             crawler,
             new_data: false,
+            new_matches: false,
             cancel,
             _indexing: Some(task),
             _events: events,
@@ -1719,6 +1742,7 @@ impl Workspace {
         self.active = index;
         self.error = None;
         tab.new_data = false;
+        tab.new_matches = false;
         let id = tab.crawler.entity_id();
         if self.mru_cycle.is_none() {
             self.mru.retain(|&m| m != id);
@@ -1735,10 +1759,163 @@ impl Workspace {
 
     /// The window's title: the current file, then the app's name.
     fn title(&self) -> String {
-        match self.tabs.get(self.active) {
+        let title = match self.tabs.get(self.active) {
             Some(tab) => format!("{} — kloggr", file_name(&tab.path)),
             None => "kloggr".into(),
+        };
+        if self.title_mark {
+            format!("● {title}")
+        } else {
+            title
         }
+    }
+
+    /// `crawler`'s auto-refreshed search found new matches (#30). Seen if
+    /// its tab is shown in the active window with the results view tailing;
+    /// otherwise the status bar counts them, a background tab gets a red
+    /// dot, and a background window marks its title and asks for attention
+    /// once (each an option).
+    fn new_matches(
+        &mut self,
+        crawler: &Entity<Crawler>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let shown = self.crawler() == Some(crawler);
+        let active = window.is_window_active();
+        if shown && active && crawler.read(cx).filtered.read(cx).is_following() {
+            crawler.update(cx, |c, _| c.new_matches = None);
+            return;
+        }
+        if !shown && let Some(tab) = self.tabs.iter_mut().find(|t| &t.crawler == crawler) {
+            tab.new_matches = true;
+        }
+        if !active {
+            let general = Preferences::get(cx).general.clone();
+            if general.new_matches_title_mark && !self.title_mark {
+                self.title_mark = true;
+                self.update_title(window);
+            }
+            if general.new_matches_attention && !self.attention_asked {
+                self.attention_asked = true;
+                window.request_attention();
+            }
+        }
+        cx.notify();
+    }
+
+    /// The search's state at the end of the status bar, "259 matches found"
+    /// (#147; klogg shows it above the results). An error in the pattern is
+    /// red, cut short with the whole message in its tooltip.
+    fn search_count(&self, cx: &App) -> Option<impl IntoElement + use<>> {
+        let crawler = self.crawler().filter(|_| self.error.is_none())?;
+        let info = crawler.read(cx).info().clone();
+        if info.text.is_empty() {
+            return None;
+        }
+        let text: SharedString = info.text.into();
+        let theme = cx.theme();
+        Some(
+            div()
+                .id("search-count")
+                .flex_none()
+                .max_w(px(420.))
+                .truncate()
+                .text_color(if info.error {
+                    theme.danger
+                } else {
+                    theme.muted_foreground
+                })
+                .child(text.clone())
+                .debug_selector(|| "search-count".into())
+                .when(info.error, |count| {
+                    let tip: SharedString = info.detail.map_or(text, Into::into);
+                    count.tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                }),
+        )
+    }
+
+    /// Export result ▾ at the end of the status bar (#147): the results
+    /// view's rows, or its selected lines, to the clipboard or a file.
+    fn export_button(&self, cx: &App) -> Option<impl IntoElement + use<>> {
+        let crawler = self.crawler().filter(|_| self.error.is_none())?;
+        let c = crawler.read(cx);
+        let view = c.filtered.clone();
+        let empty = c.filter.read(cx).row_count() == 0;
+        Some(
+            Button::new("export-result")
+                .label(tr!("Export result"))
+                .xsmall()
+                .ghost()
+                .dropdown_caret(true)
+                .disabled(empty)
+                .debug_selector(|| "export-result".into())
+                .dropdown_menu_with_anchor(gpui::Anchor::BottomRight, move |menu, _, cx| {
+                    let lines = view.read(cx).selected_lines();
+                    let count = match lines {
+                        0 => String::new(),
+                        1 => tr!(" (1 line)").to_string(),
+                        n => tr!(" ({count} lines)", count = n).to_string(),
+                    };
+                    let item = |label: String,
+                                f: fn(
+                        &mut log_view::LogView,
+                        &mut Window,
+                        &mut Context<log_view::LogView>,
+                    )| {
+                        let view = view.clone();
+                        PopupMenuItem::new(label).on_click(move |_, window, cx| {
+                            view.update(cx, |v, cx| f(v, window, cx))
+                        })
+                    };
+                    menu.item(item(tr!("Export to clipboard").to_string(), |v, w, cx| {
+                        v.copy_all(w, cx)
+                    }))
+                    .item(item(tr!("Export to file…").to_string(), |v, w, cx| {
+                        v.save_to_file(false, w, cx)
+                    }))
+                    .separator()
+                    .item(
+                        item(
+                            format!("{}{count}", tr!("Export selection to clipboard")),
+                            |v, w, cx| v.copy_selection(false, w, cx),
+                        )
+                        .disabled(lines == 0),
+                    )
+                    .item(
+                        item(
+                            format!("{}{count}…", tr!("Export selection to file")),
+                            |v, w, cx| v.save_to_file(true, w, cx),
+                        )
+                        .disabled(lines == 0),
+                    )
+                }),
+        )
+    }
+
+    /// The status bar's "● 3 new matches" (#30): shows the first one.
+    fn new_matches_badge(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        let crawler = self.crawler().filter(|_| self.error.is_none())?.clone();
+        let new = crawler.read(cx).new_matches?;
+        let text = if new.count == 1 {
+            tr!("● 1 new match")
+        } else {
+            tr!("● {count} new matches", count = new.count)
+        };
+        Some(
+            div()
+                .id("new-matches")
+                .flex_none()
+                .cursor_pointer()
+                .text_color(cx.theme().danger)
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .child(text)
+                .tooltip(|window, cx| {
+                    Tooltip::new(tr!("Show the first new match")).build(window, cx)
+                })
+                .on_click(move |_, _, cx| crawler.update(cx, |c, cx| c.show_new_matches(cx)))
+                .debug_selector(|| "new-matches".into()),
+        )
     }
 
     fn update_title(&self, window: &mut Window) {
@@ -2384,6 +2561,7 @@ impl Workspace {
         // The path tooltip would cover the menu's first item.
         let tooltips = !self.tab_menu_open(window, cx);
         let (accent, drop_bg) = (cx.theme().blue, cx.theme().drop_target);
+        let danger = cx.theme().danger;
         // klogg issue #383: no close buttons, against closing by mistake.
         let close_buttons = Preferences::get(cx).view.tab_close_buttons;
         let last = self.tabs.len() - 1;
@@ -2407,10 +2585,11 @@ impl Workspace {
                 .flex()
                 .items_center()
                 .gap_1()
-                .children(
-                    tab.new_data
-                        .then(|| div().size(px(6.)).rounded_full().bg(accent)),
-                )
+                .children((tab.new_matches || tab.new_data).then(|| {
+                    // Red for new matches, as klogg's icon (#30).
+                    let color = if tab.new_matches { danger } else { accent };
+                    div().size(px(6.)).rounded_full().bg(color)
+                }))
                 .child(self.tab_text(tab, cx))
                 .when(tooltips, |label| {
                     let path: SharedString = tab.path.display().to_string().into();
@@ -2885,7 +3064,10 @@ impl Render for Workspace {
                                 })
                             }),
                     )
-                    .child(div().flex_none().child(self.position_status(cx))),
+                    .children(self.new_matches_badge(cx))
+                    .child(div().flex_none().child(self.position_status(cx)))
+                    .children(self.search_count(cx))
+                    .children(self.export_button(cx)),
             )
     }
 }
@@ -4496,6 +4678,105 @@ mod tests {
                 .name()
         });
         assert_eq!(restored, "ISO-8859-15");
+    }
+
+    /// The search's count and Export result are in the status bar (#147).
+    #[gpui::test]
+    fn count_and_export_in_the_status_bar(cx: &mut TestAppContext) {
+        let fx = Fixture::new("export");
+        let a = fx.log("a.log", 5);
+        let (ws, cx) = workspace(cx, fx.config());
+        ws.update_in(cx, |ws, window, cx| ws.open(a.clone(), window, cx));
+        wait_indexed(&ws, cx);
+        let crawler = ws.read_with(cx, |ws, _| ws.tabs[0].crawler.clone());
+        let count = |cx: &mut VisualTestContext| {
+            ws.read_with(cx, |ws, cx| ws.tabs[0].crawler.read(cx).info().clone())
+        };
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("search-count").is_none(), "no search yet");
+        assert!(cx.debug_bounds("export-result").is_some());
+        crawler.update_in(cx, |c, window, cx| {
+            c.set_search_text("a.log [13]", window, cx);
+            c.start_search(window, cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(count(cx).text, "2 matches found");
+        assert!(cx.debug_bounds("search-count").is_some());
+        // An error: red in the status bar and around the search box.
+        crawler.update_in(cx, |c, window, cx| {
+            c.set_search_text("(", window, cx);
+            c.start_search(window, cx);
+        });
+        cx.run_until_parked();
+        assert!(count(cx).error);
+        assert!(cx.debug_bounds("search-count").is_some());
+    }
+
+    /// New matches of an auto-refreshed search (#30): a red dot on the
+    /// background tab, the status bar badge, and while the window is in the
+    /// background, a mark in its title.
+    #[gpui::test]
+    fn new_matches_are_shown(cx: &mut TestAppContext) {
+        let fx = Fixture::new("newmatches");
+        let (a, b) = (fx.log("a.log", 2), fx.log("b.log", 3));
+        let (ws, cx) = workspace(cx, fx.config());
+        for path in [&a, &b] {
+            ws.update_in(cx, |ws, window, cx| ws.open(path.clone(), window, cx));
+            wait_indexed(&ws, cx);
+        }
+        let crawler = ws.read_with(cx, |ws, _| ws.tabs[0].crawler.clone());
+        crawler.update_in(cx, |c, window, cx| {
+            c.options.auto_refresh = true;
+            c.set_search_text("ERROR", window, cx);
+            c.start_search(window, cx);
+        });
+        cx.run_until_parked();
+        cx.deactivate_window();
+        let append = |text: &[u8], cx: &mut VisualTestContext| {
+            use std::io::Write;
+            std::fs::OpenOptions::new()
+                .append(true)
+                .open(&a)
+                .unwrap()
+                .write_all(text)
+                .unwrap();
+            let tx = crawler.read_with(cx, |c, _| c.watch.changed.clone().unwrap());
+            tx.try_send(()).unwrap();
+            cx.run_until_parked();
+        };
+        // New lines without a match: the accent dot only.
+        append(b"fine\n", cx);
+        ws.read_with(cx, |ws, _| {
+            assert!(ws.tabs[0].new_data && !ws.tabs[0].new_matches);
+            assert!(!ws.title_mark);
+        });
+        append(b"ERROR one\nok\nERROR two\n", cx);
+        ws.read_with(cx, |ws, cx| {
+            assert!(ws.tabs[0].new_matches);
+            assert!(ws.title().starts_with("● b.log"), "{}", ws.title());
+            let new = ws.tabs[0].crawler.read(cx).new_matches.unwrap();
+            assert_eq!((new.first, new.count), (3, 2));
+        });
+        // Active again: the title loses its mark; the tab keeps its dot.
+        cx.update(|window, _| window.activate_window());
+        cx.run_until_parked();
+        ws.read_with(cx, |ws, _| {
+            assert!(!ws.title_mark && ws.tabs[0].new_matches);
+        });
+        // Shown: the dot goes, the badge stays until clicked.
+        cx.simulate_keystrokes("secondary-1");
+        cx.run_until_parked();
+        assert!(!ws.read_with(cx, |ws, _| ws.tabs[0].new_matches));
+        assert!(cx.debug_bounds("new-matches").is_some());
+        crawler.update(cx, |c, cx| c.show_new_matches(cx));
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("new-matches").is_none());
+        assert_eq!(crawler.read_with(cx, |c, _| c.current_line), 3);
+        // A new search starts afresh.
+        append(b"ERROR three\n", cx);
+        assert!(crawler.read_with(cx, |c, _| c.new_matches.is_some()));
+        crawler.update_in(cx, |c, window, cx| c.start_search(window, cx));
+        assert!(crawler.read_with(cx, |c, _| c.new_matches.is_none()));
     }
 
     #[gpui::test]

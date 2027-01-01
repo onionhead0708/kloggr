@@ -93,6 +93,14 @@ pub struct TogglePredefinedFilterGroup {
 
 pub(crate) const CONTEXT: &str = "Crawler";
 
+/// Matches found in appended lines since the user last looked (#30).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct NewMatches {
+    /// The file line of the first one.
+    pub first: usize,
+    pub count: usize,
+}
+
 /// The names of [`Visibility`]'s entries, for the translation template.
 #[cfg_attr(not(test), allow(dead_code))]
 pub(crate) const VISIBILITY_LABELS: [&str; 3] =
@@ -263,11 +271,27 @@ impl SearchOptions {
     }
 }
 
-/// The line under the search bar (klogg: `searchInfoLine_`).
+/// The search's state, in the status bar (klogg: `searchInfoLine_`, under
+/// the search bar).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SearchInfo {
+    /// One line.
     pub text: String,
     pub error: bool,
+    /// The whole error message, for the tooltip: the regex crate's spans
+    /// several lines, with a caret under the place (#147).
+    pub detail: Option<String>,
+}
+
+/// The gist of an error message, on one line: the regex crate's last line
+/// ("error: unclosed group").
+fn error_gist(message: &str) -> String {
+    let last = message
+        .lines()
+        .map(str::trim)
+        .rfind(|l| !l.is_empty())
+        .unwrap_or_default();
+    last.strip_prefix("error: ").unwrap_or(last).to_owned()
 }
 
 enum SearchEvent {
@@ -280,6 +304,9 @@ enum SearchEvent {
 pub enum CrawlerEvent {
     /// The file changed on disk and was reloaded: its tab shows it.
     NewData,
+    /// An auto-refreshed search found matches in appended lines (#30;
+    /// klogg: `newFilteredData`, the tab's red icon).
+    NewMatches,
     /// The frozen columns of a view changed: remember them for the file.
     FrozenChanged,
     /// Indexing progress or follow mode changed: update the status line and
@@ -360,6 +387,9 @@ pub struct Crawler {
     search_covers: (usize, usize),
     /// The running search only adds the lines appended to the file.
     updating: bool,
+    /// Matches an auto-refresh found since the user last looked (#30): the
+    /// status bar's "● N new matches".
+    pub(crate) new_matches: Option<NewMatches>,
     /// Marks from the session, set once the file is loaded (klogg:
     /// `savedMarkedLines_`).
     pending_marks: Vec<u64>,
@@ -567,6 +597,7 @@ impl Crawler {
             searched: None,
             search_covers: (0, 0),
             updating: false,
+            new_matches: None,
             pending_marks: Vec::new(),
             pending_searches: None,
             pending_limits: None,
@@ -865,7 +896,8 @@ impl Crawler {
         &self.filter
     }
 
-    #[cfg(test)]
+    /// The search's state, "259 matches found": shown in the status bar
+    /// (#147).
     pub fn info(&self) -> &SearchInfo {
         &self.info
     }
@@ -1119,6 +1151,7 @@ impl Crawler {
         self.updating = update.is_some();
         let from = update.unwrap_or(0);
         if !self.updating {
+            self.new_matches = None;
             self.searched = None;
             self.filter.update(cx, |f, cx| {
                 f.clear_matches();
@@ -1131,9 +1164,14 @@ impl Crawler {
             Err(e) => {
                 self.last_pattern = None;
                 self.set_search_highlight(None, cx);
+                let message = e.to_string();
                 self.info = SearchInfo {
-                    text: tr!("Error in expression: {error}", error = e).to_string(),
+                    text: tr!("Error in expression: {error}", error = error_gist(&message))
+                        .to_string(),
                     error: true,
+                    detail: message
+                        .contains('\n')
+                        .then(|| tr!("Error in expression: {error}", error = message).to_string()),
                 };
                 cx.notify();
                 return;
@@ -1151,7 +1189,7 @@ impl Crawler {
         self.search_started = std::time::Instant::now();
         self.info = SearchInfo {
             text: tr!("Search in progress…").to_string(),
-            error: false,
+            ..SearchInfo::default()
         };
 
         let (tx, rx) = async_channel::unbounded();
@@ -1186,6 +1224,14 @@ impl Crawler {
                 // An update re-checks the last line, which may have grown.
                 if let Some(last) = self.filter.read(cx).matches().max() {
                     found.retain(|&l| l > last);
+                }
+                if self.updating && !found.is_empty() {
+                    let new = self.new_matches.get_or_insert(NewMatches {
+                        first: found[0],
+                        count: 0,
+                    });
+                    new.count += found.len();
+                    cx.emit(CrawlerEvent::NewMatches);
                 }
                 if !found.is_empty() {
                     let count = self.log.as_ref().map_or(0, |l| l.line_count());
@@ -1224,6 +1270,20 @@ impl Crawler {
             }
             SearchEvent::Done(Err(Cancelled)) => self.searching = false,
         }
+        cx.notify();
+    }
+
+    /// Shows the first of the new matches in both views, and forgets them
+    /// (#30): the status bar badge's click.
+    pub(crate) fn show_new_matches(&mut self, cx: &mut Context<Self>) {
+        let Some(new) = self.new_matches.take() else {
+            return;
+        };
+        self.current_line = new.first;
+        self.filtered
+            .update(cx, |v, cx| v.show_line_match(new.first, cx));
+        self.main
+            .update(cx, |v, cx| v.show_line_match(new.first, cx));
         cx.notify();
     }
 
@@ -1834,7 +1894,15 @@ impl Crawler {
                             this.suggestion_key(event, window, cx)
                         }),
                     )
-                    .child(Input::new(&self.input).small())
+                    // A pattern that doesn't parse: red, the message is in
+                    // the status bar (#147).
+                    .child(
+                        Input::new(&self.input)
+                            .small()
+                            .when(self.info.error, |input| {
+                                input.border_color(cx.theme().danger).focus_bordered(false)
+                            }),
+                    )
                     .children(self.render_suggestions(cx)),
             )
             .child(self.history_button(cx))
@@ -2005,14 +2073,7 @@ fn matches_text(n: usize) -> String {
 impl Render for Crawler {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
-        let (border, danger, muted_fg) = (theme.border, theme.danger, theme.muted_foreground);
-        let info = (!self.info.text.is_empty()).then(|| {
-            div()
-                .px_2()
-                .text_sm()
-                .text_color(if self.info.error { danger } else { muted_fg })
-                .child(self.info.text.clone())
-        });
+        let border = theme.border;
         let bottom = div()
             .size_full()
             .flex()
@@ -2021,7 +2082,6 @@ impl Render for Crawler {
             .border_color(border)
             .child(self.render_search_bar(window, cx))
             .children(self.render_exclude_row(cx))
-            .children(info)
             .children(self.render_results_tabs(cx))
             .child(div().flex_1().min_h_0().child(self.filtered.clone()));
         div()
@@ -2328,7 +2388,7 @@ mod tests {
             info(&crawler, cx),
             SearchInfo {
                 text: "10 matches found".into(),
-                error: false
+                ..SearchInfo::default()
             }
         );
         assert!(!crawler.read_with(cx, |c, _| c.is_searching()));
@@ -2380,6 +2440,9 @@ mod tests {
         let info = info(&crawler, cx);
         assert!(info.error, "{info:?}");
         assert!(info.text.starts_with("Error in expression: "), "{info:?}");
+        // One line in the status bar; the whole message in the tooltip.
+        assert_eq!(info.text, "Error in expression: unclosed group");
+        assert!(info.detail.unwrap().contains("a(b"));
 
         search(&crawler, cx, "ERROR", SearchOptions::default());
         assert!(search(&crawler, cx, "", SearchOptions::default()).is_empty());
