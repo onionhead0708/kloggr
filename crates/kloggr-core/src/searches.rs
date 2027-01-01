@@ -301,7 +301,7 @@ pub fn checked_filters(current: &str, filters: &[PredefinedFilter], mode: Mode) 
         // make up the whole search, piece by piece.
         let mut checked = vec![false; filters.len()];
         if !current.is_empty() {
-            split_pieces(current, &pieces, sep, &mut checked);
+            split_pieces(current, 0, &pieces, sep, &mut checked, &mut Vec::new());
         }
         return checked;
     }
@@ -309,7 +309,7 @@ pub fn checked_filters(current: &str, filters: &[PredefinedFilter], mode: Mode) 
     // them, such as `NXDOMAIN|SERVFAIL` (#22).
     if !sep.is_empty() && !current.is_empty() {
         let mut checked = vec![false; filters.len()];
-        if split_pieces(current, &pieces, sep, &mut checked) {
+        if split_pieces(current, 0, &pieces, sep, &mut checked, &mut Vec::new()) {
             return checked;
         }
     }
@@ -324,17 +324,31 @@ pub fn checked_filters(current: &str, filters: &[PredefinedFilter], mode: Mode) 
         .collect()
 }
 
-/// Whether `rest` is a sequence of `pieces` joined by `sep`, marking the
-/// pieces used in `checked` when it is.
-fn split_pieces(rest: &str, pieces: &[String], sep: &str, checked: &mut [bool]) -> bool {
+/// Whether `search[at..]` is a sequence of `pieces` joined by `sep`,
+/// marking the pieces used in `checked` when it is. `failed` remembers the
+/// positions already tried in vain, so that overlapping filters (`a`, `b`,
+/// `a|b`) don't try every split of a long search again and again.
+fn split_pieces(
+    search: &str,
+    at: usize,
+    pieces: &[String],
+    sep: &str,
+    checked: &mut [bool],
+    failed: &mut Vec<bool>,
+) -> bool {
+    if failed.get(at).copied().unwrap_or(false) {
+        return false;
+    }
+    let rest = &search[at..];
     for (i, piece) in pieces.iter().enumerate() {
         let Some(after) = rest.strip_prefix(piece.as_str()) else {
             continue;
         };
         let found = if after.is_empty() {
             true
-        } else if let Some(next) = after.strip_prefix(sep) {
-            split_pieces(next, pieces, sep, checked)
+        } else if after.starts_with(sep) && !sep.is_empty() {
+            let next = search.len() - after.len() + sep.len();
+            split_pieces(search, next, pieces, sep, checked, failed)
         } else {
             false
         };
@@ -343,6 +357,10 @@ fn split_pieces(rest: &str, pieces: &[String], sep: &str, checked: &mut [bool]) 
             return true;
         }
     }
+    if failed.len() <= at {
+        failed.resize(at + 1, false);
+    }
+    failed[at] = true;
     false
 }
 
@@ -362,6 +380,31 @@ pub fn toggle_group(checked: &mut [bool], members: &[usize]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Overlapping filters and a long search: each position is tried once,
+    /// not every split of it (exponential before).
+    #[test]
+    fn checked_filters_of_a_long_search() {
+        let filter = |name: &str, pattern: &str| PredefinedFilter {
+            name: name.into(),
+            pattern: pattern.into(),
+            regex: true,
+            group: String::new(),
+        };
+        let filters = [filter("a", "a"), filter("b", "b"), filter("ab", "a|b")];
+        let mode = Mode {
+            regex: true,
+            boolean: false,
+        };
+        let long = "a|b|".repeat(40) + "x";
+        let start = std::time::Instant::now();
+        let checked = checked_filters(&long, &filters, mode);
+        assert!(start.elapsed() < std::time::Duration::from_secs(1));
+        // Not made of filters (x): each filter is looked for as a part.
+        assert_eq!(checked, [true, true, false]);
+        let whole = "a|b|".repeat(40) + "a";
+        assert_eq!(checked_filters(&whole, &filters, mode), [true, true, false]);
+    }
 
     #[test]
     fn klogg_filter_files() {

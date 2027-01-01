@@ -393,7 +393,7 @@ impl FiltersEditor {
     fn export(&mut self, group: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
         let dir = std::env::home_dir().unwrap_or_default();
         let name = match &group {
-            Some(group) => format!("{group}.conf"),
+            Some(group) => format!("{}.conf", file_stem(group)),
             None => "filters.conf".to_owned(),
         };
         let path = cx.prompt_for_new_path(&dir, Some(&name));
@@ -637,8 +637,38 @@ pub fn edit_filters(window: &mut Window, cx: &mut App) {
     });
 }
 
+/// A group's name as a file name: the characters Windows forbids in a file
+/// name (and `/` elsewhere), and control characters, become `_`; trailing
+/// dots and spaces go, which Windows drops.
+fn file_stem(group: &str) -> String {
+    let stem: String = group
+        .chars()
+        .map(|c| {
+            if matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') || c.is_control() {
+                '_'
+            } else {
+                c
+            }
+        })
+        .collect();
+    let stem = stem.trim_end_matches(['.', ' ']);
+    if stem.is_empty() {
+        "filters".to_owned()
+    } else {
+        stem.to_owned()
+    }
+}
 #[cfg(test)]
 mod tests {
+    /// Export's default file name for a group.
+    #[test]
+    fn group_file_names() {
+        assert_eq!(super::file_stem("Network"), "Network");
+        assert_eq!(super::file_stem("a/b\\c: d*?\"<>|"), "a_b_c_ d______");
+        assert_eq!(super::file_stem("dots. "), "dots");
+        assert_eq!(super::file_stem("..."), "filters");
+    }
+
     use super::*;
     use gpui::{TestAppContext, VisualTestContext};
 
