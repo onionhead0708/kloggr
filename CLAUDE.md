@@ -269,7 +269,13 @@ check new shortcuts in the real app too (see `docs/decisions/20261110-070215-col
 - **Stacked and sibling PRs**: a PR may target another PR's branch (say so in its body).
   When the lower PR merges and its branch is deleted, GitHub retargets the upper one to
   master by itself; if the branch is kept, retarget it by hand
-  (`gh api -X PATCH .../pulls/N -f base=master`). Update its body either way. Each merge can leave the other open PRs of the batch
+  (`gh api -X PATCH .../pulls/N -f base=master`) **before** the owner merges it: merged
+  into its kept base, a PR never reaches master, and "Closes #N" doesn't fire. Merged
+  branches are now deleted automatically (`delete_branch_on_merge`, on since 2027-01-01),
+  so GitHub retargets stacked PRs by itself; it was off when #152–#156 were merged within
+  minutes into their kept bases and stranded (#165 re-landed them from the top branch with
+  master merged in). After each merge of a stack, check with
+  `git merge-base --is-ancestor <head> origin/master`. Update its body either way. Each merge can leave the other open PRs of the batch
   in conflict: merge master into each (no rebase), keep both sides, regenerate the template
   and the decisions index (never merge those two by hand), and run fmt, clippy and the tests before pushing.
 - **Owner decisions relayed by another session**: auto mode may refuse to record them on
