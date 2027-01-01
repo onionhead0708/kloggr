@@ -276,6 +276,7 @@ mod tests {
             name: name.into(),
             pattern: pattern.into(),
             regex: true,
+            group: String::new(),
         }
     }
 
