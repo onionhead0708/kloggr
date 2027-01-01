@@ -220,6 +220,7 @@ saved: the tab is temporary, like any download, and the status line,
 tooltips and log file show it without the user name, password and the part
 after `?`. Sites that need other headers or a login page aren't supported:
 read them with `curl … | kloggr -` (see **Getting started**).
+
 ### Remote files
 
 kloggr opens local files, standard input and http(s) URLs. It has no SSH,
