@@ -141,11 +141,16 @@ check new shortcuts in the real app too (see `docs/decisions/20261110-070215-col
   and a test that assumed the aliases failed on Windows.
 - **GPUI overlays**: a tooltip or popup drawn by an element (e.g. the note tooltip in
   `log_view.rs`) goes in `gpui::deferred(anchored().position(p).child(..))`, so it paints
-  above the other views. gpui-component's `Button` has no `.disabled()` method in 0.8.0
-  (it is a field); `Entity<T>::focus_handle` and `cx.new` need `Focusable` and
+  above the other views. gpui-component's `Button::disabled()` comes from the
+  `Disableable` trait (import it; without it the method looks missing); `Entity<T>::focus_handle` and `cx.new` need `Focusable` and
   `AppContext` in scope. `Button::selected` needs `Selectable` in scope. Focusing a
   text box from a menu action is undone when the menu closes and gives the focus back:
   focus it in `cx.defer_in(window, ..)` (the hide bar, #10). `Preferences::set` takes `Option<&mut Window>`.
+  A popup that closes with `on_mouse_down_out` and is opened by a toggle opens again
+  when the toggle is clicked (the press closes it, the click reopens it): note the press
+  in the toggle's `capture_any_mouse_down`, which runs before the out handler, and let
+  that click only close (the Whole records popup, #168). Check a popup's fields when
+  they change, not in `render`.
 - **gpui-component widgets** (0.8.0): a split button is `DropdownButton::new(id).button(b)
   .dropdown_menu(..)`; it has no `debug_selector`, so wrap it in a `div` for tests. A menu
   item without an action is `PopupMenuItem::new(label).on_click(..).disabled(..)` (with
