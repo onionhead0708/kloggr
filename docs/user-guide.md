@@ -187,6 +187,43 @@ archive holds several files, a list lets you choose which ones to open. The
 extracted files are removed when kloggr closes. **Options > File** sets
 whether kloggr extracts them, and whether it asks first.
 
+### Remote files
+
+kloggr opens local files, standard input and http(s) URLs. It has no SSH,
+SFTP or FTP client of its own: your own tools reach the server, with your
+SSH configuration, keys, agent, jump hosts and host-key checks, and kloggr
+shows what they give it.
+
+**Over SSH, followed:** run `tail` on the server and read its output with
+`kloggr -` (see **Getting started**):
+
+```
+ssh web1 tail -F -n +1 /var/log/nginx/access.log | kloggr - --name "access.log @ web1"
+```
+
+`-n +1` starts at the first line; `-F` keeps following the file when it is
+rotated on the server. For a very large file, take only its end:
+`tail -F -c 100M` (or `-c 104857600` where `tail` has no size suffixes).
+Closing the tab ends `ssh`. The copy is a temporary file, deleted when the
+tab closes.
+
+**Over SSH, as a folder:** mount the server's folder with sshfs (Linux;
+macOS with macFUSE; SSHFS-Win on Windows) and open the files in it:
+
+```
+sshfs web1:/var/log ~/mnt/web1 -o reconnect
+kloggr -f ~/mnt/web1/nginx/access.log
+```
+
+Mounts don't send change notifications, so turn on **Options > File >
+Check files at an interval** to follow files there.
+
+**Over FTP:** `curl -s ftp://ftp.example.com/logs/access.log | kloggr -`
+(add `-u user` to be asked for the password, or put the login in
+`~/.netrc`). FTP
+sends the password and the file unencrypted; prefer SSH where the server
+has it.
+
 ### Encodings
 
 kloggr detects the encoding of a file (UTF-8, UTF-16, and the common legacy
