@@ -85,6 +85,14 @@ pub struct TogglePredefinedFilter {
 
 pub(crate) const CONTEXT: &str = "Crawler";
 
+/// Matches found in appended lines since the user last looked (#30).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct NewMatches {
+    /// The file line of the first one.
+    pub first: usize,
+    pub count: usize,
+}
+
 /// The names of [`Visibility`]'s entries, for the translation template.
 #[cfg_attr(not(test), allow(dead_code))]
 pub(crate) const VISIBILITY_LABELS: [&str; 3] =
@@ -272,6 +280,9 @@ enum SearchEvent {
 pub enum CrawlerEvent {
     /// The file changed on disk and was reloaded: its tab shows it.
     NewData,
+    /// An auto-refreshed search found matches in appended lines (#30;
+    /// klogg: `newFilteredData`, the tab's red icon).
+    NewMatches,
     /// The frozen columns of a view changed: remember them for the file.
     FrozenChanged,
     /// Indexing progress or follow mode changed: update the status line and
@@ -352,6 +363,9 @@ pub struct Crawler {
     search_covers: (usize, usize),
     /// The running search only adds the lines appended to the file.
     updating: bool,
+    /// Matches an auto-refresh found since the user last looked (#30): the
+    /// status bar's "● N new matches".
+    pub(crate) new_matches: Option<NewMatches>,
     /// Marks from the session, set once the file is loaded (klogg:
     /// `savedMarkedLines_`).
     pending_marks: Vec<u64>,
@@ -559,6 +573,7 @@ impl Crawler {
             searched: None,
             search_covers: (0, 0),
             updating: false,
+            new_matches: None,
             pending_marks: Vec::new(),
             pending_searches: None,
             pending_limits: None,
@@ -1111,6 +1126,7 @@ impl Crawler {
         self.updating = update.is_some();
         let from = update.unwrap_or(0);
         if !self.updating {
+            self.new_matches = None;
             self.searched = None;
             self.filter.update(cx, |f, cx| {
                 f.clear_matches();
@@ -1179,6 +1195,14 @@ impl Crawler {
                 if let Some(last) = self.filter.read(cx).matches().max() {
                     found.retain(|&l| l > last);
                 }
+                if self.updating && !found.is_empty() {
+                    let new = self.new_matches.get_or_insert(NewMatches {
+                        first: found[0],
+                        count: 0,
+                    });
+                    new.count += found.len();
+                    cx.emit(CrawlerEvent::NewMatches);
+                }
                 if !found.is_empty() {
                     let count = self.log.as_ref().map_or(0, |l| l.line_count());
                     self.filter.update(cx, |f, cx| {
@@ -1216,6 +1240,20 @@ impl Crawler {
             }
             SearchEvent::Done(Err(Cancelled)) => self.searching = false,
         }
+        cx.notify();
+    }
+
+    /// Shows the first of the new matches in both views, and forgets them
+    /// (#30): the status bar badge's click.
+    pub(crate) fn show_new_matches(&mut self, cx: &mut Context<Self>) {
+        let Some(new) = self.new_matches.take() else {
+            return;
+        };
+        self.current_line = new.first;
+        self.filtered
+            .update(cx, |v, cx| v.show_line_match(new.first, cx));
+        self.main
+            .update(cx, |v, cx| v.show_line_match(new.first, cx));
         cx.notify();
     }
 
