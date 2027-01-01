@@ -212,7 +212,9 @@ check new shortcuts in the real app too (see `docs/decisions/20261110-070215-col
   picture. A re-run changes pixels through the sample file's date in the status bar, so
   `compare -metric AE old.png new.png /dev/null` (0: unchanged) tells a real change; restore
   the pictures a PR doesn't change. `xterm` can take the focus to make the window inactive;
-  `xprop` isn't installed.
+  `xprop` isn't installed. ImageMagick can't render SVG here (no `rsvg-convert`):
+  check a new icon in `assets/icons/kloggr/` in the running app, zoomed with
+  `convert shot.png -crop … -scale 200%`.
 - **Orphan screenshot branch in a worktree**: after `git worktree add --detach` and
   `git checkout --orphan B`, clear the copied index and files with
   `git rm -rqf --cached . && git clean -fdq` before adding the pictures. Link them from the
