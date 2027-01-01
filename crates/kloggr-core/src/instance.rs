@@ -10,7 +10,9 @@
 //!
 //! The message is text: the token, then one absolute path per line, then an
 //! empty line. A line `\0session NAME` (a path can't hold a NUL) asks to
-//! open a named session (`kloggr --session NAME`). The answer is `ok`. A path that isn't valid Unicode is sent
+//! open a named session (`kloggr --session NAME`), and `\0stdin PATH`
+//! (after an optional `\0name NAME`) a capture of standard input to show
+//! followed (`cmd | kloggr -`, [`crate::stdin`]). The answer is `ok`. A path that isn't valid Unicode is sent
 //! in [`crate::raw_path::encode`]'s escaped form, so it arrives intact.
 
 use std::hash::{BuildHasher, Hasher};
@@ -28,22 +30,35 @@ pub struct Message {
     pub files: Vec<PathBuf>,
     /// A named session to open (`--session NAME`).
     pub session: Option<String>,
+    /// A capture of standard input to show, followed (`kloggr -`).
+    pub stdin: Option<Capture>,
+}
+
+/// A capture of standard input ([`crate::stdin`]) and its tab's name
+/// (`--name`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Capture {
+    pub path: PathBuf,
+    pub name: Option<String>,
 }
 
 const SESSION_LINE: &str = "\0session ";
+const STDIN_LINE: &str = "\0stdin ";
+const NAME_LINE: &str = "\0name ";
 
 /// Sends `files` (made absolute) to the running kloggr. `Ok(true)` if one
 /// received them; `Ok(false)` if none is running.
 pub fn send_to_running(config_dir: &Path, files: &[PathBuf]) -> std::io::Result<bool> {
-    send_message(config_dir, files, None)
+    send_message(config_dir, files, None, None)
 }
 
 /// Like [`send_to_running`], also asking it to open the named session
-/// `session`.
+/// `session`, and to show the capture of standard input `stdin`.
 pub fn send_message(
     config_dir: &Path,
     files: &[PathBuf],
     session: Option<&str>,
+    stdin: Option<&Capture>,
 ) -> std::io::Result<bool> {
     let Some((port, token)) = read_instance_file(config_dir) else {
         return Ok(false);
@@ -69,6 +84,19 @@ pub fn send_message(
         message += SESSION_LINE;
         message += name;
         message.push('\n');
+    }
+    if let Some(capture) = stdin {
+        let path = crate::raw_path::encode(&capture.path);
+        if !path.contains(['\n', '\r']) {
+            if let Some(name) = &capture.name {
+                message += NAME_LINE;
+                message += &name.replace(['\n', '\r'], " ");
+                message.push('\n');
+            }
+            message += STDIN_LINE;
+            message += &path;
+            message.push('\n');
+        }
     }
     message.push('\n');
     stream.write_all(message.as_bytes())?;
@@ -123,6 +151,7 @@ impl Server {
             return Ok(None);
         }
         let mut message = Message::default();
+        let mut name = None;
         loop {
             let mut line = String::new();
             if reader.read_line(&mut line)? == 0 {
@@ -134,6 +163,24 @@ impl Server {
             }
             if let Some(name) = line.strip_prefix(SESSION_LINE) {
                 message.session = Some(name.to_owned());
+                continue;
+            }
+            if let Some(text) = line.strip_prefix(NAME_LINE) {
+                name = Some(text.to_owned());
+                continue;
+            }
+            if let Some(path) = line.strip_prefix(STDIN_LINE) {
+                // Only a capture: a message can't make kloggr delete or
+                // follow another file as standard input.
+                match crate::raw_path::decode(path).filter(|p| crate::stdin::is_capture(p)) {
+                    Some(path) => {
+                        message.stdin = Some(Capture {
+                            path,
+                            name: name.take(),
+                        })
+                    }
+                    None => tracing::warn!("ignored a malformed capture from another kloggr"),
+                }
                 continue;
             }
             match crate::raw_path::decode(line) {
@@ -286,10 +333,43 @@ mod tests {
             Message::default()
         );
         // A named session (`--session`), with or without files.
-        assert!(send_message(&dir.0, std::slice::from_ref(&absolute), Some("pay ments")).unwrap());
+        assert!(
+            send_message(
+                &dir.0,
+                std::slice::from_ref(&absolute),
+                Some("pay ments"),
+                None
+            )
+            .unwrap()
+        );
         let got = rx.recv_timeout(Duration::from_secs(5)).unwrap();
         assert_eq!(got.session.as_deref(), Some("pay ments"));
         assert_eq!(got.files.len(), 1);
+        // Standard input (#71): a capture and its tab's name.
+        let capture = Capture {
+            path: std::env::temp_dir()
+                .join("kloggr-stdin-1-1")
+                .join("stdin.log"),
+            name: Some("build log".into()),
+        };
+        assert!(send_message(&dir.0, &[], None, Some(&capture)).unwrap());
+        let got = rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert_eq!(got.stdin.as_ref(), Some(&capture));
+        assert!(got.files.is_empty());
+        let unnamed = Capture {
+            name: None,
+            ..capture
+        };
+        assert!(send_message(&dir.0, &[], None, Some(&unnamed)).unwrap());
+        let got = rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert_eq!(got.stdin, Some(unnamed));
+        // Any other file is refused as standard input.
+        let other = Capture {
+            path: absolute.clone(),
+            name: None,
+        };
+        assert!(send_message(&dir.0, &[], None, Some(&other)).unwrap());
+        assert_eq!(rx.recv_timeout(Duration::from_secs(5)).unwrap().stdin, None);
 
         // A wrong token is refused.
         let (port, _) = read_instance_file(&dir.0).unwrap();

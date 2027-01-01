@@ -21,6 +21,21 @@ new launch exits; `kloggr -m` (`--multi`) starts a separate kloggr.
 (in a new kloggr, as with `-m`; see **Showing part of a file**).
 `kloggr --help` lists the options.
 
+`kloggr -` reads the output of a command, as it comes:
+
+```
+kubectl logs -f deploy/orders | kloggr -
+adb logcat | kloggr - --name "phone log"
+```
+
+The output opens in a followed tab named *stdin*, or the name given with
+`--name`; the tab can be renamed later (right-click it) and keeps following.
+kloggr keeps the output in a temporary file while the tab is open, and
+deletes it when the tab closes. Closing the tab also ends the input: the
+command stops the next time it writes (as with `command | head`). If kloggr
+is already running, the tab opens there and the new launch only passes the
+output on until then. kloggr never runs the command itself: your shell does.
+
 Started without files, kloggr reopens the files that were open when it was
 last closed, with their marks, search and view settings, search limits and
 results tabs. Each results tab gets its search back: the current tab's search
@@ -95,9 +110,9 @@ line says what is wrong (hover over it for the whole message).
   end of a file (see below). The sizes are set in **Options > File > Open
   Last sizes**.
 
-Temporary files (from the clipboard, downloaded, or extracted from archives)
-are removed when kloggr closes, and are not remembered in the session or the
-recent files.
+Temporary files (from the clipboard, standard input, downloaded, or
+extracted from archives) are removed when kloggr closes, and are not
+remembered in the session or the recent files.
 
 Each file opens in its own tab; drag a tab to move it. Ctrl+1 to Ctrl+8
 show the first eight tabs,
