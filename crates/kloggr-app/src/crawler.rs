@@ -417,7 +417,11 @@ pub struct Crawler {
     /// bar's box, like the context fields (not per file).
     pub(crate) whole_records: bool,
     /// The record start and longest record shown last in this tab (#16).
-    pub(crate) record_values: Option<(String, usize)>,
+    pub(crate) record_values: Option<crate::records_toggle::Chosen>,
+    /// Where a press closed the records popup, and whether the toggle's
+    /// click only closes it (#16).
+    pub(crate) records_closed_at: Option<gpui::Point<gpui::Pixels>>,
+    pub(crate) records_press_closes: bool,
     pub(crate) records_popup: Option<crate::records_toggle::RecordsPopup>,
     /// Hide matching lines (#10).
     pub(crate) hide: crate::hide::Hide,
@@ -685,6 +689,8 @@ impl Crawler {
             context: defaults,
             whole_records: Preferences::get(cx).search.whole_records,
             record_values: None,
+            records_closed_at: None,
+            records_press_closes: false,
             records_popup: None,
             hide: Default::default(),
             _hide_subscription: None,
@@ -3703,6 +3709,39 @@ mod tests {
             ("^==", 20)
         );
         assert_eq!(rows(cx), [0, 1, 2]);
+        // A press on the toggle while the popup is open only closes it.
+        crawler.update_in(cx, |c, window, cx| {
+            c.open_records_popup(window, cx);
+            c.press_records_toggle(gpui::point(px(1.), px(1.)));
+            c.click_records_toggle(window, cx);
+        });
+        assert!(crawler.read_with(cx, |c, _| c.records_popup.is_none() && c.whole_records));
+        // Chosen without Use as default, then the defaults change in
+        // Options: the new defaults win, in this tab and in the popup.
+        crawler.update_in(cx, |c, window, cx| {
+            c.open_records_popup(window, cx);
+            c.fill_records_popup("^INFO", "5", false, window, cx);
+            c.show_records(window, cx);
+        });
+        assert_eq!(
+            crawler.read_with(cx, |c, cx| c.record_values(cx)),
+            ("^INFO".to_owned(), 5)
+        );
+        cx.update(|_, cx| {
+            let mut options = crate::preferences::Preferences::get(cx).clone();
+            options.search.record_start = "^ERROR".into();
+            options.search.record_lines = 30;
+            crate::preferences::Preferences::set(options, None, cx);
+        });
+        assert_eq!(
+            crawler.read_with(cx, |c, cx| c.record_values(cx)),
+            ("^ERROR".to_owned(), 30)
+        );
+        crawler.update_in(cx, |c, window, cx| c.open_records_popup(window, cx));
+        assert_eq!(
+            crawler.read_with(cx, |c, cx| c.popup_values(cx)),
+            Ok(("^ERROR".to_owned(), 30))
+        );
     }
 
     /// Search within results (#20): each search scans the matches of the

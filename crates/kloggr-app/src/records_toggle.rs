@@ -20,9 +20,40 @@ use crate::tr;
 use crate::icons::{self, KloggrIcon, Pressed};
 use crate::preferences::Preferences;
 
-/// The record start and longest record last shown in this run, in any tab:
-/// the popup starts from them (not saved, as with #14's context lines).
-struct LastRecords(String, usize);
+/// A record start and longest record chosen in the popup, with the Options
+/// defaults of that moment: once those defaults change, in Options >
+/// General, the choice gives way to them.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub(crate) struct Chosen {
+    start: String,
+    lines: usize,
+    defaults: (String, usize),
+}
+
+impl Chosen {
+    fn new(start: String, lines: usize, cx: &gpui::App) -> Self {
+        Self {
+            start,
+            lines,
+            defaults: defaults(cx),
+        }
+    }
+
+    /// Still in use: the Options defaults haven't changed since.
+    fn current(&self, cx: &gpui::App) -> Option<(String, usize)> {
+        (self.defaults == defaults(cx)).then(|| (self.start.clone(), self.lines))
+    }
+}
+
+/// Options > General > Record start and Longest record.
+fn defaults(cx: &gpui::App) -> (String, usize) {
+    let search = &Preferences::get(cx).search;
+    (search.record_start.clone(), search.record_lines)
+}
+
+/// The values last shown in this run, in any tab: the popup starts from
+/// them (not saved, as with #14's context lines).
+struct LastRecords(Chosen);
 
 impl Global for LastRecords {}
 
@@ -31,21 +62,24 @@ pub(crate) struct RecordsPopup {
     start: Entity<InputState>,
     lines: Entity<InputState>,
     use_default: bool,
+    /// Checked when a field changes, not at each repaint.
+    error: Option<PopupError>,
     _subscriptions: Vec<Subscription>,
 }
 
 impl Crawler {
     /// The record start and longest record this tab uses: the values shown
-    /// last here, else last in this run, else the Options defaults.
+    /// last here, else last in this run, else the Options defaults. A change
+    /// of the defaults in Options wins over the values chosen before it.
     pub(crate) fn record_values(&self, cx: &gpui::App) -> (String, usize) {
-        if let Some(values) = &self.record_values {
-            return values.clone();
-        }
-        if let Some(LastRecords(start, lines)) = cx.try_global::<LastRecords>() {
-            return (start.clone(), *lines);
-        }
-        let search = &Preferences::get(cx).search;
-        (search.record_start.clone(), search.record_lines)
+        self.record_values
+            .as_ref()
+            .and_then(|c| c.current(cx))
+            .or_else(|| {
+                cx.try_global::<LastRecords>()
+                    .and_then(|LastRecords(c)| c.current(cx))
+            })
+            .unwrap_or_else(|| defaults(cx))
     }
 
     /// How records are found, with Whole records on; the default record
@@ -60,8 +94,13 @@ impl Crawler {
             .ok()
     }
 
-    /// A click on the toggle: on opens the popup, off turns it off.
+    /// A click on the toggle: on opens the popup, off turns it off; while
+    /// the popup is open, it closes it (the press closed it already).
     pub(crate) fn click_records_toggle(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if std::mem::take(&mut self.records_press_closes) {
+            self.close_records_popup(cx);
+            return;
+        }
         if self.whole_records {
             self.records_popup = None;
             self.set_whole_records(false, cx);
@@ -85,7 +124,7 @@ impl Crawler {
                 window,
                 |this, _, event: &InputEvent, window, cx| match event {
                     InputEvent::PressEnter { .. } => this.show_records(window, cx),
-                    InputEvent::Change => cx.notify(),
+                    InputEvent::Change => this.check_records_popup(cx),
                     _ => {}
                 },
             ));
@@ -96,8 +135,18 @@ impl Crawler {
             start,
             lines,
             use_default: false,
+            error: None,
             _subscriptions: subscriptions,
         });
+        self.check_records_popup(cx);
+    }
+
+    /// Checks the popup's fields again (a field changed).
+    fn check_records_popup(&mut self, cx: &mut Context<Self>) {
+        let error = self.popup_values(cx).err();
+        if let Some(popup) = &mut self.records_popup {
+            popup.error = error;
+        }
         cx.notify();
     }
 
@@ -106,6 +155,25 @@ impl Crawler {
         if self.records_popup.take().is_some() {
             cx.notify();
         }
+    }
+
+    /// A press outside the open popup closes it; remembered so that, if the
+    /// press is on the toggle, its click doesn't open the popup again.
+    fn press_outside_records_popup(
+        &mut self,
+        position: gpui::Point<gpui::Pixels>,
+        cx: &mut Context<Self>,
+    ) {
+        self.records_closed_at = Some(position);
+        self.close_records_popup(cx);
+    }
+
+    /// A press on the toggle while the popup is open (or has just closed
+    /// with the same press): its click only closes the popup.
+    pub(crate) fn press_records_toggle(&mut self, position: gpui::Point<gpui::Pixels>) {
+        self.records_press_closes =
+            self.records_popup.is_some() || self.records_closed_at == Some(position);
+        self.records_closed_at = None;
     }
 
     /// Fills the popup's fields and Use as default.
@@ -158,9 +226,10 @@ impl Crawler {
             options.search.record_lines = lines;
             Preferences::set(options, Some(window), cx);
         }
-        cx.set_global(LastRecords(start.clone(), lines));
-        let changed = self.record_values.as_ref() != Some(&(start.clone(), lines));
-        self.record_values = Some((start, lines));
+        let changed = self.record_values(cx) != (start.clone(), lines);
+        let chosen = Chosen::new(start, lines, cx);
+        cx.set_global(LastRecords(chosen.clone()));
+        self.record_values = Some(chosen);
         if self.whole_records && changed {
             // The records are found again with the new values.
             self.whole_records = false;
@@ -199,6 +268,12 @@ impl Crawler {
             .child(
                 div()
                     .id("whole-records-area")
+                    // In the capture phase: before the toggle handles it.
+                    .capture_any_mouse_down(cx.listener(|this, e: &gpui::MouseDownEvent, _, _| {
+                        if e.button == MouseButton::Left {
+                            this.press_records_toggle(e.position)
+                        }
+                    }))
                     .on_mouse_down(
                         MouseButton::Right,
                         cx.listener(|this, _, window, cx| {
@@ -224,7 +299,7 @@ impl Crawler {
 
     fn render_records_popup(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
         let popup = self.records_popup.as_ref()?;
-        let error = self.popup_values(cx).err();
+        let error = popup.error;
         let theme = cx.theme();
         let (bg, border, danger, muted) = (
             theme.popover,
@@ -265,7 +340,9 @@ impl Crawler {
                     .rounded_md()
                     .shadow_md()
                     .occlude()
-                    .on_mouse_down_out(cx.listener(|this, _, _, cx| this.close_records_popup(cx)))
+                    .on_mouse_down_out(cx.listener(|this, e: &gpui::MouseDownEvent, _, cx| {
+                        this.press_outside_records_popup(e.position, cx)
+                    }))
                     .on_key_down(cx.listener(|this, e: &KeyDownEvent, _, cx| {
                         if e.keystroke.key == "escape" {
                             cx.stop_propagation();
