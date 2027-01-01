@@ -246,6 +246,26 @@ check new shortcuts in the real app too (see `docs/decisions/20261110-070215-col
   `*saved.log.kloggr-part` in the shared temp folder, which matched another test's
   part file in a parallel nextest process (fixed in #156). Tests sharing
   `std::env::temp_dir()` must check only their own file names (they carry the pid).
+- **Endless worker loops and tests** (#74): `background::spawn_blocking` runs the job on
+  GPUI's deterministic executor under `cfg(test)`, so a job that never ends (a poller, a
+  stream) blocks `run_until_parked` forever: the test hangs with no CPU use. Run such loops
+  on their own `std::thread` even in tests, have them only write shared state (a `Mutex`)
+  that `render` reads, and redraw from an app timer: wake-ups from foreign threads are
+  rejected by the test scheduler. Tests don't run the file watcher either: send on the
+  crawler's `watch.changed` in the wait loop to pick up a change.
+- **ureq 3** (network code, #74): `https://user:pass@host` is sent as Basic, and the
+  `Authorization` header is dropped on redirects by default. `http_status_as_error(false)`
+  returns 4xx as responses (needed to read `416`'s `Content-Range`). A stream needs a request
+  without a read timeout (`.config().timeout_per_read(None).build()`). A blocked read can't
+  be cancelled, so check the cancel flag after each chunk. Show and log URLs through
+  `download::shown_url` / `describe`: never with their userinfo or query.
+- **HTTP in visual checks**: Python's `http.server` has no `Range` support (it makes a handy
+  "server without ranges"); a 30-line range server in the scratchpad covers the rest. For a
+  real-looking host in screenshots, add it to `/etc/hosts` and launch kloggr with
+  `NO_PROXY=<host>`, or the request goes to the agent proxy.
+- **klogg's issue threads**: `gh api` and the REST API refuse `variar/klogg` (out of
+  scope), and `add_repo` only gives git reads. The web-fetch agent reads the github.com issue
+  pages.
 - **GitHub from a cloud session** (only `gh api` REST, repository-scoped):
   - Issue status (Draft, Backlog, Todo, In progress, In review): read `.status`, set with
     `gh api -X PATCH repos/OWNER/REPO/issues/N -f status="In progress"`. Projects v2 and
