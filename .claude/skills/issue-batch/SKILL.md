@@ -112,8 +112,7 @@ owner before that part is built; record the answer on the issue.
   `KLOGGR_UPDATE_TEMPLATE=1 cargo test -p kloggr-app template`.
 - `docs/user-guide.md` for each user-visible change; a decision file for each difference
   from klogg, `docs/decisions/yyyyMMdd-hhmmss-topic.md` (UTC time; grouped small ones are
-  fine), then `KLOGGR_UPDATE_DECISIONS=1 cargo test -p kloggr-core --test decisions_index`
-  to regenerate the `docs/decisions.md` index (how-to at the top of that file).
+  fine; how-to in `docs/decisions.md`). There is no index to regenerate.
 - New shortcuts: check clashes in `shortcuts.rs` and klogg's defaults (Ctrl+L is Go to
   Line), and the platform traps in `CLAUDE.md` (Lessons, Shortcuts).
 - New search bar icons are SVGs in `icons.rs` (`ExtraIcons`). Compare them with the
@@ -147,8 +146,8 @@ PR description as held or rejected.
 
 - Commit (attribution lines from the session's instructions), push the branch.
 - If master moved (e.g. the previous batch's PR merged), merge or rebase on it and keep both
-  sides in the template and the `docs/decisions.md` index (regenerate both; decision
-  files themselves don't conflict).
+  sides in the template (regenerate it). Decision files don't conflict, and
+  `docs/decisions.md` has no list of them to merge.
 - High-effort work with UI changes: before building, show the owner the design as
   screenshots of a throwaway prototype branch (not a PR; say so in its commit), with the
   questions numbered, and build only what the owner approved. Each approved issue goes in
