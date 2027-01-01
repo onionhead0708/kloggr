@@ -369,6 +369,24 @@ with auto-refresh on, they are searched too. When a file is truncated,
 rewritten or rotated, kloggr indexes it again and drops the marks and
 search results. Checking at an interval looks at the file every second by default.
 
+You can tell what changed in a file you aren't looking at:
+
+- A tab in the background gets a blue dot when its file grows, and a **red
+  dot** when its auto-refreshed search finds new matches. Showing the tab
+  removes the dot.
+- The status bar says **● 3 new matches** (in red) when an auto-refresh finds
+  matches you haven't seen yet: in another tab, or while the results view is
+  scrolled away from its end. Click it to show the first of them in both
+  views. Matches that arrive while the results view shows its end, in the
+  active window, are counted as seen. A new search clears the count.
+- While the window is in the background, new matches put a **●** before
+  its title (shown in the taskbar and Alt+Tab), and the window asks for
+  attention once: the taskbar entry flashes, or the Dock icon bounces on
+  macOS. Both stop when the window is active again. Turn them off with
+  **Mark the window title** and **Flash the taskbar** in **Options >
+  General > New matches in the background**. Some Wayland desktops ignore
+  the request for attention.
+
 `f` (or the **Follow** button) follows the end of the file as it grows; the
 button shows whether the file is followed. While it is, each view stays at
 the end and shows the new lines. Scrolling one view up, or moving it to
