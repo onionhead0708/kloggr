@@ -1,0 +1,54 @@
+# Built-in highlighter set: Java logback and log4j lines with the default
+# pattern layouts, "2026-12-31 10:00:01.120 [main] INFO  c.e.App - text"
+# (logback: %d [%thread] %-5level %logger - %msg) and
+# "10:00:01.120 [main] INFO  c.e.App - text" (log4j 2's default): the time,
+# the thread, the level and the logger. Turned on by hand.
+name = "logback / log4j"
+
+[[highlighters]]
+pattern = '^((?:\d{4}-\d{2}-\d{2}[ T])?\d{2}:\d{2}:\d{2}[.,]\d{3}) \['
+match_only = true
+fore_color = "#000000"
+back_color = "#cfe8cf"
+
+[[highlighters]]
+pattern = '^[\d\-:T., ]+ \[([^\]]+)\]'
+match_only = true
+fore_color = "#000000"
+back_color = "#e6d5ff"
+
+[[highlighters]]
+pattern = '^[\d\-:T., ]+ (?:\[[^\]]*\] )?(FATAL) '
+match_only = true
+fore_color = "#ffffff"
+back_color = "#b00020"
+
+[[highlighters]]
+pattern = '^[\d\-:T., ]+ (?:\[[^\]]*\] )?(ERROR) '
+match_only = true
+fore_color = "#000000"
+back_color = "#ff9e9e"
+
+[[highlighters]]
+pattern = '^[\d\-:T., ]+ (?:\[[^\]]*\] )?(WARN) '
+match_only = true
+fore_color = "#000000"
+back_color = "#ffd88a"
+
+[[highlighters]]
+pattern = '^[\d\-:T., ]+ (?:\[[^\]]*\] )?(INFO) '
+match_only = true
+fore_color = "#000000"
+back_color = "#a8e0ff"
+
+[[highlighters]]
+pattern = '^[\d\-:T., ]+ (?:\[[^\]]*\] )?(DEBUG|TRACE) '
+match_only = true
+fore_color = "#000000"
+back_color = "#d8d8d8"
+
+[[highlighters]]
+pattern = '^[\d\-:T., ]+ (?:\[[^\]]*\] )?(?:FATAL|ERROR|WARN|INFO|DEBUG|TRACE) +(\S+) - '
+match_only = true
+fore_color = "#000000"
+back_color = "#ffe8a1"
