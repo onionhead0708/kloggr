@@ -1,13 +1,9 @@
-//! `docs/decisions.md` is an index of the files in `docs/decisions/`, one per
-//! decision, newest first. This test fails when the index is out of date;
-//! `KLOGGR_UPDATE_DECISIONS=1 cargo test -p kloggr-core --test decisions_index`
-//! rewrites it (after adding an entry, or after a merge conflict in the index).
+//! Each deliberate difference from klogg is a file in `docs/decisions/`
+//! (`docs/decisions.md` says how to add one). This test checks every file's name
+//! (`yyyyMMdd-hhmmss-topic.md`) and that it starts with a `# Topic` line. There is
+//! no generated index to keep up to date, so PRs adding decisions don't conflict.
 
 use std::path::{Path, PathBuf};
-
-/// The line after which the index is generated.
-const MARKER: &str =
-    "<!-- The list below is generated from docs/decisions/: don't edit it by hand. -->";
 
 fn docs() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs")
@@ -57,28 +53,18 @@ fn entries() -> (Vec<String>, Vec<String>) {
 }
 
 #[test]
-fn decisions_index_is_up_to_date() {
+fn every_decision_has_a_valid_name_and_title() {
     let (lines, problems) = entries();
     assert!(problems.is_empty(), "{}", problems.join("\n"));
-    let path = docs().join("decisions.md");
-    let current = std::fs::read_to_string(&path)
-        .unwrap()
-        .replace("\r\n", "\n");
-    let head = current
-        .split_once(MARKER)
-        .map(|(head, _)| head)
-        .unwrap_or_else(|| panic!("docs/decisions.md lacks the line {MARKER}"));
-    let wanted = format!("{head}{MARKER}\n\n{}\n", lines.join("\n"));
-    if current == wanted {
-        return;
-    }
-    if std::env::var_os("KLOGGR_UPDATE_DECISIONS").is_some() {
-        std::fs::write(&path, wanted).unwrap();
-        return;
-    }
-    panic!(
-        "docs/decisions.md is out of date with docs/decisions/: run \
-         KLOGGR_UPDATE_DECISIONS=1 cargo test -p kloggr-core --test decisions_index"
+    assert!(!lines.is_empty(), "docs/decisions/ has no decisions");
+}
+
+#[test]
+fn decisions_md_has_no_list_to_keep_up_to_date() {
+    let text = std::fs::read_to_string(docs().join("decisions.md")).unwrap();
+    assert!(
+        !text.contains("](decisions/2"),
+        "docs/decisions.md lists decisions again: PRs adding one would conflict there"
     );
 }
 

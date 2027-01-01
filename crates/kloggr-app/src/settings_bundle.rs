@@ -533,6 +533,7 @@ mod tests {
                     name: "Errors".into(),
                     pattern: "ERROR".into(),
                     regex: true,
+                    group: String::new(),
                 });
                 s.add_recent("secret search");
             });
@@ -552,6 +553,7 @@ mod tests {
                     name: "Mine".into(),
                     pattern: "mine".into(),
                     regex: true,
+                    group: String::new(),
                 }];
                 s.history.clear();
             });

@@ -16,7 +16,6 @@ use gpui::{
     px,
 };
 use gpui_component::button::{Button, ButtonVariants, DropdownButton};
-use gpui_component::checkbox::Checkbox;
 use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::menu::{DropdownMenu, PopupMenu};
 use gpui_component::resizable::{ResizableState, h_resizable, resizable_panel, v_resizable};
@@ -43,8 +42,7 @@ use crate::shortcuts::Shortcut;
 use crate::{msg, tr};
 use kloggr_core::highlight::{ColorLabels, ColorLines};
 use kloggr_core::search::find::Direction;
-use kloggr_core::search::records::{DEFAULT_RECORD_START, Records};
-use kloggr_core::searches::{self as compose, Mode};
+use kloggr_core::searches::{self as compose, Mode, PredefinedFilter};
 
 actions!(
     crawler,
@@ -87,6 +85,14 @@ pub struct UseSearch {
 #[action(namespace = crawler, no_json)]
 pub struct TogglePredefinedFilter {
     pub index: usize,
+}
+
+/// The "All of" item of a group of predefined filters (#22): checks all its
+/// filters, or unchecks them when they are all checked.
+#[derive(Clone, PartialEq, Debug, Action)]
+#[action(namespace = crawler, no_json)]
+pub struct TogglePredefinedFilterGroup {
+    pub group: String,
 }
 
 pub(crate) const CONTEXT: &str = "Crawler";
@@ -418,6 +424,13 @@ pub struct Crawler {
     /// Whole records (#16): each match shows its whole record. The search
     /// bar's box, like the context fields (not per file).
     pub(crate) whole_records: bool,
+    /// The record start and longest record shown last in this tab (#16).
+    pub(crate) record_values: Option<crate::records_toggle::Chosen>,
+    /// Where a press closed the records popup, and whether the toggle's
+    /// click only closes it (#16).
+    pub(crate) records_closed_at: Option<gpui::Point<gpui::Pixels>>,
+    pub(crate) records_press_closes: bool,
+    pub(crate) records_popup: Option<crate::records_toggle::RecordsPopup>,
     /// Hide matching lines (#10).
     pub(crate) hide: crate::hide::Hide,
     pub(crate) _hide_subscription: Option<Subscription>,
@@ -683,6 +696,10 @@ impl Crawler {
             context_after,
             context: defaults,
             whole_records: Preferences::get(cx).search.whole_records,
+            record_values: None,
+            records_closed_at: None,
+            records_press_closes: false,
+            records_popup: None,
             hide: Default::default(),
             _hide_subscription: None,
             searched_skipping: None,
@@ -977,6 +994,25 @@ impl Crawler {
             watch_paused: !self.watch_this_file,
             hide: self.saved_hide(),
         }
+    }
+
+    /// Adds marks on file lines `marks` (a tab moved here on the same file,
+    /// #66); lines already marked stay marked.
+    pub(crate) fn add_marks(&mut self, marks: Vec<u64>, cx: &mut Context<Self>) {
+        let Some(log) = self.log.clone() else {
+            self.pending_marks.extend(marks);
+            return;
+        };
+        let count = log.line_count();
+        self.filter.update(cx, |f, cx| {
+            let new: Vec<usize> = marks
+                .into_iter()
+                .map(|m| m as usize)
+                .filter(|&m| !f.marks().contains(m))
+                .collect();
+            f.toggle_marks(new, count);
+            cx.notify();
+        });
     }
 
     /// Restores the per-file state of a session, before the file is loaded
@@ -1697,13 +1733,51 @@ impl Crawler {
     }
 
     fn toggle_filter(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.change_filters(
+            |checked, _| match checked.get_mut(index) {
+                Some(on) => {
+                    *on = !*on;
+                    true
+                }
+                None => false,
+            },
+            window,
+            cx,
+        );
+    }
+
+    /// Checks or unchecks all the filters of `group` (#22).
+    fn toggle_filter_group(&mut self, group: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.change_filters(
+            |checked, filters| {
+                let (_, groups) = compose::filter_groups(filters);
+                match groups.iter().find(|(g, _)| g == group) {
+                    Some((_, members)) => {
+                        compose::toggle_group(checked, members);
+                        true
+                    }
+                    None => false,
+                }
+            },
+            window,
+            cx,
+        );
+    }
+
+    /// Sets the search to the predefined filters checked after `change`,
+    /// which is given those checked now; nothing if it returns false.
+    fn change_filters(
+        &mut self,
+        change: impl FnOnce(&mut Vec<bool>, &[PredefinedFilter]) -> bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let filters = SavedSearches::get(cx).filters;
         let mode = self.search_mode();
         let mut checked = compose::checked_filters(&self.search_text(cx), &filters, mode);
-        let Some(on) = checked.get_mut(index) else {
+        if !change(&mut checked, &filters) {
             return;
-        };
-        *on = !*on;
+        }
         let search = compose::from_filters(
             filters
                 .iter()
@@ -1780,7 +1854,7 @@ impl Crawler {
             .small()
             .outline()
             .dropdown_caret(true)
-            .dropdown_menu(move |menu, _, cx| {
+            .dropdown_menu(move |menu, window, cx| {
                 let filters = SavedSearches::get(cx).filters;
                 let checked = this
                     .upgrade()
@@ -1793,13 +1867,51 @@ impl Crawler {
                 if filters.is_empty() {
                     menu = menu.label(tr!("No predefined filters"));
                 }
-                for (index, f) in filters.iter().enumerate() {
-                    let on = checked.get(index).copied().unwrap_or(false);
+                let is_on = |index: usize| checked.get(index).copied().unwrap_or(false);
+                // Filters without a group, then a submenu per group (#22).
+                let (single, groups) = compose::filter_groups(&filters);
+                for &index in &single {
                     menu = menu.menu_with_check(
-                        f.name.clone(),
-                        on,
+                        filters[index].name.clone(),
+                        is_on(index),
                         Box::new(TogglePredefinedFilter { index }),
                     );
+                }
+                if !single.is_empty() && !groups.is_empty() {
+                    menu = menu.separator();
+                }
+                for (group, members) in groups {
+                    let items: Vec<(usize, String, bool)> = members
+                        .iter()
+                        .map(|&i| (i, filters[i].name.clone(), is_on(i)))
+                        .collect();
+                    let on = items.iter().filter(|(_, _, on)| *on).count();
+                    let all = on == items.len();
+                    // How many of its filters are checked, when some are.
+                    let label = if on == 0 {
+                        group.clone()
+                    } else {
+                        format!("{group} ({on}/{})", items.len())
+                    };
+                    menu = menu.submenu(label, window, cx, move |mut sub, _, _| {
+                        sub = sub
+                            .menu_with_check(
+                                tr!("All of \"{group}\"", group = group),
+                                all,
+                                Box::new(TogglePredefinedFilterGroup {
+                                    group: group.clone(),
+                                }),
+                            )
+                            .separator();
+                        for (index, name, on) in &items {
+                            sub = sub.menu_with_check(
+                                name.clone(),
+                                *on,
+                                Box::new(TogglePredefinedFilter { index: *index }),
+                            );
+                        }
+                        sub
+                    });
                 }
                 menu.separator()
                     .menu(tr!("Save search as filter…"), Box::new(SaveSearchAsFilter))
@@ -1889,18 +2001,6 @@ impl Crawler {
             self.info.text = self.count_text(cx);
         }
         cx.notify();
-    }
-
-    /// How records are found, with Whole records on; the default record
-    /// start if the option's isn't a valid regular expression.
-    fn record_finder(&self, cx: &gpui::App) -> Option<Records> {
-        if !self.whole_records {
-            return None;
-        }
-        let search = &Preferences::get(cx).search;
-        Records::new(&search.record_start, search.record_lines)
-            .or_else(|_| Records::new(DEFAULT_RECORD_START, search.record_lines))
-            .ok()
     }
 
     /// Finds the records of the matches already found, on a worker: Whole
@@ -2000,29 +2100,6 @@ impl Crawler {
                 &self.context_after,
                 tr!("Lines shown after each match (like grep -A)"),
             ))
-    }
-
-    /// The Whole records box (#16), after the context fields.
-    fn whole_records_box(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .id("whole-records-box")
-            .flex_none()
-            .debug_selector(|| "whole-records".into())
-            .tooltip(|window, cx| {
-                Tooltip::new(tr!(
-                    "Show each match's whole record: from its line starting with a date to the next one, as with a stack trace (record start in Options > General)"
-                ))
-                .build(window, cx)
-            })
-            .child(
-                Checkbox::new("whole-records")
-                    .label(tr!("Whole records"))
-                    .checked(self.whole_records)
-                    .small()
-                    .on_click(cx.listener(|this, checked: &bool, _, cx| {
-                        this.set_whole_records(*checked, cx)
-                    })),
-            )
     }
 
     /// The Clear button: empties the search box and focuses it (klogg's
@@ -2159,7 +2236,7 @@ impl Crawler {
                     }),
             )
             .child(self.context_fields(cx))
-            .child(self.whole_records_box(cx))
+            .child(self.records_toggle(pressed, cx))
             .child(
                 option(
                     "match-case",
@@ -2544,6 +2621,11 @@ impl Render for Crawler {
             .on_action(cx.listener(|this, a: &TogglePredefinedFilter, window, cx| {
                 this.toggle_filter(a.index, window, cx)
             }))
+            .on_action(
+                cx.listener(|this, a: &TogglePredefinedFilterGroup, window, cx| {
+                    this.toggle_filter_group(&a.group, window, cx)
+                }),
+            )
             .on_action(cx.listener(|_, _: &ClearSearchHistory, _, cx| {
                 SavedSearches::update(cx, |s| s.history.clear())
             }))
@@ -3645,6 +3727,131 @@ mod tests {
         assert_eq!(info(&crawler, cx).text, "2 matches found");
     }
 
+    /// The Whole records toggle (#16, 2027-01-01): a click while off opens
+    /// the popup, prefilled from the options, then from the values last
+    /// shown; a bad pattern or count can't be shown; Show records turns it
+    /// on with those values and searches again; a click while on turns it
+    /// off at once; Cancel changes nothing; Use as default writes Options.
+    #[gpui::test]
+    fn records_toggle_and_popup(cx: &mut TestAppContext) {
+        use crate::records_toggle::PopupError;
+        let log = TempLog::new("records-toggle", 0);
+        std::fs::write(
+            &log.0,
+            "== 1 start\nERROR one\n  detail\n== 2 next\nINFO two\n",
+        )
+        .unwrap();
+        let (crawler, cx) = crawler(cx, &log);
+        let rows = |cx: &mut VisualTestContext| -> Vec<usize> {
+            crawler.read_with(cx, |c, cx| c.filter().read(cx).rows().iter().collect())
+        };
+        let default = cx.read(|cx| crate::preferences::Preferences::get(cx).search.clone());
+        assert_eq!(search(&crawler, cx, "ERROR", SearchOptions::default()), [1]);
+        // Off: the popup opens with the defaults; nothing is on yet.
+        crawler.update_in(cx, |c, window, cx| c.click_records_toggle(window, cx));
+        crawler.read_with(cx, |c, cx| {
+            assert!(!c.whole_records && c.records_popup.is_some());
+            assert_eq!(
+                c.popup_values(cx),
+                Ok((default.record_start.clone(), default.record_lines))
+            );
+        });
+        // A bad pattern, then a bad count.
+        crawler.update_in(cx, |c, window, cx| {
+            c.fill_records_popup("(", "10", false, window, cx)
+        });
+        assert_eq!(
+            crawler.read_with(cx, |c, cx| c.popup_values(cx)),
+            Err(PopupError::Start)
+        );
+        crawler.update_in(cx, |c, window, cx| {
+            c.fill_records_popup("^==", "1", false, window, cx);
+            c.show_records(window, cx);
+        });
+        assert_eq!(
+            crawler.read_with(cx, |c, cx| c.popup_values(cx)),
+            Err(PopupError::Lines)
+        );
+        assert!(crawler.read_with(cx, |c, _| !c.whole_records));
+        // Cancel: nothing changes.
+        crawler.update(cx, |c, cx| c.close_records_popup(cx));
+        assert!(crawler.read_with(cx, |c, _| c.records_popup.is_none() && !c.whole_records));
+        // Show records: on, with this tab's values.
+        crawler.update_in(cx, |c, window, cx| {
+            c.click_records_toggle(window, cx);
+            c.fill_records_popup("^==", "10", false, window, cx);
+            c.show_records(window, cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(rows(cx), [0, 1, 2]);
+        crawler.read_with(cx, |c, cx| {
+            assert!(c.whole_records && c.records_popup.is_none());
+            assert_eq!(c.record_values(cx), ("^==".to_owned(), 10));
+        });
+        // The options are unchanged without Use as default.
+        assert_eq!(
+            cx.read(|cx| crate::preferences::Preferences::get(cx)
+                .search
+                .record_start
+                .clone()),
+            default.record_start
+        );
+        // A click while on turns it off, with no popup.
+        crawler.update_in(cx, |c, window, cx| c.click_records_toggle(window, cx));
+        assert!(crawler.read_with(cx, |c, _| !c.whole_records && c.records_popup.is_none()));
+        assert_eq!(rows(cx), [1]);
+        // Opened again: the values last shown; Use as default saves them.
+        crawler.update_in(cx, |c, window, cx| c.open_records_popup(window, cx));
+        assert_eq!(
+            crawler.read_with(cx, |c, cx| c.popup_values(cx)),
+            Ok(("^==".to_owned(), 10))
+        );
+        crawler.update_in(cx, |c, window, cx| {
+            c.fill_records_popup("^== ", "20", true, window, cx);
+            c.show_records(window, cx);
+        });
+        cx.run_until_parked();
+        let saved = cx.read(|cx| crate::preferences::Preferences::get(cx).search.clone());
+        assert_eq!(
+            (saved.record_start.as_str(), saved.record_lines),
+            ("^==", 20)
+        );
+        assert_eq!(rows(cx), [0, 1, 2]);
+        // A press on the toggle while the popup is open only closes it.
+        crawler.update_in(cx, |c, window, cx| {
+            c.open_records_popup(window, cx);
+            c.press_records_toggle(gpui::point(px(1.), px(1.)));
+            c.click_records_toggle(window, cx);
+        });
+        assert!(crawler.read_with(cx, |c, _| c.records_popup.is_none() && c.whole_records));
+        // Chosen without Use as default, then the defaults change in
+        // Options: the new defaults win, in this tab and in the popup.
+        crawler.update_in(cx, |c, window, cx| {
+            c.open_records_popup(window, cx);
+            c.fill_records_popup("^INFO", "5", false, window, cx);
+            c.show_records(window, cx);
+        });
+        assert_eq!(
+            crawler.read_with(cx, |c, cx| c.record_values(cx)),
+            ("^INFO".to_owned(), 5)
+        );
+        cx.update(|_, cx| {
+            let mut options = crate::preferences::Preferences::get(cx).clone();
+            options.search.record_start = "^ERROR".into();
+            options.search.record_lines = 30;
+            crate::preferences::Preferences::set(options, None, cx);
+        });
+        assert_eq!(
+            crawler.read_with(cx, |c, cx| c.record_values(cx)),
+            ("^ERROR".to_owned(), 30)
+        );
+        crawler.update_in(cx, |c, window, cx| c.open_records_popup(window, cx));
+        assert_eq!(
+            crawler.read_with(cx, |c, cx| c.popup_values(cx)),
+            Ok(("^ERROR".to_owned(), 30))
+        );
+    }
+
     /// Search within results (#20): each search scans the matches of the
     /// tab it was started from, in a new tab with the file's line numbers.
     #[gpui::test]
@@ -4352,7 +4559,6 @@ mod tests {
     #[gpui::test]
     fn selection_into_search_filters_and_history(cx: &mut TestAppContext) {
         use kloggr_core::search::find::Found;
-        use kloggr_core::searches::PredefinedFilter;
         let log = TempLog::new("compose", 9);
         let (crawler, cx) = crawler(cx, &log);
         cx.update(|_, cx| SavedSearches::init(None, cx));
@@ -4389,11 +4595,19 @@ mod tests {
                         name: "Errors".into(),
                         pattern: "ERROR".into(),
                         regex: true,
+                        group: String::new(),
                     },
                     PredefinedFilter {
                         name: "Dots".into(),
                         pattern: "a.b".into(),
                         regex: false,
+                        group: "Odd".into(),
+                    },
+                    PredefinedFilter {
+                        name: "Lines".into(),
+                        pattern: "line".into(),
+                        regex: true,
+                        group: "Odd".into(),
                     },
                 ]
             })
@@ -4407,6 +4621,16 @@ mod tests {
             assert_eq!(c.search_text(cx), r"ERROR|a\.b");
             c.toggle_filter(0, window, cx);
             assert_eq!(c.search_text(cx), r"a\.b");
+            // A group (#22): one checked, so all get checked; then none.
+            c.toggle_filter(0, window, cx);
+            c.toggle_filter_group("Odd", window, cx);
+            assert_eq!(c.search_text(cx), r"ERROR|a\.b|line");
+            c.toggle_filter_group("Odd", window, cx);
+            assert_eq!(c.search_text(cx), "ERROR");
+            c.toggle_filter_group("None such", window, cx);
+            assert_eq!(c.search_text(cx), "ERROR");
+            c.toggle_filter(0, window, cx);
+            c.toggle_filter(1, window, cx);
         });
 
         // Searches go into the history; picking one runs it.

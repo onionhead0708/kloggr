@@ -153,8 +153,30 @@ tab_action!(
     OpenTabFolder,
     RenameTab,
     ResetTabName,
+    MoveTabToNewWindow,
     ToggleWatchFile
 );
+
+/// The tab context menu's Move to window ▸ (#66): moves tab `index` to the
+/// main window whose workspace entity is `target`.
+#[derive(Clone, PartialEq, Debug, Action)]
+#[action(namespace = workspace, no_json)]
+pub struct MoveTabToWindow {
+    pub index: usize,
+    pub target: u64,
+}
+
+/// A tab on its way to another window (#66): what it shows and its state.
+struct MovedTab {
+    path: PathBuf,
+    context: FileContext,
+    /// The indexed file, not indexed again; `None` while still indexing.
+    log: Option<Arc<LogFile>>,
+    name: Option<String>,
+    color_labels: kloggr_core::highlight::ColorLabels,
+    /// Its notes, merged with those the new tab loads from the store.
+    notes: Vec<kloggr_core::notes::Note>,
+}
 
 /// klogg's defaults: `QKeySequence::Open`, `Close`, `Quit`, and the tab keys
 /// of `TabbedCrawlerWidget::keyPressEvent`.
@@ -1586,6 +1608,20 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.open_indexed(path, context, None, window, cx);
+    }
+
+    /// [`open_with`](Self::open_with), showing `log` if given: a file
+    /// already indexed (a tab moved from another window, #66) isn't
+    /// indexed again.
+    fn open_indexed(
+        &mut self,
+        path: PathBuf,
+        context: Option<FileContext>,
+        log: Option<Arc<LogFile>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let path = std::fs::canonicalize(&path).unwrap_or(path);
         if let Some(index) = self.tabs.iter().position(|t| t.path == path) {
             self.activate(index, window, cx);
@@ -1671,17 +1707,21 @@ impl Workspace {
         let cancel = Arc::new(AtomicBool::new(false));
         let thread_cancel = cancel.clone();
         let thread_path = path.clone();
-        background::spawn_blocking(
-            "kloggr-index",
-            move || {
-                let result = LogFile::open_with(&thread_path, options, &thread_cancel, |p| {
-                    tx.send_blocking(IndexEvent::Progress(p)).ok();
-                });
-                tx.send_blocking(IndexEvent::Done(result.map(Arc::new)))
-                    .ok();
-            },
-            cx,
-        );
+        if let Some(log) = log {
+            tx.try_send(IndexEvent::Done(Ok(log))).ok();
+        } else {
+            background::spawn_blocking(
+                "kloggr-index",
+                move || {
+                    let result = LogFile::open_with(&thread_path, options, &thread_cancel, |p| {
+                        tx.send_blocking(IndexEvent::Progress(p)).ok();
+                    });
+                    tx.send_blocking(IndexEvent::Done(result.map(Arc::new)))
+                        .ok();
+                },
+                cx,
+            );
+        }
 
         let started = Instant::now();
         let tab_crawler = crawler.clone();
@@ -2258,9 +2298,132 @@ impl Workspace {
         window.set_window_title(&self.title());
     }
 
+    /// The other main windows, for the tab menu's Move to window ▸ (#66):
+    /// each one's workspace id and the name of its current tab.
+    fn other_windows(me: EntityId, cx: &App) -> Vec<(u64, String)> {
+        MainWindows::live(cx)
+            .into_iter()
+            .filter(|w| w.entity_id() != me)
+            .map(|w| {
+                let ws = w.read(cx);
+                let name = ws.tabs.get(ws.active).map_or_else(
+                    || tr!("Window without files").to_string(),
+                    |t| ws.tab_label(t),
+                );
+                (w.entity_id().as_u64(), name)
+            })
+            .collect()
+    }
+
+    /// Moves tab `index` to the window of workspace `target`, or to a new
+    /// window (#66), with its state: search options and results tabs,
+    /// marks, search limits, line colours, color labels, follow, its name
+    /// and its notes. The file isn't indexed again; the searches run again.
+    fn move_tab_to_window(
+        &mut self,
+        index: usize,
+        target: Option<u64>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(tab) = self.tabs.get(index) else {
+            return;
+        };
+        let crawler = tab.crawler.clone();
+        let path = tab.path.clone();
+        let notes = crawler.update(cx, |c, cx| c.notes.update(cx, |n, cx| n.for_move(cx)));
+        let moved = {
+            let c = crawler.read(cx);
+            MovedTab {
+                context: c.context(cx),
+                log: c.log.clone(),
+                name: self.session.tab_name(&path).map(str::to_owned),
+                color_labels: c.color_labels.clone(),
+                notes,
+                path,
+            }
+        };
+        let target = target.and_then(|id| {
+            MainWindows::live(cx)
+                .into_iter()
+                .find(|w| w.entity_id().as_u64() == id)
+        });
+        let config_dir = self.config_dir.clone();
+        let (source, source_window) = (cx.entity().downgrade(), window.window_handle());
+        cx.defer(move |cx| {
+            // The target first: if it can't be opened, the tab stays here.
+            let target = target.or_else(|| {
+                crate::open_main_window(config_dir, None, Vec::new(), Default::default(), cx)?;
+                MainWindows::live(cx).into_iter().last()
+            });
+            let Some(ws) = target else {
+                return;
+            };
+            source_window
+                .update(cx, |_, window, cx| {
+                    source
+                        .update(cx, |this, cx| {
+                            if let Some(index) = this.tabs.iter().position(|t| t.crawler == crawler)
+                            {
+                                this.remove_tab(index, window, cx);
+                            }
+                        })
+                        .ok();
+                })
+                .ok();
+            let handle = ws.read(cx).window;
+            handle
+                .update(cx, |_, window, cx| {
+                    ws.update(cx, |ws, cx| ws.adopt_tab(moved, window, cx));
+                    window.activate_window();
+                })
+                .ok();
+        });
+    }
+
+    /// Shows a tab moved from another window (see [`move_tab_to_window`](Self::move_tab_to_window)).
+    fn adopt_tab(&mut self, moved: MovedTab, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(name) = &moved.name {
+            self.update_session(cx, |s| s.set_tab_name(&moved.path, name));
+        }
+        let before = self.tabs.len();
+        let marks = moved.context.marks.clone();
+        self.open_indexed(
+            moved.path.clone(),
+            Some(moved.context),
+            moved.log,
+            window,
+            cx,
+        );
+        let (labels, notes) = (moved.color_labels, moved.notes);
+        if self.tabs.len() > before
+            && let Some(tab) = self.tabs.last()
+        {
+            tab.crawler.update(cx, |c, cx| {
+                c.color_labels = labels;
+                c.show_color_labels(cx);
+                c.notes.update(cx, |n, cx| n.adopt(notes, cx));
+            });
+        } else if let Some(tab) = self.tabs.iter().find(|t| t.path == moved.path) {
+            // The file is already open here: that tab is shown, and gets the
+            // moved tab's marks and notes, so that none is lost. Its own
+            // searches, line colours and labels stay.
+            tab.crawler.update(cx, |c, cx| {
+                c.add_marks(marks, cx);
+                c.notes.update(cx, |n, cx| n.adopt(notes, cx));
+            });
+        }
+    }
+
     /// Closes tab `index`; the next one, or else the previous one, becomes
     /// current (as in Qt's tab widget).
     fn close_tab(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.remove_tab(index, window, cx);
+    }
+
+    /// Takes tab `index` away (closed, or moved to another window); the
+    /// next one, or else the previous one, becomes current.
+    fn remove_tab(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         if index >= self.tabs.len() {
             return;
         }
@@ -2944,10 +3107,12 @@ impl Workspace {
                 })
                 .context_menu({
                     let tab_menu = self.tab_menu.clone();
+                    let me = self.id;
                     let watched = tab.crawler.read(cx).watch_this_file;
-                    move |menu, _, cx| {
+                    move |menu, window, cx| {
                         *tab_menu.borrow_mut() = Some(cx.entity().downgrade());
-                        menu.menu(tr!("Close this"), Box::new(CloseTab { index }))
+                        let menu = menu
+                            .menu(tr!("Close this"), Box::new(CloseTab { index }))
                             .menu(tr!("Close others"), Box::new(CloseOtherTabs { index }))
                             .menu_with_disabled(
                                 tr!("Close to the left"),
@@ -2973,6 +3138,34 @@ impl Workspace {
                                 Box::new(ToggleWatchFile { index }),
                             )
                             .separator()
+                            .menu(
+                                tr!("Move to new window"),
+                                Box::new(MoveTabToNewWindow { index }),
+                            );
+                        // Move to window ▸, with two windows or more (#66).
+                        let others = Workspace::other_windows(me, cx);
+                        let menu = if others.is_empty() {
+                            menu
+                        } else {
+                            menu.submenu(
+                                tr!("Move to window"),
+                                window,
+                                cx,
+                                move |mut menu, _, _| {
+                                    for (target, name) in &others {
+                                        menu = menu.menu(
+                                            name.clone(),
+                                            Box::new(MoveTabToWindow {
+                                                index,
+                                                target: *target,
+                                            }),
+                                        );
+                                    }
+                                    menu
+                                },
+                            )
+                        };
+                        menu.separator()
                             .menu(tr!("Rename tab"), Box::new(RenameTab { index }))
                             .menu(tr!("Reset tab name"), Box::new(ResetTabName { index }))
                     }
@@ -3270,6 +3463,12 @@ impl Render for Workspace {
                 this.close_tabs(|i| i > keep, window, cx)
             }))
             .on_action(cx.listener(|this, a: &CopyTabPath, _, cx| this.copy_path(a.index, cx)))
+            .on_action(cx.listener(|this, a: &MoveTabToNewWindow, window, cx| {
+                this.move_tab_to_window(a.index, None, window, cx)
+            }))
+            .on_action(cx.listener(|this, a: &MoveTabToWindow, window, cx| {
+                this.move_tab_to_window(a.index, Some(a.target), window, cx)
+            }))
             .on_action(
                 cx.listener(|this, a: &ActivateTab, window, cx| this.activate(a.index, window, cx)),
             )
@@ -4677,6 +4876,117 @@ mod tests {
             ws.open_url("ftp://x/y".into(), window, cx)
         });
         assert!(ws.read_with(cx, |ws, _| ws.status().contains("not an http")));
+        let _ = std::fs::remove_dir_all(Workspace::temp_root());
+    }
+
+    /// #66: a tab moved to a new window, then to another existing window,
+    /// keeps its marks, its notes (saved, and a temporary tab's in
+    /// memory), its color labels and its name, and isn't indexed again.
+    #[gpui::test]
+    fn move_tab_to_another_window(cx: &mut TestAppContext) {
+        let fx = Fixture::new("move-tab");
+        let a = fx.log("a.log", 5);
+        let (ws, cx) = workspace(cx, fx.config());
+        ws.update_in(cx, |ws, window, cx| ws.open(a.clone(), window, cx));
+        wait_indexed(&ws, cx);
+        // A temporary tab too (as from the clipboard).
+        let temp = Workspace::temp_file("clipboard", ".log").unwrap();
+        std::fs::write(&temp, "t 0\nt 1\nt 2\n").unwrap();
+        ws.update_in(cx, |ws, window, cx| ws.open(temp.clone(), window, cx));
+        wait_indexed(&ws, cx);
+        cx.run_until_parked();
+
+        let crawler = |ws: &Entity<Workspace>, i: usize, cx: &mut VisualTestContext| {
+            ws.read_with(cx, |ws, _| ws.tabs[i].crawler.clone())
+        };
+        let marks = |c: &Entity<Crawler>, cx: &mut VisualTestContext| -> Vec<usize> {
+            c.read_with(cx, |c, cx| c.filter().read(cx).marks().iter().collect())
+        };
+        let texts = |c: &Entity<Crawler>, cx: &mut VisualTestContext| {
+            c.read_with(cx, |c, cx| c.notes.read(cx).texts())
+        };
+        let note = |c: &Entity<Crawler>, line: usize, text: &str, cx: &mut VisualTestContext| {
+            let notes = c.read_with(cx, |c, _| c.notes.clone());
+            notes.update(cx, |n, cx| {
+                n.add(line, 1, None, cx);
+                let id = n.ids().last().cloned().unwrap();
+                n.edited(&id, text.into(), cx);
+            });
+        };
+        let first = crawler(&ws, 0, cx);
+        first.update(cx, |c, cx| {
+            c.toggle_marks_for_test(1, cx);
+            c.toggle_marks_for_test(3, cx);
+            c.color_label(crate::log_view::LabelOp::Set(2), "a 4", cx);
+        });
+        note(&first, 2, "saved note", cx);
+        let second = crawler(&ws, 1, cx);
+        second.update(cx, |c, cx| c.toggle_marks_for_test(0, cx));
+        note(&second, 1, "memory note", cx);
+        ws.update(cx, |ws, cx| {
+            ws.update_session(cx, |s| s.set_tab_name(&a, "named"))
+        });
+        let log = first.read_with(cx, |c, _| c.log.clone().unwrap());
+        cx.run_until_parked();
+
+        // Move to new window.
+        ws.update_in(cx, |ws, window, cx| {
+            ws.move_tab_to_window(0, None, window, cx)
+        });
+        cx.run_until_parked();
+        let ws2 = cx.update(|_, cx| {
+            let live = MainWindows::live(cx);
+            assert_eq!(live.len(), 2);
+            live[1].clone()
+        });
+        assert_eq!(ws.read_with(cx, |ws, _| ws.tabs.len()), 1);
+        assert_eq!(ws2.read_with(cx, |ws, _| ws.tabs.len()), 1);
+        let moved = crawler(&ws2, 0, cx);
+        assert_eq!(ws2.read_with(cx, |ws, _| ws.tabs[0].path.clone()), a);
+        let same = moved.read_with(cx, |c, _| {
+            c.log.as_ref().is_some_and(|l| Arc::ptr_eq(l, &log))
+        });
+        assert!(same, "not indexed again");
+        assert_eq!(marks(&moved, cx), [1, 3]);
+        assert_eq!(texts(&moved, cx), ["saved note"]);
+        assert_eq!(
+            moved.read_with(cx, |c, _| c.color_labels.label_of("a 4")),
+            Some(2)
+        );
+        assert_eq!(
+            ws2.read_with(cx, |ws, _| ws.tab_label(&ws.tabs[0])),
+            "named"
+        );
+
+        // Move to window: the temporary tab, into the new window.
+        let target = ws2.entity_id().as_u64();
+        ws.update_in(cx, |ws, window, cx| {
+            ws.move_tab_to_window(0, Some(target), window, cx)
+        });
+        cx.run_until_parked();
+        assert_eq!(cx.update(|_, cx| MainWindows::live(cx)).len(), 2);
+        assert!(ws.read_with(cx, |ws, _| ws.tabs.is_empty()));
+        assert_eq!(ws2.read_with(cx, |ws, _| ws.tabs.len()), 2);
+        let moved = crawler(&ws2, 1, cx);
+        assert_eq!(marks(&moved, cx), [0]);
+        assert_eq!(texts(&moved, cx), ["memory note"]);
+
+        // The file already open in the target: that tab gets the moved
+        // tab's marks and notes (review of #160), none is lost.
+        ws.update_in(cx, |ws, window, cx| ws.open(temp.clone(), window, cx));
+        wait_indexed(&ws, cx);
+        cx.run_until_parked();
+        let again = crawler(&ws, 0, cx);
+        again.update(cx, |c, cx| c.toggle_marks_for_test(2, cx));
+        note(&again, 2, "second memory note", cx);
+        ws.update_in(cx, |ws, window, cx| {
+            ws.move_tab_to_window(0, Some(target), window, cx)
+        });
+        cx.run_until_parked();
+        assert!(ws.read_with(cx, |ws, _| ws.tabs.is_empty()));
+        assert_eq!(ws2.read_with(cx, |ws, _| ws.tabs.len()), 2);
+        assert_eq!(marks(&moved, cx), [0, 2]);
+        assert_eq!(texts(&moved, cx), ["memory note", "second memory note"]);
         let _ = std::fs::remove_dir_all(Workspace::temp_root());
     }
 

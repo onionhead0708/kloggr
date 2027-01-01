@@ -17,7 +17,7 @@ stays GPLv3. Keep klogg's copyright notices where code is translated closely.
 | kloggr user guide | `docs/user-guide.md` | Shown by Help > Documentation; update it with each user-visible change |
 | klogg issue review | `docs/klogg-issues.md` | Which klogg open issues were checked (up to which number) and the kloggr issue filed for each; continue from there |
 | Issue triage | labels and a triage comment on each issue (`docs/enhancement-triage.md` is frozen, for issues triaged before 2026-12-27) | Why an issue has its category and effort, its analysis and recommendation; how to triage: `.claude/skills/issue-batch/SKILL.md` |
-| kloggr decisions | `docs/decisions.md` (index), one file per decision in `docs/decisions/` | Deliberate differences from klogg and why. Read before changing a behavior to match klogg, and add an entry for each new difference (how-to at the top of the index) |
+| kloggr decisions | `docs/decisions.md` (how-to), one file per decision in `docs/decisions/` | Deliberate differences from klogg and why. Read before changing a behavior to match klogg, and add an entry for each new difference (how-to at the top of the index) |
 | klogg test data | `~/dev/klogg/test_data`, `~/dev/klogg/tests` | Port the test cases, reuse the sample files |
 | dbdelve | https://github.com/ShayanAbbas1/dbdelve (GPL-3.0, GPUI) | Working GPUI app: bootstrap, keymaps, theming, virtualized grids, Linux packaging, its `AGENTS.md` GPUI rules |
 | gpui-component | https://github.com/longbridge/gpui-component | Widgets: dock, tabs, table, inputs, menus. Read its examples |
@@ -141,11 +141,16 @@ check new shortcuts in the real app too (see `docs/decisions/20261110-070215-col
   and a test that assumed the aliases failed on Windows.
 - **GPUI overlays**: a tooltip or popup drawn by an element (e.g. the note tooltip in
   `log_view.rs`) goes in `gpui::deferred(anchored().position(p).child(..))`, so it paints
-  above the other views. gpui-component's `Button` has no `.disabled()` method in 0.8.0
-  (it is a field); `Entity<T>::focus_handle` and `cx.new` need `Focusable` and
+  above the other views. gpui-component's `Button::disabled()` comes from the
+  `Disableable` trait (import it; without it the method looks missing); `Entity<T>::focus_handle` and `cx.new` need `Focusable` and
   `AppContext` in scope. `Button::selected` needs `Selectable` in scope. Focusing a
   text box from a menu action is undone when the menu closes and gives the focus back:
   focus it in `cx.defer_in(window, ..)` (the hide bar, #10). `Preferences::set` takes `Option<&mut Window>`.
+  A popup that closes with `on_mouse_down_out` and is opened by a toggle opens again
+  when the toggle is clicked (the press closes it, the click reopens it): note the press
+  in the toggle's `capture_any_mouse_down`, which runs before the out handler, and let
+  that click only close (the Whole records popup, #168). Check a popup's fields when
+  they change, not in `render`.
 - **gpui-component widgets** (0.8.0): a split button is `DropdownButton::new(id).button(b)
   .dropdown_menu(..)`; it has no `debug_selector`, so wrap it in a `div` for tests. A menu
   item without an action is `PopupMenuItem::new(label).on_click(..).disabled(..)` (with
@@ -279,7 +284,8 @@ check new shortcuts in the real app too (see `docs/decisions/20261110-070215-col
   master merged in). After each merge of a stack, check with
   `git merge-base --is-ancestor <head> origin/master`. Update its body either way. Each merge can leave the other open PRs of the batch
   in conflict: merge master into each (no rebase), keep both sides, regenerate the template
-  and the decisions index (never merge those two by hand), and run fmt, clippy and the tests before pushing.
+  (never merge it by hand), and run fmt, clippy and the tests before pushing. Decision
+  files don't conflict: `docs/decisions.md` has no list of them since 2027-01-01.
 - **Owner decisions relayed by another session**: auto mode may refuse to record them on
   GitHub (e.g. editing a triage comment to add a `**Decision (owner, …)**` line). Ask the
   owner in this session, or give the coordinator the exact text to add.
@@ -400,9 +406,8 @@ Optional:
 - Every core feature ports the relevant klogg tests or behaviors and adds unit tests.
 - When behavior is unclear, check what klogg does in `~/dev/klogg` before inventing.
 - Record every deliberate difference from klogg as a file in `docs/decisions/`
-  (`yyyyMMdd-hhmmss-topic.md`, UTC; klogg, kloggr, why, code), then regenerate the
-  `docs/decisions.md` index with
-  `KLOGGR_UPDATE_DECISIONS=1 cargo test -p kloggr-core --test decisions_index`.
+  (`yyyyMMdd-hhmmss-topic.md`, UTC; klogg, kloggr, why, code). There is no index to
+  regenerate; `cargo test -p kloggr-core --test decisions` checks the names and titles.
 - Every user-visible string goes through `tr!("…")` (or `msg!` in constants, translated with
   `i18n::tr` where shown); regenerate the template with
   `KLOGGR_UPDATE_TEMPLATE=1 cargo test -p kloggr-app template` (`docs/translating.md`).

@@ -108,6 +108,9 @@ pub struct Notes {
     /// The note whose editor gets the focus once drawn.
     focus_next: Option<SharedString>,
     message: Option<SharedString>,
+    /// Notes kept in memory that a tab moved from another window brought
+    /// (#66), taken when the file is first set.
+    adopted: Vec<Note>,
     _save: Option<Task<()>>,
 }
 
@@ -129,6 +132,7 @@ impl Notes {
             selected: None,
             focus_next: None,
             message: None,
+            adopted: Vec::new(),
             _save: None,
         }
     }
@@ -157,6 +161,9 @@ impl Notes {
                 self.deleted = deleted;
                 self.items = live.into_iter().map(Item::new).collect();
             }
+            // A moved tab's notes: those not saved (a temporary tab's, or
+            // the store failed) come with it.
+            self.merge_adopted();
         }
         self.log = log;
         self.resolve();
@@ -217,6 +224,41 @@ impl Notes {
         self.focus_next = Some(id);
         cx.emit(NotesEvent::Changed);
         cx.notify();
+    }
+
+    /// For moving the tab to another window (#66): saves the notes now, and
+    /// returns them all for the new tab to [`adopt`](Self::adopt): those of
+    /// a temporary tab are kept only in memory, and a failed save loses
+    /// nothing.
+    pub fn for_move(&mut self, cx: &mut Context<Self>) -> Vec<Note> {
+        self.save_now(cx);
+        self.kept()
+            .into_iter()
+            .filter(|n| !n.deleted && !n.text.trim().is_empty())
+            .collect()
+    }
+
+    /// Takes the notes a moved tab brought (see [`for_move`](Self::for_move)):
+    /// merged by id when its file is set, or at once if it is (the moved
+    /// file was already open in this window).
+    pub fn adopt(&mut self, notes: Vec<Note>, cx: &mut Context<Self>) {
+        self.adopted = notes;
+        if self.log.is_some() {
+            self.merge_adopted();
+            self.resolve();
+            cx.emit(NotesEvent::Changed);
+            cx.notify();
+        }
+    }
+
+    fn merge_adopted(&mut self) {
+        for note in std::mem::take(&mut self.adopted) {
+            if !self.items.iter().any(|i| i.note.id == note.id)
+                && !self.deleted.iter().any(|n| n.id == note.id)
+            {
+                self.items.push(Item::new(note));
+            }
+        }
     }
 
     /// The name the notes are kept under; `None` in memory only.

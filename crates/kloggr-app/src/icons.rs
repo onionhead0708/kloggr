@@ -41,10 +41,13 @@ pub enum KloggrIcon {
     /// Follow's arrow.
     SeparatorPrevious,
     SeparatorNext,
+    /// Whole records (#16): a bracket around a line and its continuation
+    /// lines.
+    WholeRecords,
 }
 
 impl KloggrIcon {
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::Search,
         Self::Follow,
         Self::MatchCase,
@@ -53,6 +56,7 @@ impl KloggrIcon {
         Self::AutoRefresh,
         Self::SeparatorPrevious,
         Self::SeparatorNext,
+        Self::WholeRecords,
     ];
 
     fn file(self) -> (&'static str, &'static [u8]) {
@@ -71,6 +75,7 @@ impl KloggrIcon {
             Self::Regex => svg!("regex"),
             Self::Inverse => svg!("inverse"),
             Self::AutoRefresh => svg!("auto-refresh"),
+            Self::WholeRecords => svg!("whole-records"),
             Self::SeparatorPrevious => svg!("separator-previous"),
             Self::SeparatorNext => svg!("separator-next"),
         }

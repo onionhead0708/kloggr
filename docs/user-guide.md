@@ -81,6 +81,15 @@ the search results out:
 - **Export selection to clipboard** and **Export selection to file…** take
   only the selected lines; their labels say how many ("(7 lines)"). They are
   greyed while nothing is selected.
+- **HTML with the colours:** in the save dialog of either *to file* item,
+  give the file a name ending in `.html` (or `.htm`). kloggr then writes a
+  web page with the colours you see: highlighters, color labels, line
+  colours and ANSI colours, on the view's text and background colours. It
+  has no line numbers. Open it in a browser or attach it to a ticket. Any
+  other name saves the lines as text. The next save suggests the type you
+  chose last. The same works for **Save to file** in the main view's
+  right-click menu. Lines longer than 256 KiB are written without colours,
+  as the view shows them.
 
 A pattern with an error turns the search box's border red, and the status
 line says what is wrong (hover over it for the whole message).
@@ -116,7 +125,13 @@ the tabs** hides the × buttons, against closing files by mistake.
 (Ctrl+Shift+O) shows each tab's name in bold with its folder after it, and
 filters them on both as you type (`*` and `?` are wildcards). The
 tab's context menu renames the tab, copies the file's path, opens its folder
-and closes tabs. **File > Close Others** closes every tab but the current one;
+and closes tabs. Its **Move to new window** and **Move to window ▸** take the
+tab to another kloggr window with everything it had: its marks and notes, its
+search and results tabs, search limits, line colours, color labels, follow
+mode and name. The file isn't read again; the searches run again in the new
+window. If that window already shows the file, its tab is shown instead and
+gets the moved tab's marks and notes; its own search, line colours and color
+labels stay. **File > Close Others** closes every tab but the current one;
 it, Close to the left and Close to the right can be given keys in
 **Tools > Options… > Shortcuts**.
 
@@ -263,9 +278,25 @@ results tab of the file, and are not saved with the file or the session.
 ### Whole records
 
 Many logs write one event over several lines: a line starting with a date,
-then lines without one, such as a stack trace. Tick **Whole records**, after
-the context fields, and each match shows its whole *record* in the filtered
-view: from the line starting with a date to the next such line.
+then lines without one, such as a stack trace. Click the **Whole records**
+button (a bracket around lines, before Aa in the search bar) and each match
+shows its whole *record* in the filtered view: from the line starting with a
+date to the next such line.
+
+The first click opens a small window under the button:
+
+```
+ Record starts with (regex)   [^\d{4}-\d\d-\d\d[ T]\d\d:\d\d    ]
+ Longest record (lines)       [1000 ]
+ ☐ Use as default                        [Cancel] [Show records]
+```
+
+**Show records** (or Enter) turns it on and searches again; **Cancel** (or
+Esc) changes nothing. A pattern that isn't a valid regular expression, or a
+count out of range, gets a red border and Show records can't be clicked.
+While it is on, the button's tooltip shows the record start in use; a click
+turns it off at once, and a right-click opens the window again to change the
+values.
 
 ```
 2026-12-30 11:02:44,120 ERROR [worker-2] Order 4471 failed      ● the match
@@ -281,8 +312,11 @@ and the status bar adds how many lines the results show ("1 match found
 (4 lines)"); the match count counts the matching lines only. While following
 a file, new lines that continue the last record are added to it.
 
-- **Options > General > Record start** is the regular expression a record's
-  first line matches. The default, `^\d{4}-\d\d-\d\d[ T]\d\d:\d\d`, is
+- **Record starts with** is the regular expression a record's first line
+  matches. The window starts from the values used last in this run, or from
+  **Options > General > Record start** and **Longest record**, which keep
+  the defaults; tick **Use as default** to save the values there. The
+  default, `^\d{4}-\d\d-\d\d[ T]\d\d:\d\d`, is
   a line starting with a date such as `2026-12-30 11:02` or
   `2026-12-30T11:02`. For other logs, for example: `^\[\d{4}-\d\d-\d\d`
   for `[2026-12-30 …]`, `^[A-Z][a-z]{2} [ \d]\d \d\d:` for syslog's
@@ -294,9 +328,9 @@ a file, new lines that continue the last record are added to it.
 - The search pattern still matches one line at a time: `Exception.*deadlock`
   doesn't match across the lines of a record (search either word), and
   highlighters colour line by line.
-- The box applies to every results tab of the file and starts from
+- The button applies to every results tab of the file and starts from
   **Options > General > Whole records**, off by default; like the context
-  fields, it is not saved with the file.
+  fields, it and its values are not saved with the file.
 
 The search pattern's matches are highlighted in light blue in both views
 (quick find's in yellow); **Options > General > Match highlight colour**
@@ -397,15 +431,23 @@ over a line's margin in the filtered view flashes its place in the overview.
 ### Predefined filters
 
 **Tools > Predefined Filters…** edits filters you use often. Each has a name,
-a pattern, and whether the pattern is a regular expression; **Add** adds a row
-and puts the cursor in its name. The arrow buttons move a filter up or down,
-the bin removes it. **Import…** and
-**Export…** read and write klogg's filter files (`.conf`). When the list
+an optional group, a pattern, and whether the pattern is a regular expression;
+**Add** adds a row and puts the cursor in its name. The arrow buttons move a
+filter up or down, the bin removes it, and **Sort by group** puts the filters
+of each group together. **Import…** and
+**Export…** read and write klogg's filter files (`.conf`). With groups,
+**Export…** offers all the filters or a single group, to share a "Network"
+group with your team, say. A filter's group is saved in the file too: kloggr
+reads it back, and klogg ignores it. When the list
 isn't empty, an import asks whether to **add** the imported filters to it
 (those whose pattern is already there are skipped) or to **replace** it; OK
 keeps the result. Checking filters
 in the **Filters** drop-down builds the search from them; several checked
-filters are combined with "or". With **Boolean** on, a filter whose pattern is
+filters are combined with "or". Filters without a group come first, then a
+submenu for each group with its filters. **All of "Network"**, at the top of a
+group's submenu, checks all its filters, or unchecks them when they are all
+checked; the submenu's title shows how many are checked, such as
+**Network (2/3)**. With **Boolean** on, a filter whose pattern is
 itself a boolean combination, such as `"error" and not("timeout")`, is used as
 it is, in parentheses; other filters are put in quotes.
 
@@ -531,6 +573,26 @@ notification service, which the usual desktops have.
 Click and drag to select text, Shift+click to extend, double-click to select
 a word. Ctrl+C copies, Ctrl+Shift+C copies with line numbers. Copying more
 than 64 MiB asks first, and more than 1 GiB is refused.
+
+**Lines that aren't next to each other:** Ctrl+click (Cmd+click on macOS) a
+line to add it to the selection, or to take it off if it is already
+selected. Ctrl+Shift+click (Cmd+Shift+click) adds the lines from the last
+one clicked. Copy, Send to scratchpad, Mark, Color lines, Save selected to
+file and Open selection in new tab take every selected line, in order.
+The status line counts them ("5 lines selected"). A plain click selects one
+line again.
+
+**A block of columns** (as in Sublime Text):
+- Linux and Windows: drag with Shift and the right mouse button.
+- macOS: drag with Option (⌥) and the left mouse button.
+- Windows and macOS: drag with the middle mouse button.
+
+The block is the columns between where the drag started and where it is,
+on each of those lines. Copy and Send to scratchpad take only those columns,
+one line each (a shorter line gives what it has). The other items, such as
+Mark or Save selected, use the block's whole lines. The status line shows
+its size ("3 lines × 12 columns selected"). A Shift + right click without a
+drag still opens the menu.
 
 Right-click a line for more. A right click outside the selection selects the
 clicked line first; inside the selection it is kept.
@@ -805,7 +867,7 @@ it. Ctrl+N adds a tab; the text of the current tab has the keyboard focus.
   **As text** searches the codes. Highlighters and color labels are drawn
   over the ANSI colours, and a highlighter that colours the whole line
   replaces them. Save to file still copies the file's bytes, codes
-  included. UTF-16 files keep their codes.
+  included (saved as HTML, the page has the colours shown instead). UTF-16 files keep their codes.
 
   **Control characters** other than tabs, such as the SOH that separates
   the fields of FIX messages, are drawn as `␁` (a Unicode control

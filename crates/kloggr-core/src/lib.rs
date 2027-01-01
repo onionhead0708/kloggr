@@ -39,6 +39,7 @@ pub mod editor;
 pub mod encoding;
 pub mod file;
 pub mod highlight;
+pub mod html_export;
 pub mod i18n;
 pub mod instance;
 pub mod klogg_import;
