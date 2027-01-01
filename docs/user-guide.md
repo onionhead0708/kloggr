@@ -553,6 +553,26 @@ Click and drag to select text, Shift+click to extend, double-click to select
 a word. Ctrl+C copies, Ctrl+Shift+C copies with line numbers. Copying more
 than 64 MiB asks first, and more than 1 GiB is refused.
 
+**Lines that aren't next to each other:** Ctrl+click (Cmd+click on macOS) a
+line to add it to the selection, or to take it off if it is already
+selected. Ctrl+Shift+click (Cmd+Shift+click) adds the lines from the last
+one clicked. Copy, Send to scratchpad, Mark, Color lines, Save selected to
+file and Open selection in new tab take every selected line, in order.
+The status line counts them ("5 lines selected"). A plain click selects one
+line again.
+
+**A block of columns** (as in Sublime Text):
+- Linux and Windows: drag with Shift and the right mouse button.
+- macOS: drag with Option (⌥) and the left mouse button.
+- Windows and macOS: drag with the middle mouse button.
+
+The block is the columns between where the drag started and where it is,
+on each of those lines. Copy and Send to scratchpad take only those columns,
+one line each (a shorter line gives what it has). The other items, such as
+Mark or Save selected, use the block's whole lines. The status line shows
+its size ("3 lines × 12 columns selected"). A Shift + right click without a
+drag still opens the menu.
+
 Right-click a line for more. A right click outside the selection selects the
 clicked line first; inside the selection it is kept.
 
