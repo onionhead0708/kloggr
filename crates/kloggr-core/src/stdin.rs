@@ -62,6 +62,7 @@ pub fn create_capture(temp: &Path) -> std::io::Result<PathBuf> {
     loop {
         let n = NEXT.fetch_add(1, Ordering::Relaxed);
         let dir = temp.join(format!("{DIR_PREFIX}{}-{n}", std::process::id()));
+        #[cfg_attr(not(unix), allow(unused_mut))]
         let mut builder = std::fs::DirBuilder::new();
         #[cfg(unix)]
         std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
