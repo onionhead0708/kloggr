@@ -39,6 +39,7 @@ pub mod editor;
 pub mod encoding;
 pub mod file;
 pub mod highlight;
+pub mod html_export;
 pub mod i18n;
 pub mod instance;
 pub mod klogg_import;
@@ -57,6 +58,7 @@ pub mod text;
 pub mod version_check;
 pub mod viewport;
 pub mod watch;
+pub mod watch_list;
 
 pub use digits::DigitsBuffer;
 pub use encoding::Encoding;

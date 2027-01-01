@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use rayon::prelude::*;
 
-use super::{BLOCK_LINES, LineSet, Matcher};
+use super::{BLOCK_LINES, HiddenLines, LineSet, Matcher};
 use crate::encoding::Encoding;
 use crate::file::LogFile;
 use crate::line_index::Cancelled;
@@ -24,12 +24,13 @@ pub enum Direction {
     Backward,
 }
 
-/// The rows of a view: every line of the file, or the lines of a filtered
-/// view.
+/// The rows of a view: every line of the file, the lines of a filtered
+/// view, or the lines a main view shows when it hides some (#10).
 #[derive(Debug, Clone, Copy)]
 pub enum Rows<'a> {
     All,
     Lines(&'a LineSet),
+    Shown(&'a HiddenLines),
 }
 
 impl Rows<'_> {
@@ -37,6 +38,7 @@ impl Rows<'_> {
         match self {
             Rows::All => log.line_count(),
             Rows::Lines(set) => set.len(),
+            Rows::Shown(hidden) => hidden.row_count(),
         }
     }
 
@@ -44,6 +46,7 @@ impl Rows<'_> {
         match self {
             Rows::All => Some(row),
             Rows::Lines(set) => set.nth(row),
+            Rows::Shown(hidden) => hidden.line_at(row),
         }
     }
 }
@@ -98,7 +101,7 @@ fn find_in_block(
                 lines.iter().enumerate().find_map(test)
             }
         }
-        Rows::Lines(_) => {
+        Rows::Lines(_) | Rows::Shown(_) => {
             let test = |row: usize| {
                 let line = rows.line_of(row)?;
                 hit(row, line, &log.text_line(line)?)
@@ -301,7 +304,7 @@ fn block_counts(log: &LogFile, rows: Rows<'_>, matcher: &Matcher, block: Range<u
                 counts[k / COUNT_ROWS] += occurrences_in(log, matcher, first + k, &bytes) as u64;
             }
         }
-        Rows::Lines(_) => {
+        Rows::Lines(_) | Rows::Shown(_) => {
             for row in block {
                 counts[(row - first) / COUNT_ROWS] += occurrences(log, rows, matcher, row) as u64;
             }
@@ -470,6 +473,15 @@ mod tests {
         assert_eq!(c.total(), 6);
         let hit = Found { row: 2, cols: 5..7 };
         assert_eq!(c.position(&log, Rows::Lines(&set), &m, &hit), Some(4));
+        // A main view hiding lines (#10): the other lines, as the filtered
+        // view's rows above.
+        let hidden: LineSet = (0..log.line_count())
+            .filter(|l| !set.contains(*l))
+            .collect();
+        let shown = HiddenLines::new(hidden, log.line_count());
+        let (c, m) = counts(&log, Rows::Shown(&shown), "ab");
+        assert_eq!(c.total(), 6);
+        assert_eq!(c.position(&log, Rows::Shown(&shown), &m, &hit), Some(4));
         // Cancelled.
         let cancel = AtomicBool::new(true);
         assert!(count(&log, Rows::All, &m, u64::MAX, &cancel, |_| {}).is_err());

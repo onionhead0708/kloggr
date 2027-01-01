@@ -45,7 +45,8 @@ impl Visibility {
 pub struct LineKind {
     pub matched: bool,
     pub marked: bool,
-    /// Shown only as context: a line before or after a match.
+    /// Shown only as context: a line before or after a match, or another
+    /// line of a match's record (#16).
     pub context: bool,
 }
 
@@ -62,9 +63,13 @@ pub struct FilteredLines {
     after: usize,
     /// The file's line count, which context lines stay below.
     line_count: usize,
-    /// With context: the matches and the lines around them; else empty.
+    /// Whole records (#16): the lines of the matches' records.
+    whole_records: bool,
+    records: LineSet,
+    /// With context or whole records: the matches, the lines around them
+    /// and their records; else empty.
     with_context: LineSet,
-    /// With context: `with_context ∪ marks`; else empty.
+    /// With context or whole records: `with_context ∪ marks`; else empty.
     all: LineSet,
     visibility: Visibility,
     /// Bumped on every change of matches or marks, to let views cache what
@@ -100,7 +105,7 @@ impl FilteredLines {
     /// The lines shown, one per row, with the current visibility. Context
     /// lines come with the matches, not with the marks alone.
     pub fn rows(&self) -> &LineSet {
-        let context = self.has_context();
+        let context = self.has_extra();
         match self.visibility {
             Visibility::MarksAndMatches if context => &self.all,
             Visibility::MarksAndMatches => &self.both,
@@ -117,6 +122,51 @@ impl FilteredLines {
 
     pub fn has_context(&self) -> bool {
         self.before > 0 || self.after > 0
+    }
+
+    /// Rows beyond the matches: context lines or whole records. Then a
+    /// line separates the groups of rows that aren't next to each other.
+    pub fn has_extra(&self) -> bool {
+        self.has_context() || self.whole_records
+    }
+
+    pub fn whole_records(&self) -> bool {
+        self.whole_records
+    }
+
+    /// Shows each match's whole record (#16), as added with
+    /// [`add_records`](Self::add_records); off drops them.
+    pub fn set_whole_records(&mut self, on: bool) {
+        if on == self.whole_records {
+            return;
+        }
+        self.whole_records = on;
+        self.records.clear();
+        self.rebuild_context();
+    }
+
+    /// Adds the lines of records, shown with whole records on.
+    pub fn add_records(&mut self, records: &[std::ops::Range<usize>]) {
+        if !self.whole_records || records.is_empty() {
+            return;
+        }
+        self.generation += 1;
+        for r in records.iter().filter(|r| !r.is_empty()) {
+            let range = r.start..=r.end - 1;
+            self.records.insert_range(range.clone());
+            self.with_context.insert_range(range.clone());
+            self.all.insert_range(range);
+        }
+    }
+
+    /// The lines shown with the matches: context lines, records and the
+    /// matches themselves.
+    pub fn shown_with_matches(&self) -> usize {
+        if self.has_extra() {
+            self.with_context.len()
+        } else {
+            self.matches.len()
+        }
     }
 
     /// Shows `before` lines before and `after` lines after each match, in a
@@ -173,7 +223,7 @@ impl FilteredLines {
         self.generation += 1;
         self.with_context.clear();
         self.all.clear();
-        if !self.has_context() {
+        if !self.has_extra() {
             return;
         }
         let matches = std::mem::take(&mut self.matches);
@@ -182,6 +232,7 @@ impl FilteredLines {
             self.with_context.insert_range(range);
         }
         self.matches = matches;
+        self.with_context = self.with_context.union(&self.records);
         self.all = self.with_context.union(&self.marks);
     }
 
@@ -205,7 +256,7 @@ impl FilteredLines {
         LineKind {
             matched,
             marked: self.marks.contains(line),
-            context: !matched && self.has_context() && self.with_context.contains(line),
+            context: !matched && self.has_extra() && self.with_context.contains(line),
         }
     }
 
@@ -214,9 +265,10 @@ impl FilteredLines {
     pub fn clear_matches(&mut self) {
         self.generation += 1;
         self.matches.clear();
+        self.records.clear();
         self.both = self.marks.clone();
         self.with_context.clear();
-        self.all = if self.has_context() {
+        self.all = if self.has_extra() {
             self.marks.clone()
         } else {
             LineSet::new()
@@ -231,7 +283,7 @@ impl FilteredLines {
         self.generation += 1;
         self.matches.append_sorted(lines);
         self.both.extend(lines.iter().copied());
-        if self.has_context() {
+        if self.has_extra() {
             for &l in lines {
                 self.add_context_of(l);
             }
@@ -249,7 +301,7 @@ impl FilteredLines {
                 if !self.matches.contains(l) {
                     self.both.remove(l);
                 }
-                if self.has_context() && !self.with_context.contains(l) {
+                if self.has_extra() && !self.with_context.contains(l) {
                     self.all.remove(l);
                 }
             }
@@ -257,7 +309,7 @@ impl FilteredLines {
             for l in lines {
                 self.marks.insert(l);
                 self.both.insert(l);
-                if self.has_context() {
+                if self.has_extra() {
                     self.all.insert(l);
                 }
             }
@@ -273,7 +325,7 @@ impl FilteredLines {
         self.generation += 1;
         self.marks = marks.clone();
         self.both = self.matches.union(&self.marks);
-        if self.has_context() {
+        if self.has_extra() {
             self.all = self.with_context.union(&self.marks);
         }
     }
@@ -282,7 +334,7 @@ impl FilteredLines {
         self.generation += 1;
         self.marks.clear();
         self.both = self.matches.clone();
-        if self.has_context() {
+        if self.has_extra() {
             self.all = self.with_context.clone();
         }
     }
@@ -497,5 +549,37 @@ mod tests {
         f.set_context(0, 0, 20);
         assert_eq!(rows(&f), [1]);
         assert!(!f.kind(2).context);
+    }
+
+    #[test]
+    fn whole_records() {
+        let mut f = FilteredLines::new();
+        f.add_matches(&[2, 9]);
+        // Off: records are ignored.
+        f.add_records(std::slice::from_ref(&(1..5)));
+        assert_eq!(rows(&f), [2, 9]);
+        f.set_whole_records(true);
+        f.add_records(&[1..5, 9..10]);
+        assert_eq!(rows(&f), [1, 2, 3, 4, 9]);
+        assert!(f.kind(1).context && f.kind(4).context);
+        assert!(f.kind(2).matched && !f.kind(2).context);
+        assert_eq!(f.shown_with_matches(), 5);
+        // With marks, and with context lines too.
+        f.toggle_marks([12], 20);
+        assert_eq!(rows(&f), [1, 2, 3, 4, 9, 12]);
+        f.set_context(0, 1, 20);
+        assert_eq!(rows(&f), [1, 2, 3, 4, 9, 10, 12]);
+        f.set_visibility(Visibility::Matches);
+        assert_eq!(rows(&f), [1, 2, 3, 4, 9, 10]);
+        // A new search drops the records; off drops them too.
+        f.set_visibility(Visibility::MarksAndMatches);
+        f.clear_matches();
+        f.set_context(0, 0, 20);
+        assert_eq!(rows(&f), [12]);
+        f.add_matches(&[2]);
+        f.add_records(std::slice::from_ref(&(1..4)));
+        f.set_whole_records(false);
+        assert_eq!(rows(&f), [2, 12]);
+        assert_eq!(f.shown_with_matches(), 1);
     }
 }

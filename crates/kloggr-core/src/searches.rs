@@ -25,6 +25,29 @@ pub struct PredefinedFilter {
     /// A regular expression, or plain text.
     #[serde(default = "yes")]
     pub regex: bool,
+    /// The group it is listed in, in the Filters drop-down (#22); empty for
+    /// none. kloggr only: klogg has no groups.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub group: String,
+}
+
+/// The filters in the order of the Filters drop-down (#22): the indexes of
+/// the filters without a group, then each group, in the order its first
+/// filter comes in the list, with the indexes of its filters.
+pub fn filter_groups(filters: &[PredefinedFilter]) -> (Vec<usize>, Vec<(String, Vec<usize>)>) {
+    let mut single = Vec::new();
+    let mut groups: Vec<(String, Vec<usize>)> = Vec::new();
+    for (i, f) in filters.iter().enumerate() {
+        let group = f.group.trim();
+        if group.is_empty() {
+            single.push(i);
+        } else if let Some((_, members)) = groups.iter_mut().find(|(g, _)| g == group) {
+            members.push(i);
+        } else {
+            groups.push((group.to_owned(), vec![i]));
+        }
+    }
+    (single, groups)
 }
 
 fn yes() -> bool {
@@ -55,13 +78,16 @@ pub(crate) fn klogg_filters(ini: &crate::qt_ini::Ini) -> Option<Vec<PredefinedFi
                 name: ini.string(&format!("{prefix}/name")).unwrap_or_default(),
                 pattern: ini.string(&format!("{prefix}/filter")).unwrap_or_default(),
                 regex: ini.bool(&format!("{prefix}/regex"), true),
+                // kloggr's own key: klogg ignores it.
+                group: ini.string(&format!("{prefix}/group")).unwrap_or_default(),
             })
             .collect(),
     )
 }
 
 /// Writes `filters` as klogg exports them (`exportFilters`), so klogg can
-/// import the file.
+/// import the file. A filter's group goes in a `group` key of its own,
+/// which klogg ignores and kloggr reads back.
 pub fn export_klogg_filters(filters: &[PredefinedFilter]) -> String {
     use crate::qt_ini::escape;
     let mut out = String::from("[PredefinedFiltersCollection]\n");
@@ -71,6 +97,9 @@ pub fn export_klogg_filters(filters: &[PredefinedFilter]) -> String {
         out += &format!("filters\\{n}\\name={}\n", escape(&f.name));
         out += &format!("filters\\{n}\\filter={}\n", escape(&f.pattern));
         out += &format!("filters\\{n}\\regex={}\n", f.regex);
+        if !f.group.is_empty() {
+            out += &format!("filters\\{n}\\group={}\n", escape(&f.group));
+        }
     }
     out += &format!("filters\\size={}\n", filters.len());
     out
@@ -272,9 +301,17 @@ pub fn checked_filters(current: &str, filters: &[PredefinedFilter], mode: Mode) 
         // make up the whole search, piece by piece.
         let mut checked = vec![false; filters.len()];
         if !current.is_empty() {
-            split_pieces(current, &pieces, sep, &mut checked);
+            split_pieces(current, 0, &pieces, sep, &mut checked, &mut Vec::new());
         }
         return checked;
+    }
+    // The whole search made of filters, even those with the separator in
+    // them, such as `NXDOMAIN|SERVFAIL` (#22).
+    if !sep.is_empty() && !current.is_empty() {
+        let mut checked = vec![false; filters.len()];
+        if split_pieces(current, 0, &pieces, sep, &mut checked, &mut Vec::new()) {
+            return checked;
+        }
     }
     let parts: Vec<&str> = if sep.is_empty() {
         vec![current]
@@ -287,17 +324,31 @@ pub fn checked_filters(current: &str, filters: &[PredefinedFilter], mode: Mode) 
         .collect()
 }
 
-/// Whether `rest` is a sequence of `pieces` joined by `sep`, marking the
-/// pieces used in `checked` when it is.
-fn split_pieces(rest: &str, pieces: &[String], sep: &str, checked: &mut [bool]) -> bool {
+/// Whether `search[at..]` is a sequence of `pieces` joined by `sep`,
+/// marking the pieces used in `checked` when it is. `failed` remembers the
+/// positions already tried in vain, so that overlapping filters (`a`, `b`,
+/// `a|b`) don't try every split of a long search again and again.
+fn split_pieces(
+    search: &str,
+    at: usize,
+    pieces: &[String],
+    sep: &str,
+    checked: &mut [bool],
+    failed: &mut Vec<bool>,
+) -> bool {
+    if failed.get(at).copied().unwrap_or(false) {
+        return false;
+    }
+    let rest = &search[at..];
     for (i, piece) in pieces.iter().enumerate() {
         let Some(after) = rest.strip_prefix(piece.as_str()) else {
             continue;
         };
         let found = if after.is_empty() {
             true
-        } else if let Some(next) = after.strip_prefix(sep) {
-            split_pieces(next, pieces, sep, checked)
+        } else if after.starts_with(sep) && !sep.is_empty() {
+            let next = search.len() - after.len() + sep.len();
+            split_pieces(search, next, pieces, sep, checked, failed)
         } else {
             false
         };
@@ -306,12 +357,54 @@ fn split_pieces(rest: &str, pieces: &[String], sep: &str, checked: &mut [bool]) 
             return true;
         }
     }
+    if failed.len() <= at {
+        failed.resize(at + 1, false);
+    }
+    failed[at] = true;
     false
+}
+
+/// Checks all the `members` of a group (#22), or unchecks them when they
+/// are all checked already: the "All of" item of a group's submenu.
+pub fn toggle_group(checked: &mut [bool], members: &[usize]) {
+    let all = members
+        .iter()
+        .all(|&i| checked.get(i).copied().unwrap_or(true));
+    for &i in members {
+        if let Some(on) = checked.get_mut(i) {
+            *on = !all;
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Overlapping filters and a long search: each position is tried once,
+    /// not every split of it (exponential before).
+    #[test]
+    fn checked_filters_of_a_long_search() {
+        let filter = |name: &str, pattern: &str| PredefinedFilter {
+            name: name.into(),
+            pattern: pattern.into(),
+            regex: true,
+            group: String::new(),
+        };
+        let filters = [filter("a", "a"), filter("b", "b"), filter("ab", "a|b")];
+        let mode = Mode {
+            regex: true,
+            boolean: false,
+        };
+        let long = "a|b|".repeat(40) + "x";
+        let start = std::time::Instant::now();
+        let checked = checked_filters(&long, &filters, mode);
+        assert!(start.elapsed() < std::time::Duration::from_secs(1));
+        // Not made of filters (x): each filter is looked for as a part.
+        assert_eq!(checked, [true, true, false]);
+        let whole = "a|b|".repeat(40) + "a";
+        assert_eq!(checked_filters(&whole, &filters, mode), [true, true, false]);
+    }
 
     #[test]
     fn klogg_filter_files() {
@@ -332,12 +425,14 @@ mod tests {
                 PredefinedFilter {
                     name: "Errors".into(),
                     pattern: "ERROR|FATAL".into(),
-                    regex: true
+                    regex: true,
+                    group: String::new(),
                 },
                 PredefinedFilter {
                     name: "Comma text".into(),
                     pattern: "a, b".into(),
-                    regex: false
+                    regex: false,
+                    group: String::new(),
                 },
             ]
         );
@@ -347,7 +442,12 @@ mod tests {
             name: "semi;colon \"quoted\" caf\u{e9}".into(),
             pattern: r"\d+\s=\[x\]".into(),
             regex: true,
+            group: "Net; \"quoted\"".into(),
         });
+        // The group is a key of its own, which klogg ignores.
+        let text = export_klogg_filters(&odd);
+        assert!(text.contains("filters\\3\\group="), "{text}");
+        assert!(!text.contains("filters\\1\\group"), "{text}");
         assert_eq!(
             import_klogg_filters(&export_klogg_filters(&odd)).unwrap(),
             odd
@@ -391,7 +491,92 @@ mod tests {
             name: name.into(),
             pattern: pattern.into(),
             regex,
+            group: String::new(),
         }
+    }
+
+    fn grouped(name: &str, group: &str) -> PredefinedFilter {
+        PredefinedFilter {
+            group: group.into(),
+            ..filter(name, name, true)
+        }
+    }
+
+    #[test]
+    fn groups_in_drop_down_order() {
+        let filters = [
+            grouped("Timeouts", "Network"),
+            grouped("Errors", ""),
+            grouped("Slow SQL", "Database"),
+            grouped("DNS", " Network "),
+            grouped("Warnings", ""),
+        ];
+        let (single, groups) = filter_groups(&filters);
+        assert_eq!(single, [1, 4]);
+        assert_eq!(
+            groups,
+            [
+                ("Network".to_owned(), vec![0, 3]),
+                ("Database".to_owned(), vec![2])
+            ]
+        );
+        assert_eq!(filter_groups(&[]), (vec![], vec![]));
+    }
+
+    #[test]
+    fn group_checks_all_or_none() {
+        let mut checked = vec![false, true, false, false];
+        // Some unchecked: all checked.
+        toggle_group(&mut checked, &[0, 1, 3]);
+        assert_eq!(checked, [true, true, false, true]);
+        // All checked: all unchecked; the others stay.
+        checked[2] = true;
+        toggle_group(&mut checked, &[0, 1, 3]);
+        assert_eq!(checked, [false, false, true, false]);
+        // With the search: Network's filters ORed with the checked one.
+        let filters = [
+            grouped("Errors", ""),
+            PredefinedFilter {
+                pattern: "[Tt]ime(d )?out".into(),
+                ..grouped("Timeouts", "Network")
+            },
+            PredefinedFilter {
+                pattern: "connection refused".into(),
+                regex: false,
+                ..grouped("Refused", "Network")
+            },
+        ];
+        let mut checked = checked_filters("Errors", &filters, REGEX);
+        toggle_group(&mut checked, &filter_groups(&filters).1[0].1);
+        let search = from_filters(
+            filters
+                .iter()
+                .zip(&checked)
+                .filter(|(_, on)| **on)
+                .map(|(f, _)| f),
+            REGEX,
+        );
+        assert_eq!(search, "Errors|[Tt]ime(d )?out|connection refused");
+        assert_eq!(
+            checked_filters(&search, &filters, REGEX),
+            [true, true, true]
+        );
+        // A filter with `|` in it is recognized too.
+        let filters = [
+            filter("Errors", "ERROR|FATAL", true),
+            filter("DNS", "NXDOMAIN|SERVFAIL", true),
+            filter("Warn", "WARN", true),
+        ];
+        let search = "ERROR|FATAL|NXDOMAIN|SERVFAIL";
+        assert_eq!(
+            checked_filters(search, &filters, REGEX),
+            [true, true, false]
+        );
+        // Not all filters: the pieces that are filters, as before.
+        assert_eq!(
+            checked_filters("WARN|other", &filters, REGEX),
+            [false, false, true]
+        );
     }
 
     #[test]
@@ -450,10 +635,15 @@ mod tests {
         ];
         let search = from_filters([&filters[0], &filters[1]], REGEX);
         assert_eq!(search, r"ERROR|FATAL|a\.b");
-        // A filter's own `|` isn't told apart from the separator in regex
-        // mode, as in klogg; Dots is recognized.
+        // A filter's own `|` is told apart from the separator in regex mode
+        // when the whole search is made of filters (klogg doesn't: #22).
         assert_eq!(
             checked_filters(&search, &filters, REGEX),
+            [true, true, false]
+        );
+        // Otherwise only the filters without `|` are recognized, as in klogg.
+        assert_eq!(
+            checked_filters(r"ERROR|FATAL|a\.b|x", &filters, REGEX),
             [false, true, false]
         );
         let search = from_filters([&filters[0], &filters[2]], BOOLEAN);

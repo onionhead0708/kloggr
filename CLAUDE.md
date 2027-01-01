@@ -141,11 +141,16 @@ check new shortcuts in the real app too (see `docs/decisions/20261110-070215-col
   and a test that assumed the aliases failed on Windows.
 - **GPUI overlays**: a tooltip or popup drawn by an element (e.g. the note tooltip in
   `log_view.rs`) goes in `gpui::deferred(anchored().position(p).child(..))`, so it paints
-  above the other views. gpui-component's `Button::disabled` needs `Disableable` in
-  scope (without it, it looks like a private field); `Entity<T>::focus_handle` and `cx.new` need `Focusable` and
+  above the other views. gpui-component's `Button::disabled()` comes from the
+  `Disableable` trait (import it; without it the method looks missing); `Entity<T>::focus_handle` and `cx.new` need `Focusable` and
   `AppContext` in scope. `Button::selected` needs `Selectable` in scope. Focusing a
   text box from a menu action is undone when the menu closes and gives the focus back:
   focus it in `cx.defer_in(window, ..)` (the hide bar, #10). `Preferences::set` takes `Option<&mut Window>`.
+  A popup that closes with `on_mouse_down_out` and is opened by a toggle opens again
+  when the toggle is clicked (the press closes it, the click reopens it): note the press
+  in the toggle's `capture_any_mouse_down`, which runs before the out handler, and let
+  that click only close (the Whole records popup, #168). Check a popup's fields when
+  they change, not in `render`.
 - **Scrolling lists** (gpui-component 0.8.0): give the list `.id(..)`, `.overflow_y_scroll()`
   and `.track_scroll(&handle)`, put it in a `relative` wrapper with `flex_1().min_h_0()`, and
   add `.vertical_scrollbar(&handle)` (`ScrollableElement`) to the wrapper.
@@ -186,6 +191,12 @@ check new shortcuts in the real app too (see `docs/decisions/20261110-070215-col
   worktree can leave `target/debug/kloggr` linked from the wrong sources. Before a visual
   check, `touch` the changed crates' `lib.rs`/`main.rs`, rebuild, copy the binary to the
   scratchpad under its own name, and `grep -c "<a new string>"` it.
+- **Xvfb, several windows**: with no window manager every kloggr window opens at the same
+  place, the newest on top. Bring one up with `xdotool windowraise <id>` (ids from
+  `xdotool search --name kloggr`, names from `getwindowname`), or grab it alone with
+  `import -window <id>`. A second launch's files go to the window active last. The
+  clipboard can't be read back there (`xclip -o` finds no target); check copied text with
+  right-click > Send to scratchpad, the same text path.
 - **Xvfb**: a GPUI menu takes up to 2 s to open after a click (wait 3–4 s before the
   screenshot); the menu bar is at y≈50, under the title bar. `Escape` doesn't close a GPUI
   prompt: click its Cancel button. Opening an archive first asks whether to extract it
@@ -209,8 +220,24 @@ check new shortcuts in the real app too (see `docs/decisions/20261110-070215-col
   repository), pinned to the commit so later pushes don't change them.
 - **GPUI path prompts** can't open in a given folder: to read a file at a known place
   (e.g. klogg's settings, #133), open it directly when it exists and fall back to the picker.
+  `prompt_for_new_path(dir, name)` has no file-type list either: a format is chosen by the
+  extension typed (#43, `html_export::is_html`).
+- **Mouse buttons and menus**: gpui-component's `context_menu` opens on the right button's
+  *press* and stops propagation. To give Shift + right a drag (#51), the element's own
+  right-press listener (it bubbles first) calls `cx.stop_propagation()`, and on release
+  without a drag sends a plain press and release again with `window.defer` +
+  `window.dispatch_event(PlatformInput::MouseDown(..))`. On macOS GPUI turns Ctrl + left
+  press into a right press (`gpui-pre-macos` `window.rs`, `control` cleared), so
+  Ctrl+click gestures use `modifiers.secondary()` (Cmd there).
+- **Several windows in tests**: `open_main_window` works under `gpui::test`; find the new
+  workspace with `MainWindows::live(cx)` after `run_until_parked` (#66's
+  `move_tab_to_another_window`).
 - **Qt settings on macOS** are a plist (`~/Library/Preferences/com.<org>.<app>.plist`):
   Qt maps `/` in keys to `.`, and a literal `.` to `·` (`kloggr-core::klogg_import`).
+- **Screenshots for a PR** that aren't `docs/screenshots/` go on an orphan branch (batch 2
+  used `claude/hbatch2-screenshots`, one folder per issue) and are linked as
+  `https://github.com/OWNER/REPO/blob/BRANCH/PATH?raw=true`. In this environment
+  `cargo nextest` isn't installed: `cargo test --workspace --no-fail-fast`.
 - **Flaky under load**: `crash::tests::hook_saves_a_report` can fail while another
   build runs at the same time; re-run it alone before looking for a bug.
   `file::tests::saves_lines_as_they_are` wasn't flaky but racy: it looked for any
@@ -249,11 +276,19 @@ check new shortcuts in the real app too (see `docs/decisions/20261110-070215-col
 - **CI**: the `other (macos-15)` job sometimes never gets a runner (queued 15 min, then
   cancelled with 0 steps; it happens on master too, since batch 1). That isn't the PR's
   failure: re-run it once (`gh api -X POST .../actions/runs/RUN/rerun-failed-jobs`), and if
-  it is cancelled again, say so once on the PR.
+  it is cancelled again, say so once on the PR. **The owner accepts that** (2027-01-01): a PR
+  may be merged when its macOS job only timed out or got no runner, as long as linux,
+  windows and index pass. A macOS job that ran and failed on a real error still blocks it.
 - **Stacked and sibling PRs**: a PR may target another PR's branch (say so in its body).
   When the lower PR merges and its branch is deleted, GitHub retargets the upper one to
   master by itself; if the branch is kept, retarget it by hand
-  (`gh api -X PATCH .../pulls/N -f base=master`). Update its body either way. Each merge can leave the other open PRs of the batch
+  (`gh api -X PATCH .../pulls/N -f base=master`) **before** the owner merges it: merged
+  into its kept base, a PR never reaches master, and "Closes #N" doesn't fire. Merged
+  branches are now deleted automatically (`delete_branch_on_merge`, on since 2027-01-01),
+  so GitHub retargets stacked PRs by itself; it was off when #152–#156 were merged within
+  minutes into their kept bases and stranded (#165 re-landed them from the top branch with
+  master merged in). After each merge of a stack, check with
+  `git merge-base --is-ancestor <head> origin/master`. Update its body either way. Each merge can leave the other open PRs of the batch
   in conflict: merge master into each (no rebase), keep both sides, regenerate the template
   and the decisions index (never merge those two by hand), and run fmt, clippy and the tests before pushing.
 - **Owner decisions relayed by another session**: auto mode may refuse to record them on
