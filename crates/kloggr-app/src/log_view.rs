@@ -46,7 +46,7 @@ use kloggr_core::highlight::{Color, ColorLabels, ColorLines, Colors, CompiledSet
 use kloggr_core::options::AnsiMode;
 use kloggr_core::search::find::{self, Direction, Found};
 use kloggr_core::search::overview::{self, Overview};
-use kloggr_core::search::{FilteredLines, LineKind, Matcher};
+use kloggr_core::search::{FilteredLines, HiddenLines, LineKind, Matcher};
 use kloggr_core::settings::FrozenView;
 use kloggr_core::text;
 use kloggr_core::{DigitsBuffer, Drag, LogFile, Position, Selection, Viewport};
@@ -433,6 +433,8 @@ enum SaveLines {
     /// Rows of the filtered view: the lines of `rows` with ranks in the
     /// range.
     Rows(kloggr_core::search::LineSet, std::ops::Range<usize>),
+    /// Rows of a main view hiding lines (#10).
+    Shown(Arc<HiddenLines>, std::ops::Range<usize>),
 }
 
 /// A change to the lines a search covers.
@@ -546,6 +548,8 @@ pub struct LogView {
     filter: Option<Entity<FilteredLines>>,
     /// Whether rows are the filter's rows (the filtered view) or all lines.
     filtered: bool,
+    /// The main view's hidden lines (#10): its rows are the other lines.
+    hidden: Option<Arc<HiddenLines>>,
     _observe_filter: Option<Subscription>,
     selection: Selection,
     /// Line moved to by the keyboard (klogg: `selectionCurrentEndPos_`).
@@ -632,6 +636,7 @@ impl LogView {
             limits: CopyLimits::default(),
             filter: None,
             filtered: false,
+            hidden: None,
             _observe_filter: None,
             selection: Selection::None,
             cursor: 0,
@@ -679,6 +684,8 @@ impl LogView {
 
     pub fn set_log(&mut self, log: Option<Arc<LogFile>>, cx: &mut Context<Self>) {
         self.log = log;
+        // Another file or snapshot: its hidden lines are found again.
+        self.hidden = None;
         self.reset(cx);
     }
 
@@ -955,25 +962,98 @@ impl LogView {
             (None, _) => 0,
             (Some(_), Some(filter)) if self.filtered => filter.read(cx).row_count(),
             (Some(_), _) if self.filtered => 0,
-            (Some(log), _) => log.line_count(),
+            (Some(log), _) => match &self.hidden {
+                // Lines added since the hidden lines were found are shown.
+                Some(h) => h.row_count() + log.line_count().saturating_sub(h.line_count()),
+                None => log.line_count(),
+            },
         }
+    }
+
+    /// Whether rows aren't the file's lines: the filtered view, or a main
+    /// view hiding lines (#10).
+    fn mapped(&self) -> bool {
+        self.filtered || self.hidden.is_some()
     }
 
     /// The file line shown in `row`.
     fn line_of(&self, row: usize, cx: &App) -> Option<usize> {
         if self.filtered {
-            self.filter.as_ref()?.read(cx).line_at(row)
-        } else {
-            (row < self.row_count(cx)).then_some(row)
+            return self.filter.as_ref()?.read(cx).line_at(row);
+        }
+        if row >= self.row_count(cx) {
+            return None;
+        }
+        match &self.hidden {
+            Some(h) if row >= h.row_count() => Some(h.line_count() + row - h.row_count()),
+            Some(h) => h.line_at(row),
+            None => Some(row),
         }
     }
 
-    /// The row showing `line`, or the closest one before it.
+    /// The row showing `line`, or the closest one before it (in the main
+    /// view hiding lines, the next shown line's).
     fn row_of(&self, line: usize, cx: &App) -> usize {
-        match &self.filter {
-            Some(filter) if self.filtered => filter.read(cx).row_of(line),
+        match (&self.filter, &self.hidden) {
+            (Some(filter), _) if self.filtered => filter.read(cx).row_of(line),
+            (_, Some(h)) if line >= h.line_count() => h.row_count() + line - h.line_count(),
+            (_, Some(h)) => h.row_of(line),
             _ => line,
         }
+    }
+
+    /// The hidden lines just before `line` (#10), drawn as a gap.
+    fn hidden_before(&self, line: usize) -> usize {
+        match &self.hidden {
+            Some(h) if !self.filtered && line <= h.line_count() => h.hidden_before(line),
+            _ => 0,
+        }
+    }
+
+    /// Hides lines in the main view (#10), or shows them all again
+    /// (`None`), keeping the selected line and the top line in place
+    /// where they are still shown.
+    pub fn set_hidden(&mut self, hidden: Option<Arc<HiddenLines>>, cx: &mut Context<Self>) {
+        if self.filtered {
+            return;
+        }
+        let cursor = self.line_of(self.cursor, cx);
+        let selected = match &self.selection {
+            Selection::None => None,
+            _ => cursor,
+        };
+        let top = self.line_of(self.viewport.first_line(), cx);
+        let following = self.following;
+        self.hidden = hidden;
+        let rows = self.row_count(cx);
+        self.viewport.set_line_count(rows);
+        if let Some(line) = cursor {
+            self.cursor = self.row_of(line, cx).min(rows.saturating_sub(1));
+        }
+        self.selection = match selected {
+            Some(_) if rows > 0 => Selection::Line(self.cursor),
+            _ => Selection::None,
+        };
+        if following {
+            self.viewport.set_top(f64::MAX);
+        } else if let Some(top) = top {
+            self.viewport.set_top(self.row_of(top, cx) as f64);
+        }
+        cx.notify();
+    }
+
+    /// The file line of each row.
+    #[cfg(test)]
+    pub fn shown_lines(&self, cx: &App) -> Vec<usize> {
+        (0..self.row_count(cx))
+            .filter_map(|r| self.line_of(r, cx))
+            .collect()
+    }
+
+    /// The selected text, as copied.
+    #[cfg(test)]
+    pub fn selected_text_for_test(&self, cx: &App) -> Option<String> {
+        self.selected_text(false, cx)
     }
 
     /// Changes the selection on user input, and tells the crawler.
@@ -1079,6 +1159,9 @@ impl LogView {
         let row = self.row_of(line, cx).min(last);
         self.cursor = row;
         self.selection = Selection::Line(row);
+        // Rows added since the last layout (the watch list stops following
+        // at a new line, #30).
+        self.viewport.set_line_count(last + 1);
         self.viewport.reveal_line(row);
         // Moved off the bottom: this view stops tailing; the file is still
         // followed (#49).
@@ -1187,6 +1270,7 @@ impl LogView {
             SaveLines::Range(r) => format!("{stem} lines {}-{}", r.start + 1, r.end),
             SaveLines::Rows(_, r) if !self.filtered => format!("{stem} {} lines", r.len()),
             SaveLines::Rows(_, r) => format!("{stem} {} filtered lines", r.len()),
+            SaveLines::Shown(_, r) => format!("{stem} {} lines", r.len()),
         };
         match crate::workspace::Workspace::temp_named("selection", &name, &ext) {
             Ok(path) => self.start_save(log, path, lines, true, window, cx),
@@ -1228,8 +1312,11 @@ impl LogView {
         } else {
             0..self.row_count(cx)
         };
-        Some(match &self.filter {
-            Some(filter) if self.filtered => SaveLines::Rows(filter.read(cx).rows().clone(), rows),
+        Some(match (&self.filter, &self.hidden) {
+            (Some(filter), _) if self.filtered => {
+                SaveLines::Rows(filter.read(cx).rows().clone(), rows)
+            }
+            (_, Some(h)) => SaveLines::Shown(h.clone(), rows),
             _ => SaveLines::Range(rows),
         })
     }
@@ -1279,6 +1366,17 @@ impl LogView {
                     SaveLines::Rows(set, r) => {
                         let count = r.len();
                         let lines = set.iter().skip(r.start).take(count);
+                        log.save_lines(&target, lines, count, &cancel, progress)
+                    }
+                    SaveLines::Shown(hidden, r) => {
+                        // Lines past the hidden set's count are shown.
+                        let first = if r.start < hidden.row_count() {
+                            hidden.line_at(r.start).unwrap_or(hidden.line_count())
+                        } else {
+                            hidden.line_count() + r.start - hidden.row_count()
+                        };
+                        let count = r.len();
+                        let lines = (first..).filter(|&l| !hidden.is_hidden(l)).take(count);
                         log.save_lines(&target, lines, count, &cancel, progress)
                     }
                 };
@@ -1686,7 +1784,7 @@ impl LogView {
         if selection.is_empty() {
             return None;
         }
-        Some(if self.filtered {
+        Some(if self.mapped() {
             selection.text_mapped(log, line_numbers, |r| self.line_of(r, cx))
         } else {
             selection.text(log, line_numbers)
@@ -1802,7 +1900,7 @@ impl LogView {
         // The filtered view's rows are resolved here: the filter lives on
         // the UI thread.
         let lines: Option<Vec<Option<usize>>> = self
-            .filtered
+            .mapped()
             .then(|| rows.map(|r| self.line_of(r, cx)).collect());
         let executor = cx.background_executor().clone();
         cx.spawn(async move |this, cx| {
@@ -1917,7 +2015,7 @@ impl LogView {
         }
         if layout.overview.is_some_and(|o| o.contains(&at)) {
             self.grab = Some(MouseGrab::Overview);
-            self.scroll_to_overview(at, &layout);
+            self.scroll_to_overview(at, &layout, cx);
         } else if layout.vtrack.contains(&at) {
             if layout.vthumb.contains(&at) {
                 self.grab = Some(MouseGrab::VThumb(at.y - layout.vthumb.top()));
@@ -2153,7 +2251,7 @@ impl LogView {
                         .set_left((ratio * self.viewport.max_left() as f32).round() as usize);
                 }
             }
-            MouseGrab::Overview => self.scroll_to_overview(at, &layout),
+            MouseGrab::Overview => self.scroll_to_overview(at, &layout, cx),
             MouseGrab::Separator => {
                 // klogg: the nearest column boundary, leaving some columns
                 // to scroll.
@@ -2215,13 +2313,16 @@ impl LogView {
 
     /// Centers the line under `at` on the overview bar (klogg: `lineClicked`
     /// → `jumpToLine`; the selection doesn't change).
-    fn scroll_to_overview(&mut self, at: Point<Pixels>, layout: &Layout) {
+    fn scroll_to_overview(&mut self, at: Point<Pixels>, layout: &Layout, cx: &App) {
         let Some(bar) = layout.overview else { return };
         let height = f32::from(bar.size.height).floor().max(1.) as usize;
         let y = f32::from((at.y - bar.top()).max(px(0.))) as usize;
-        let line = overview::line_at_y(y, self.viewport.line_count(), height);
+        // The bar shows the file's lines; rows differ with hidden lines.
+        let lines = self.log.as_ref().map_or(0, |l| l.line_count());
+        let line = overview::line_at_y(y, lines, height);
+        let row = self.row_of(line, cx);
         self.viewport
-            .set_top(line as f64 - (self.viewport.rows() / 2.).floor());
+            .set_top(row as f64 - (self.viewport.rows() / 2.).floor());
     }
 
     /// Overview ticks for a bar `height` pixels tall, cached until the
@@ -2876,6 +2977,9 @@ struct Row {
     /// With context lines, the line isn't the one after the previous row's
     /// (grep's `--`): a line is drawn above it.
     gap: bool,
+    /// In the main view hiding lines (#10): "N hidden lines", drawn on the
+    /// gap line above the row at the right.
+    hidden_label: Option<ShapedLine>,
     /// A separator is drawn under the row (#48).
     separator: bool,
 }
@@ -3093,7 +3197,7 @@ impl Element for LogElement {
                 } else {
                     let visible = vp.visible_lines();
                     let y = |row: usize| text_bounds.top() + lh * (row as f64 - vp.top()) as f32;
-                    if view.filtered {
+                    if view.mapped() {
                         for row in visible {
                             if let Some(line) = view.line_of(row, cx)
                                 && let Some(bytes) = log.text_line(line)
@@ -3230,19 +3334,31 @@ impl Element for LogElement {
                     } else {
                         line_colors.and_then(|c| c.fore).map_or(fg, hsla)
                     };
-                    let gap = view.filtered
-                        && part == 0
-                        && row > 0
-                        && filter.is_some_and(|f| {
-                            f.has_context() && f.line_at(row - 1).is_some_and(|l| l + 1 != line)
-                        });
+                    let hidden_before = if part == 0 {
+                        view.hidden_before(line)
+                    } else {
+                        0
+                    };
+                    let gap = hidden_before > 0
+                        || view.filtered
+                            && part == 0
+                            && row > 0
+                            && filter.is_some_and(|f| {
+                                f.has_extra() && f.line_at(row - 1).is_some_and(|l| l + 1 != line)
+                            });
+                    let hidden_label = (hidden_before > 0).then(|| {
+                        let text = if hidden_before == 1 {
+                            tr!("1 hidden line").to_string()
+                        } else {
+                            tr!("{count} hidden lines", count = hidden_before).to_string()
+                        };
+                        metrics.shape(window, text.into(), muted)
+                    });
                     // A separator under the line, or in the filtered view
                     // under the last line shown before it (#48).
                     let separator = last_part && !view.separators.is_empty() && {
-                        let next = if view.filtered {
-                            filter
-                                .and_then(|f| f.line_at(row + 1))
-                                .unwrap_or(usize::MAX)
+                        let next = if view.mapped() {
+                            view.line_of(row + 1, cx).unwrap_or(usize::MAX)
                         } else {
                             line + 1
                         };
@@ -3305,6 +3421,7 @@ impl Element for LogElement {
                             LineKind::default()
                         },
                         gap,
+                        hidden_label,
                         separator,
                     });
                 }
@@ -3378,11 +3495,23 @@ impl Element for LogElement {
             let overview = overview_bounds.and_then(|bar| {
                 let height = f32::from(bar.size.height).floor().max(0.) as usize;
                 let ticks = view.overview_ticks(height, cx)?;
-                // The visible part of the file (klogg: `getViewLines`).
-                let lines = vp.line_count();
-                let top = overview::y_of_line(vp.first_line(), lines, height);
-                let shown = (vp.rows().ceil() as usize).min(lines);
-                let bottom = top + overview::y_of_line(shown, lines, height);
+                // The visible part of the file (klogg: `getViewLines`), in
+                // file lines: rows differ when lines are hidden (#10).
+                let lines = view.log.as_ref().map_or(0, |l| l.line_count());
+                let rows = vp.line_count();
+                let first = vp.first_line();
+                let shown = (vp.rows().ceil() as usize).min(rows);
+                let (top, bottom) = if view.hidden.is_some() {
+                    let line = |row: usize| view.line_of(row, cx).unwrap_or(lines);
+                    let last = (first + shown).min(rows).saturating_sub(1);
+                    (
+                        overview::y_of_line(line(first), lines, height),
+                        overview::y_of_line(line(last) + 1, lines, height),
+                    )
+                } else {
+                    let top = overview::y_of_line(first, lines, height);
+                    (top, top + overview::y_of_line(shown, lines, height))
+                };
                 let flash = view
                     .overview_flash
                     .map(|(line, step)| (overview::y_of_line(line, lines, height), step));
@@ -3523,6 +3652,34 @@ impl Element for LogElement {
                             ),
                             border,
                         ));
+                    }
+                    // On the gap line, at the right, over the text.
+                    if let Some(label) = &row.hidden_label {
+                        let pad = px(6.);
+                        let h = lh * 0.8;
+                        let x = layout.text.right() - label.width - pad * 3.;
+                        // Inside the view on the first row.
+                        let center = row.y.max(layout.text.top() + h / 2.);
+                        let top = center - h / 2.;
+                        window.paint_quad(
+                            fill(
+                                Bounds::new(point(x - pad, top), size(label.width + pad * 2., h)),
+                                bg,
+                            )
+                            .corner_radii(h / 2.)
+                            .border_widths(px(1.))
+                            .border_color(border),
+                        );
+                        label
+                            .paint(
+                                point(x, center - lh / 2.),
+                                lh,
+                                TextAlign::Left,
+                                None,
+                                window,
+                                cx,
+                            )
+                            .ok();
                     }
                     if let Some(number) = &row.number {
                         let x = frame.gutter.right() - GUTTER_PAD - number.width;

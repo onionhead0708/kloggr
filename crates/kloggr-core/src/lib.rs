@@ -57,6 +57,7 @@ pub mod text;
 pub mod version_check;
 pub mod viewport;
 pub mod watch;
+pub mod watch_list;
 
 pub use digits::DigitsBuffer;
 pub use encoding::Encoding;

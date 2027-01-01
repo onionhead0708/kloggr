@@ -155,6 +155,17 @@ enum Change {
     Replaced,
 }
 
+/// The lines of `log` that are complete: all of them, but the last if it
+/// has no line feed yet (text appended to it would continue it).
+pub(crate) fn complete_lines(log: &LogFile) -> usize {
+    let n = log.line_count();
+    if log.ends_with_line_feed() {
+        n
+    } else {
+        n.saturating_sub(1)
+    }
+}
+
 /// Checks the file and, if it grew, makes the new snapshot (on a worker
 /// thread).
 fn reload(log: &LogFile) -> Option<Change> {
@@ -253,10 +264,16 @@ impl Crawler {
                     let log = log.clone();
                     view.update(cx, |v, cx| v.update_log(log, cx));
                 }
+                self.grow_hidden(cx);
                 self.refresh_search(cx);
                 self.update_notes(cx);
+                self.check_watches(cx);
             }
-            Change::Replaced => self.reindex(cx),
+            Change::Replaced => {
+                // Rotated or rewritten: new content for the watch list.
+                self.watch_rotated = true;
+                self.reindex(cx)
+            }
         }
         cx.notify();
     }
@@ -404,6 +421,7 @@ impl Crawler {
             let log = log.clone();
             view.update(cx, |v, cx| v.set_log(Some(log), cx));
         }
+        self.apply_hide(cx);
         let following = self.following;
         self.set_follow(following, cx);
         let separators = self.part.carry_separators.take().unwrap_or_default();
@@ -415,6 +433,14 @@ impl Crawler {
             Some(pattern) if keep || self.options.auto_refresh => self.run(pattern, cx),
             _ => self.last_pattern = None,
         }
+        // The watch list: a rotated file is checked from its start once;
+        // after Reload, Clear Before or another part, only new lines are.
+        self.watched_to = if std::mem::take(&mut self.watch_rotated) {
+            0
+        } else {
+            complete_lines(&log)
+        };
+        self.check_watches(cx);
     }
 
     /// View > Stop (klogg: `stopLoading`): stops the search, keeping the
@@ -499,8 +525,13 @@ impl Crawler {
         else {
             return;
         };
-        // More bytes, not only more lines: the last line may have grown.
-        if self.options.auto_refresh && !self.is_searching() && log.byte_len() > bytes {
+        // More bytes, not only more lines: the last line may have grown. A
+        // search within results is a snapshot (#20).
+        if self.options.auto_refresh
+            && self.within.is_empty()
+            && !self.is_searching()
+            && log.byte_len() > bytes
+        {
             self.run_from(pattern, Some(lines.saturating_sub(1)), cx);
         }
     }
