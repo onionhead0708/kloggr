@@ -301,6 +301,10 @@ check new shortcuts in the real app too (see `docs/decisions/20261110-070215-col
   After merging, grep for the branch's new code in functions that master changed, and
   have a test that fails if it sits in the wrong one (`a_moved_stdin_tab_keeps_its_input`).
   Two branches adding methods at the same place do conflict: keep both.
+- **Platform-only code**: a value changed only under `#[cfg(unix)]` (e.g. `DirBuilderExt::mode`)
+  makes its `mut` unused on Windows, which `-D warnings` rejects there and clippy on Linux
+  can't see (#159). Add `#[cfg_attr(not(unix), allow(unused_mut))]`; to check here, delete
+  the `cfg(unix)` lines for a moment and run clippy.
 - **Prompt answers come later**: a confirmation prompt's answer arrives after other
   events may have changed the state (another tab's `share`, another kloggr's save).
   Act on what the prompt showed: keep its ids and delete only those (Clear all, #167),
