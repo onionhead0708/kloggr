@@ -78,6 +78,10 @@ const BUILTIN: &[&str] = &[
     include_str!("builtin/syslog.toml"),
     include_str!("builtin/access-log.toml"),
     include_str!("builtin/stack-traces.toml"),
+    include_str!("builtin/logback-log4j.toml"),
+    include_str!("builtin/python-logging.toml"),
+    include_str!("builtin/logcat.toml"),
+    include_str!("builtin/journalctl.toml"),
 ];
 
 /// The sets that ship with kloggr (`src/highlight/builtin/`), each with a
@@ -128,6 +132,7 @@ pub fn import_text(text: &str) -> Vec<HighlighterSet> {
 mod tests {
     use super::*;
     use crate::highlight::{Color, CompiledSet};
+    use std::path::Path;
 
     #[test]
     fn clip_round_trip() {
@@ -167,7 +172,16 @@ mod tests {
         let names: Vec<&str> = sets.iter().map(|s| s.name.as_str()).collect();
         assert_eq!(
             names,
-            ["Log levels", "syslog", "HTTP access log", "Stack traces"]
+            [
+                "Log levels",
+                "syslog",
+                "HTTP access log",
+                "Stack traces",
+                "logback / log4j",
+                "Python logging",
+                "Android logcat",
+                "journalctl",
+            ]
         );
         for set in &sets {
             assert!(!set.highlighters.is_empty(), "{}", set.name);
@@ -206,6 +220,128 @@ mod tests {
         assert!(colours(traces, "\tat com.example.Main.run(Main.java:12)"));
         assert!(colours(traces, "java.lang.IllegalStateException: boom"));
         assert!(colours(traces, r#"  File "app.py", line 3, in <module>"#));
+    }
+
+    /// The text each highlighter of `set` colours in `line`, in line order.
+    fn coloured(set: &HighlighterSet, line: &str) -> Vec<String> {
+        let (compiled, _) = CompiledSet::compile(&set.highlighters);
+        let found = compiled.match_line(line);
+        assert!(found.line.is_none(), "{line}");
+        let mut ranges = found.spans.ranges();
+        ranges.sort_by_key(|r| r.start);
+        ranges.into_iter().map(|r| line[r].to_string()).collect()
+    }
+
+    /// The application formats of #31, each split into its fields.
+    #[test]
+    fn builtin_sets_colour_the_fields_of_application_logs() {
+        let sets = builtin_sets();
+        let set = |name: &str| sets.iter().find(|s| s.name == name).unwrap();
+        let java = set("logback / log4j");
+        assert!(java.file_patterns.is_empty());
+        assert_eq!(
+            coloured(
+                java,
+                "2026-12-31 10:00:01.120 [http-nio-8080-exec-3] INFO  c.e.api.OrderController - GET /orders/88 200"
+            ),
+            [
+                "2026-12-31 10:00:01.120",
+                "http-nio-8080-exec-3",
+                "INFO",
+                "c.e.api.OrderController"
+            ]
+        );
+        assert_eq!(
+            coloured(
+                java,
+                "10:00:01.412 [main] WARN  c.e.jobs.Cleanup - 3 files left"
+            ),
+            ["10:00:01.412", "main", "WARN", "c.e.jobs.Cleanup"]
+        );
+        assert_eq!(
+            coloured(java, "\tat com.example.Main.run(Main.java:12)"),
+            Vec::<String>::new()
+        );
+
+        let python = set("Python logging");
+        assert!(python.file_patterns.is_empty());
+        assert_eq!(
+            coloured(
+                python,
+                "2026-12-31 10:00:01,120 - app.db - ERROR - connection refused"
+            ),
+            ["2026-12-31 10:00:01,120", "app.db", "ERROR"]
+        );
+        assert_eq!(
+            coloured(python, "WARNING:root:disk 85% full"),
+            ["WARNING", "root"]
+        );
+        assert_eq!(coloured(python, "plain text"), Vec::<String>::new());
+
+        let logcat = set("Android logcat");
+        assert_eq!(logcat.file_patterns, ["**/logcat*"]);
+        assert!(logcat.applies_to(Path::new("/home/me/logcat-2026-12-31.txt")));
+        assert!(!logcat.applies_to(Path::new("/var/log/app.log")));
+        assert_eq!(
+            coloured(
+                logcat,
+                "12-31 10:00:01.120  412  413 E ActivityManager: ANR in com.example"
+            ),
+            ["12-31 10:00:01.120", "412", "413", "E", "ActivityManager"]
+        );
+        assert_eq!(
+            coloured(
+                logcat,
+                "12-31 10:00:02.007 1200 1255 I chatty  : uid=1000 expire 3 lines"
+            ),
+            ["12-31 10:00:02.007", "1200", "1255", "I", "chatty"]
+        );
+
+        let journal = set("journalctl");
+        assert!(journal.file_patterns.is_empty());
+        assert_eq!(
+            coloured(
+                journal,
+                "Dec 31 10:00:01 myhost systemd[1]: Started nginx.service."
+            ),
+            ["Dec 31 10:00:01", "myhost", "systemd", "Started"]
+        );
+        assert_eq!(
+            coloured(
+                journal,
+                "2026-12-31T10:00:01+0100 myhost sshd[812]: Accepted publickey for anna"
+            ),
+            ["2026-12-31T10:00:01+0100", "myhost", "sshd"]
+        );
+        assert_eq!(
+            coloured(
+                journal,
+                "Dec 31 10:00:05 myhost systemd[1]: nginx.service: Failed with result 'exit-code'."
+            ),
+            [
+                "Dec 31 10:00:05",
+                "myhost",
+                "systemd",
+                "nginx.service: Failed with result 'exit-code'."
+            ]
+        );
+        let (compiled, _) = CompiledSet::compile(&journal.highlighters);
+        assert!(compiled.match_line("-- Boot 3f2a9c --").line.is_some());
+
+        // Each set leaves the other formats alone, so several can be on.
+        let lines = [
+            "2026-12-31 10:00:01.120 [main] INFO  c.e.App - start",
+            "2026-12-31 10:00:01,120 - app.db - ERROR - connection refused",
+            "CRITICAL:root:giving up after 3 retries",
+            "12-31 10:00:01.120  412  413 I ActivityManager: Start proc",
+            "Dec 31 10:00:01 myhost systemd[1]: Started nginx.service.",
+        ];
+        for (set, own) in [(java, 0), (python, 1), (logcat, 3), (journal, 4)] {
+            for (k, line) in lines.iter().enumerate() {
+                let own = k == own || (own == 1 && k == 2);
+                assert_eq!(!coloured(set, line).is_empty(), own, "{}: {line}", set.name);
+            }
+        }
     }
 
     #[test]

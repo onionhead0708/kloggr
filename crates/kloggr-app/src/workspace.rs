@@ -21,7 +21,9 @@ use gpui::{
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::input::{Input, InputEvent, InputState};
-use gpui_component::menu::{AppMenuBar, ContextMenuExt, PopupMenu};
+use gpui_component::menu::{
+    AppMenuBar, ContextMenuExt, DropdownMenu as _, PopupMenu, PopupMenuItem,
+};
 use gpui_component::tab::{Tab as GuiTab, TabBar};
 use gpui_component::tooltip::Tooltip;
 use gpui_component::{ActiveTheme, Disableable, GlobalState, Sizable, WindowExt};
@@ -1842,6 +1844,95 @@ impl Workspace {
         cx.notify();
     }
 
+    /// The search's state at the end of the status bar, "259 matches found"
+    /// (#147; klogg shows it above the results). An error in the pattern is
+    /// red, cut short with the whole message in its tooltip.
+    fn search_count(&self, cx: &App) -> Option<impl IntoElement + use<>> {
+        let crawler = self.crawler().filter(|_| self.error.is_none())?;
+        let info = crawler.read(cx).info().clone();
+        if info.text.is_empty() {
+            return None;
+        }
+        let text: SharedString = info.text.into();
+        let theme = cx.theme();
+        Some(
+            div()
+                .id("search-count")
+                .flex_none()
+                .max_w(px(420.))
+                .truncate()
+                .text_color(if info.error {
+                    theme.danger
+                } else {
+                    theme.muted_foreground
+                })
+                .child(text.clone())
+                .debug_selector(|| "search-count".into())
+                .when(info.error, |count| {
+                    let tip: SharedString = info.detail.map_or(text, Into::into);
+                    count.tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                }),
+        )
+    }
+
+    /// Export result ▾ at the end of the status bar (#147): the results
+    /// view's rows, or its selected lines, to the clipboard or a file.
+    fn export_button(&self, cx: &App) -> Option<impl IntoElement + use<>> {
+        let crawler = self.crawler().filter(|_| self.error.is_none())?;
+        let c = crawler.read(cx);
+        let view = c.filtered.clone();
+        let empty = c.filter.read(cx).row_count() == 0;
+        Some(
+            Button::new("export-result")
+                .label(tr!("Export result"))
+                .xsmall()
+                .ghost()
+                .dropdown_caret(true)
+                .disabled(empty)
+                .debug_selector(|| "export-result".into())
+                .dropdown_menu_with_anchor(gpui::Anchor::BottomRight, move |menu, _, cx| {
+                    let lines = view.read(cx).selected_lines();
+                    let count = match lines {
+                        0 => String::new(),
+                        1 => tr!(" (1 line)").to_string(),
+                        n => tr!(" ({count} lines)", count = n).to_string(),
+                    };
+                    let item = |label: String,
+                                f: fn(
+                        &mut log_view::LogView,
+                        &mut Window,
+                        &mut Context<log_view::LogView>,
+                    )| {
+                        let view = view.clone();
+                        PopupMenuItem::new(label).on_click(move |_, window, cx| {
+                            view.update(cx, |v, cx| f(v, window, cx))
+                        })
+                    };
+                    menu.item(item(tr!("Export to clipboard").to_string(), |v, w, cx| {
+                        v.copy_all(w, cx)
+                    }))
+                    .item(item(tr!("Export to file…").to_string(), |v, w, cx| {
+                        v.save_to_file(false, w, cx)
+                    }))
+                    .separator()
+                    .item(
+                        item(
+                            format!("{}{count}", tr!("Export selection to clipboard")),
+                            |v, w, cx| v.copy_selection(false, w, cx),
+                        )
+                        .disabled(lines == 0),
+                    )
+                    .item(
+                        item(
+                            format!("{}{count}…", tr!("Export selection to file")),
+                            |v, w, cx| v.save_to_file(true, w, cx),
+                        )
+                        .disabled(lines == 0),
+                    )
+                }),
+        )
+    }
+
     /// The status bar's "● 3 new matches" (#30): shows the first one.
     fn new_matches_badge(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
         let crawler = self.crawler().filter(|_| self.error.is_none())?.clone();
@@ -3146,7 +3237,9 @@ impl Render for Workspace {
                             }),
                     )
                     .children(self.new_matches_badge(cx))
-                    .child(div().flex_none().child(self.position_status(cx))),
+                    .child(div().flex_none().child(self.position_status(cx)))
+                    .children(self.search_count(cx))
+                    .children(self.export_button(cx)),
             )
     }
 }
@@ -4851,6 +4944,38 @@ mod tests {
                 .name()
         });
         assert_eq!(restored, "ISO-8859-15");
+    }
+
+    /// The search's count and Export result are in the status bar (#147).
+    #[gpui::test]
+    fn count_and_export_in_the_status_bar(cx: &mut TestAppContext) {
+        let fx = Fixture::new("export");
+        let a = fx.log("a.log", 5);
+        let (ws, cx) = workspace(cx, fx.config());
+        ws.update_in(cx, |ws, window, cx| ws.open(a.clone(), window, cx));
+        wait_indexed(&ws, cx);
+        let crawler = ws.read_with(cx, |ws, _| ws.tabs[0].crawler.clone());
+        let count = |cx: &mut VisualTestContext| {
+            ws.read_with(cx, |ws, cx| ws.tabs[0].crawler.read(cx).info().clone())
+        };
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("search-count").is_none(), "no search yet");
+        assert!(cx.debug_bounds("export-result").is_some());
+        crawler.update_in(cx, |c, window, cx| {
+            c.set_search_text("a.log [13]", window, cx);
+            c.start_search(window, cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(count(cx).text, "2 matches found");
+        assert!(cx.debug_bounds("search-count").is_some());
+        // An error: red in the status bar and around the search box.
+        crawler.update_in(cx, |c, window, cx| {
+            c.set_search_text("(", window, cx);
+            c.start_search(window, cx);
+        });
+        cx.run_until_parked();
+        assert!(count(cx).error);
+        assert!(cx.debug_bounds("search-count").is_some());
     }
 
     /// New matches of an auto-refreshed search (#30): a red dot on the
