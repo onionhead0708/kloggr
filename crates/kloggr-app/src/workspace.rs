@@ -657,13 +657,7 @@ impl Workspace {
             cx.default_global::<MainWindows>().quitting = true;
             this.save_open_files(cx);
             // Standard input's captures (#71) go with their tabs.
-            for tab in &this.tabs {
-                if kloggr_core::stdin::is_capture(&tab.path) {
-                    let path = tab.path.clone();
-                    this.session.set_tab_name(&path, "");
-                    kloggr_core::stdin::remove(&path);
-                }
-            }
+            this.release_captures(cx);
             this.extract_cancel.store(true, Ordering::Relaxed);
             this.download_cancel.store(true, Ordering::Relaxed);
             let _ = std::fs::remove_dir_all(Self::temp_root());
@@ -1185,6 +1179,8 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let path = std::fs::canonicalize(&capture.path).unwrap_or(capture.path);
+        // This kloggr shows it: it removes it when the tab closes.
+        kloggr_core::stdin::track(&path);
         if let Some(name) = capture.name {
             self.update_session(cx, |s| s.set_tab_name(&path, &name));
         }
@@ -1775,7 +1771,36 @@ impl Workspace {
     /// The window closed. If other main windows are left, the session
     /// forgets its tabs; if it was the last, they are what the next start
     /// reopens (klogg: the last closed window is saved).
+    /// Removes the captures of standard input shown in this window's tabs
+    /// (#71), and forgets their names: the window closes or kloggr quits.
+    /// Their copies stop, which closes the pipes.
+    fn release_captures(&mut self, cx: &App) {
+        let captures: Vec<PathBuf> = self
+            .tabs
+            .iter()
+            .map(|t| t.path.clone())
+            .filter(|p| kloggr_core::stdin::is_capture(p))
+            .collect();
+        if captures.is_empty() {
+            return;
+        }
+        self.update_session(cx, |s| {
+            for path in &captures {
+                s.set_tab_name(path, "");
+            }
+        });
+        // Their tabs let go of the files first (Windows can't delete a
+        // mapped file).
+        self.tabs
+            .retain(|t| !kloggr_core::stdin::is_capture(&t.path));
+        for path in &captures {
+            kloggr_core::stdin::remove(path);
+        }
+    }
+
     fn released(&mut self, cx: &mut App) {
+        // A window closed while others stay open: its captures go too.
+        self.release_captures(cx);
         let quitting = cx.try_global::<MainWindows>().is_some_and(|w| w.quitting);
         let id = self.id;
         cx.default_global::<MainWindows>()
@@ -3514,6 +3539,70 @@ mod tests {
         ws.update_in(cx, |ws, window, cx| ws.close_tab(0, window, cx));
         cx.run_until_parked();
         assert!(!plain.exists());
+    }
+
+    /// #71 review: closing a window while another stays open removes the
+    /// captures of its tabs (their copies stop) and forgets their names;
+    /// the other window's capture stays.
+    #[gpui::test]
+    fn closing_a_window_removes_its_captures(cx: &mut TestAppContext) {
+        use kloggr_core::instance::Capture;
+        let fx = Fixture::new("stdin-window");
+        let (ws, cx) = workspace(cx, fx.config());
+        let kept = kloggr_core::stdin::create_capture(&fx.dir).unwrap();
+        std::fs::write(&kept, "a\n").unwrap();
+        ws.update_in(cx, |ws, window, cx| {
+            ws.open_capture(
+                Capture {
+                    path: kept.clone(),
+                    name: None,
+                },
+                window,
+                cx,
+            )
+        });
+        wait_indexed(&ws, cx);
+
+        let config = fx.config();
+        cx.update(|_, cx| {
+            crate::open_main_window(Some(config), None, Vec::new(), Default::default(), cx)
+        })
+        .unwrap();
+        let ws2 = cx.update(|_, cx| MainWindows::live(cx).last().cloned().unwrap());
+        let gone = kloggr_core::stdin::create_capture(&fx.dir).unwrap();
+        std::fs::write(&gone, "b\n").unwrap();
+        let handle = ws2.read_with(cx, |ws, _| ws.window);
+        handle
+            .update(cx, |_, window, cx| {
+                ws2.update(cx, |ws, cx| {
+                    ws.open_capture(
+                        Capture {
+                            path: gone.clone(),
+                            name: Some("build".into()),
+                        },
+                        window,
+                        cx,
+                    )
+                })
+            })
+            .unwrap();
+        cx.run_until_parked();
+        let gone_path = ws2.read_with(cx, |ws, _| ws.tabs[0].path.clone());
+        drop(ws2);
+
+        handle
+            .update(cx, |_, window, _| window.remove_window())
+            .unwrap();
+        cx.run_until_parked();
+        assert!(!gone.exists(), "the closed window's capture is removed");
+        assert!(kept.exists(), "the other window's stays");
+        assert!(
+            Session::load(&fx.config()).tab_name(&gone_path).is_none(),
+            "its name is forgotten and saved"
+        );
+        ws.update_in(cx, |ws, window, cx| ws.close_tab(0, window, cx));
+        cx.run_until_parked();
+        assert!(!kept.exists());
     }
 
     #[gpui::test]
