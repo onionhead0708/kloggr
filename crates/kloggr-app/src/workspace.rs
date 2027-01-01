@@ -2282,8 +2282,7 @@ impl Workspace {
                 .update(cx, |_, window, cx| {
                     source
                         .update(cx, |this, cx| {
-                            if let Some(index) =
-                                this.tabs.iter().position(|t| t.crawler == crawler)
+                            if let Some(index) = this.tabs.iter().position(|t| t.crawler == crawler)
                             {
                                 this.remove_tab(index, window, cx);
                             }
@@ -2308,7 +2307,13 @@ impl Workspace {
         }
         let before = self.tabs.len();
         let marks = moved.context.marks.clone();
-        self.open_indexed(moved.path.clone(), Some(moved.context), moved.log, window, cx);
+        self.open_indexed(
+            moved.path.clone(),
+            Some(moved.context),
+            moved.log,
+            window,
+            cx,
+        );
         let (labels, notes) = (moved.color_labels, moved.notes);
         if self.tabs.len() > before
             && let Some(tab) = self.tabs.last()

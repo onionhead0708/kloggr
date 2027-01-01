@@ -993,7 +993,7 @@ impl Crawler {
                 .map(|m| m as usize)
                 .filter(|&m| !f.marks().contains(m))
                 .collect();
-            f.toggle_marks(new.into_iter(), count);
+            f.toggle_marks(new, count);
             cx.notify();
         });
     }
