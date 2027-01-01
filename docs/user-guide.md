@@ -691,16 +691,25 @@ A note is a text you attach to lines of a file, or to part of a line.
 the notes of the current file (drag its edge to resize it). In notes mode:
 
 - Select text with the mouse to make a note on it. The note appears in the
-  panel, ready for typing. A note left empty is dropped, so a selection made
-  only to copy leaves nothing.
+  panel, scrolled into view and ready for typing. A note left empty is
+  dropped, so a selection made only to copy leaves nothing.
 - The panel's **+** button, or **Add note** in a log view's right-click menu
   (which also turns notes mode on), makes a note on the selected lines with
   the keyboard's selection.
 - Click noted text to select its note; click a note in the panel to show
   its lines. **×** deletes a note.
+- **Clear all…** deletes every note of the current file, after asking
+  (greyed when there are none). On a temporary tab it clears the notes kept
+  in memory. Other files' notes are left alone.
+
+The list of notes scrolls, with a scroll bar, when it is longer than the
+panel.
 
 Noted text has a yellow background in both views, in notes mode or not.
-Outside notes mode, hovering it shows the note in a tooltip.
+Outside notes mode, hovering it shows the note in a tooltip, and a
+double-click on it turns notes mode on and opens its note for typing
+(with several notes on the text, the one that starts first). A
+double-click elsewhere still selects a word.
 
 Notes assume a log only grows at its end: they stay on their lines while
 the file grows, and with **Open Last** and **Clear before this line** (a note

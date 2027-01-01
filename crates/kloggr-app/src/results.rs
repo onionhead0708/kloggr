@@ -109,6 +109,7 @@ impl Results {
                         this.add_note(*first, *count, cols.clone(), window, cx)
                     }
                     LogViewEvent::NoteClicked(id) => this.select_note(id, cx),
+                    LogViewEvent::EditNote(id) => this.edit_note(id, window, cx),
                 },
             ),
             cx.observe(&filter, |_, _, cx| cx.notify()),
