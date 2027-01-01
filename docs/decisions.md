@@ -26,8 +26,8 @@ changes, and say in the new one which entry it replaces.
 
 <!-- The list below is generated from docs/decisions/: don't edit it by hand. -->
 
-- [20270101-180000](decisions/20270101-180000-move-a-tab-to-another-window.md) Moving a tab to another window
 - [20270101-190000](decisions/20270101-190000-export-as-html-with-the-colours.md) Export as HTML with the colours
+- [20270101-180000](decisions/20270101-180000-move-a-tab-to-another-window.md) Moving a tab to another window
 - [20261231-143304](decisions/20261231-143304-hide-matching-lines.md) Hide matching lines
 - [20261231-140914](decisions/20261231-140914-whole-records.md) Whole records
 - [20261231-135040](decisions/20261231-135040-watch-list.md) Watch list
