@@ -141,11 +141,17 @@ check new shortcuts in the real app too (see `docs/decisions/20261110-070215-col
   and a test that assumed the aliases failed on Windows.
 - **GPUI overlays**: a tooltip or popup drawn by an element (e.g. the note tooltip in
   `log_view.rs`) goes in `gpui::deferred(anchored().position(p).child(..))`, so it paints
-  above the other views. gpui-component's `Button` has no `.disabled()` method in 0.8.0
-  (it is a field); `Entity<T>::focus_handle` and `cx.new` need `Focusable` and
+  above the other views. gpui-component's `Button::disabled` needs `Disableable` in
+  scope (without it, it looks like a private field); `Entity<T>::focus_handle` and `cx.new` need `Focusable` and
   `AppContext` in scope. `Button::selected` needs `Selectable` in scope. Focusing a
   text box from a menu action is undone when the menu closes and gives the focus back:
   focus it in `cx.defer_in(window, ..)` (the hide bar, #10). `Preferences::set` takes `Option<&mut Window>`.
+- **Scrolling lists** (gpui-component 0.8.0): give the list `.id(..)`, `.overflow_y_scroll()`
+  and `.track_scroll(&handle)`, put it in a `relative` wrapper with `flex_1().min_h_0()`, and
+  add `.vertical_scrollbar(&handle)` (`ScrollableElement`) to the wrapper.
+  `handle.scroll_to_item(i)` in `render` shows child `i` in the same frame (notes, #167).
+- **Reproduce a reported bug first**: #167's "a new note doesn't get the focus" was a note
+  focused below the panel's bottom, out of view; the fix was scrolling it into view.
 - **gpui-component widgets** (0.8.0): a split button is `DropdownButton::new(id).button(b)
   .dropdown_menu(..)`; it has no `debug_selector`, so wrap it in a `div` for tests. A menu
   item without an action is `PopupMenuItem::new(label).on_click(..).disabled(..)` (with
