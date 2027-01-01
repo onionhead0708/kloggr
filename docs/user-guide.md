@@ -431,6 +431,11 @@ clicked line first; inside the selection it is kept.
 - **Selection > Set selection start** and **Set selection end** select a range
   of lines that is too long to drag.
 
+To copy lines that aren't next to each other, mark them (`m`, or a click in
+the margin), show only the marks in the filtered view (Alt+2, or the menu at
+the left of the search bar), select them there with Ctrl+A and copy with
+Ctrl+C.
+
 ## Edit menu
 
 - **Copy**, **Select All**, **Find…** and **Go to Line…**, as above.
@@ -549,7 +554,20 @@ Alt+Down move, Ctrl+C and Ctrl+V copy and paste, Up and Down select.
 **Add built-in set** adds a copy of one of the sets that come with kloggr:
 *Log levels* (levels, timestamps, ids and quoted text, in the spirit of VS
 Code's log colouring), *syslog*, *HTTP access log* and *Stack traces* (Java
-and Python). The copy is yours to change. **Import from URL…** downloads a
+and Python). Four more colour each field of a common application log: the
+time, the thread or process, the level (by its value) and the logger or tag:
+
+- *logback / log4j*: `2026-12-31 10:00:01.120 [main] INFO  c.e.App - text`,
+  or log4j 2's default without the date;
+- *Python logging*: `2026-12-31 10:00:01,120 - app.db - ERROR - text`, or
+  the `WARNING:root:text` of `logging.basicConfig()`;
+- *Android logcat* (`threadtime`): `12-31 10:00:01.120  412  413 I Tag: text`;
+- *journalctl* (`short`, `short-precise` or `short-iso`):
+  `Dec 31 10:00:01 host systemd[1]: Started nginx.service.`, with systemd's
+  job results and the `-- Boot … --` lines.
+
+Turn them on in Tools > Highlighters once added; *Android logcat* also
+turns on by itself for files named `logcat…`. The copy is yours to change. **Import from URL…** downloads a
 file of sets (a klogg `.conf` export, kloggr's `highlighters.toml`, or copied
 sets) and adds the sets it holds; **Import…** reads the same formats from a
 file.
@@ -560,7 +578,8 @@ patterns on the file's full path, separated by `;`, such as
 colours even when the set is off in the menu, on top of the active sets;
 other files are not affected. `*` and `?` stay within a folder and `**`
 crosses folders, so a pattern on the name alone starts with `**/`. The
-built-in *syslog* and *HTTP access log* sets come with such patterns. In
+built-in *syslog*, *HTTP access log* and *Android logcat* sets come with such
+patterns. In
 **Tools > Highlighters**, these sets are marked "(by file name)" and are
 checked for matching files. Files
 extracted from an archive are matched by their path in the temporary folder,
