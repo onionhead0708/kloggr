@@ -143,7 +143,29 @@ check new shortcuts in the real app too (see `docs/decisions/20261110-070215-col
   `log_view.rs`) goes in `gpui::deferred(anchored().position(p).child(..))`, so it paints
   above the other views. gpui-component's `Button` has no `.disabled()` method in 0.8.0
   (it is a field); `Entity<T>::focus_handle` and `cx.new` need `Focusable` and
-  `AppContext` in scope. `Preferences::set` takes `Option<&mut Window>`.
+  `AppContext` in scope. `Button::selected` needs `Selectable` in scope. Focusing a
+  text box from a menu action is undone when the menu closes and gives the focus back:
+  focus it in `cx.defer_in(window, ..)` (the hide bar, #10). `Preferences::set` takes `Option<&mut Window>`.
+- **gpui-component widgets** (0.8.0): a split button is `DropdownButton::new(id).button(b)
+  .dropdown_menu(..)`; it has no `debug_selector`, so wrap it in a `div` for tests. A menu
+  item without an action is `PopupMenuItem::new(label).on_click(..).disabled(..)` (with
+  `.item(..)`); `Button::dropdown_menu_with_anchor` needs `DropdownMenu as _`, and `.when` on
+  a `PopupMenu` needs `gpui::prelude::FluentBuilder as _`. An `Input`'s focus style
+  overrides `border_color`: add `.focus_bordered(false)` to keep a red error border.
+- **GPUI platform APIs** (0.3.9): `Window::request_attention()` (X11 urgency, Dock bounce,
+  taskbar flash; nothing on Wayland), `window.is_window_active()`,
+  `cx.observe_window_activation`. Desktop notifications: `App::show_system_notification`
+  (same `tag` replaces), `on_system_notification_response` (one handler per app), and
+  `set_app_identity` at start (Windows toasts need the id; kloggr uses the macOS bundle id).
+  Linux sends them over D-Bus (`notify-rust`); the cloud container has no notification
+  daemon, so they can't be seen here. macOS shows them only from the `.app`.
+- **Log view viewport**: its line count is updated at layout only, so revealing a row added
+  since (e.g. a line that just arrived) needs `Viewport::set_line_count` first
+  (`LogView::show_line` does it).
+- **Error messages in the status bar**: regex errors span several lines (with a caret);
+  show the last line and put the whole message in a tooltip, or the bar grows.
+- **Shortcut names**: GPUI keystrokes are written `secondary-shift-f` (Ctrl, or Cmd on
+  macOS): grep for `secondary-` to find a binding, not `ctrl-shift-f`.
 - **Colours** in kloggr's options and highlighters parse as `#RRGGBB` or `#AARRGGBB`
   (alpha first, as in Qt), not CSS `#RRGGBBAA`.
 - **Options dialog**: the View tab has two columns (appearance, then tabs/marks); the left
@@ -151,11 +173,19 @@ check new shortcuts in the real app too (see `docs/decisions/20261110-070215-col
 - **cargo**: `cargo test --workspace` stops at the first crate that fails, so run the
   other crates (`--exclude kloggr-app`) too when one test fails. Clippy's
   `single_range_in_vec_init` rejects `[0..3]` in asserts: write `vec![0..3]`.
+  As an argument (`&[1..5]`, even `&vec![1..5]`) it is rejected too: pass
+  `std::slice::from_ref(&(1..5))`.
   `serde_json` is a dependency of `kloggr-core` only: app tests check JSON output as text.
 - **Several worktrees, one `CARGO_TARGET_DIR`** (to share the build): building another
   worktree can leave `target/debug/kloggr` linked from the wrong sources. Before a visual
   check, `touch` the changed crates' `lib.rs`/`main.rs`, rebuild, copy the binary to the
   scratchpad under its own name, and `grep -c "<a new string>"` it.
+- **Xvfb, several windows**: with no window manager every kloggr window opens at the same
+  place, the newest on top. Bring one up with `xdotool windowraise <id>` (ids from
+  `xdotool search --name kloggr`, names from `getwindowname`), or grab it alone with
+  `import -window <id>`. A second launch's files go to the window active last. The
+  clipboard can't be read back there (`xclip -o` finds no target); check copied text with
+  right-click > Send to scratchpad, the same text path.
 - **Xvfb**: a GPUI menu takes up to 2 s to open after a click (wait 3–4 s before the
   screenshot); the menu bar is at y≈50, under the title bar. `Escape` doesn't close a GPUI
   prompt: click its Cancel button. Opening an archive first asks whether to extract it
@@ -164,13 +194,45 @@ check new shortcuts in the real app too (see `docs/decisions/20261110-070215-col
   wider than their anchor: crop generously. A catalog to try goes in
   `$KLOGGR_CONFIG_DIR/translations/`, with `[general] language = "zh-CN"` in `settings.toml`;
   CJK text needs `fonts-noto-cjk`.
+- **Screenshots for PRs and designs** at 2×: `Xvfb :99 -screen 0 2800x1800x24` and
+  `GPUI_X11_SCALE_FACTOR=2` on kloggr; halve a full screenshot to read coordinates, then
+  double them for xdotool. `scripts/screenshots.sh` clicks fixed positions: when a change
+  moves rows (e.g. a line removed above the results), fix the clicks and look at every
+  picture. A re-run changes pixels through the sample file's date in the status bar, so
+  `compare -metric AE old.png new.png /dev/null` (0: unchanged) tells a real change; restore
+  the pictures a PR doesn't change. `xterm` can take the focus to make the window inactive;
+  `xprop` isn't installed.
+- **Orphan screenshot branch in a worktree**: after `git worktree add --detach` and
+  `git checkout --orphan B`, clear the copied index and files with
+  `git rm -rqf --cached . && git clean -fdq` before adding the pictures. Link them from the
+  PR as `https://raw.githubusercontent.com/OWNER/REPO/<commit sha>/DIR/NAME.png` (public
+  repository), pinned to the commit so later pushes don't change them.
 - **GPUI path prompts** can't open in a given folder: to read a file at a known place
   (e.g. klogg's settings, #133), open it directly when it exists and fall back to the picker.
+  `prompt_for_new_path(dir, name)` has no file-type list either: a format is chosen by the
+  extension typed (#43, `html_export::is_html`).
+- **Mouse buttons and menus**: gpui-component's `context_menu` opens on the right button's
+  *press* and stops propagation. To give Shift + right a drag (#51), the element's own
+  right-press listener (it bubbles first) calls `cx.stop_propagation()`, and on release
+  without a drag sends a plain press and release again with `window.defer` +
+  `window.dispatch_event(PlatformInput::MouseDown(..))`. On macOS GPUI turns Ctrl + left
+  press into a right press (`gpui-pre-macos` `window.rs`, `control` cleared), so
+  Ctrl+click gestures use `modifiers.secondary()` (Cmd there).
+- **Several windows in tests**: `open_main_window` works under `gpui::test`; find the new
+  workspace with `MainWindows::live(cx)` after `run_until_parked` (#66's
+  `move_tab_to_another_window`).
 - **Qt settings on macOS** are a plist (`~/Library/Preferences/com.<org>.<app>.plist`):
   Qt maps `/` in keys to `.`, and a literal `.` to `·` (`kloggr-core::klogg_import`).
-- **Flaky under load**: `crash::tests::hook_saves_a_report` and
-  `file::tests::saves_lines_as_they_are` can fail while another build runs at the same
-  time; re-run them alone before looking for a bug.
+- **Screenshots for a PR** that aren't `docs/screenshots/` go on an orphan branch (batch 2
+  used `claude/hbatch2-screenshots`, one folder per issue) and are linked as
+  `https://github.com/OWNER/REPO/blob/BRANCH/PATH?raw=true`. In this environment
+  `cargo nextest` isn't installed: `cargo test --workspace --no-fail-fast`.
+- **Flaky under load**: `crash::tests::hook_saves_a_report` can fail while another
+  build runs at the same time; re-run it alone before looking for a bug.
+  `file::tests::saves_lines_as_they_are` wasn't flaky but racy: it looked for any
+  `*saved.log.kloggr-part` in the shared temp folder, which matched another test's
+  part file in a parallel nextest process (fixed in #156). Tests sharing
+  `std::env::temp_dir()` must check only their own file names (they carry the pid).
 - **GitHub from a cloud session** (only `gh api` REST, repository-scoped):
   - Issue status (Draft, Backlog, Todo, In progress, In review): read `.status`, set with
     `gh api -X PATCH repos/OWNER/REPO/issues/N -f status="In progress"`. Projects v2 and
@@ -207,7 +269,13 @@ check new shortcuts in the real app too (see `docs/decisions/20261110-070215-col
 - **Stacked and sibling PRs**: a PR may target another PR's branch (say so in its body).
   When the lower PR merges and its branch is deleted, GitHub retargets the upper one to
   master by itself; if the branch is kept, retarget it by hand
-  (`gh api -X PATCH .../pulls/N -f base=master`). Update its body either way. Each merge can leave the other open PRs of the batch
+  (`gh api -X PATCH .../pulls/N -f base=master`) **before** the owner merges it: merged
+  into its kept base, a PR never reaches master, and "Closes #N" doesn't fire. Merged
+  branches are now deleted automatically (`delete_branch_on_merge`, on since 2027-01-01),
+  so GitHub retargets stacked PRs by itself; it was off when #152–#156 were merged within
+  minutes into their kept bases and stranded (#165 re-landed them from the top branch with
+  master merged in). After each merge of a stack, check with
+  `git merge-base --is-ancestor <head> origin/master`. Update its body either way. Each merge can leave the other open PRs of the batch
   in conflict: merge master into each (no rebase), keep both sides, regenerate the template
   and the decisions index (never merge those two by hand), and run fmt, clippy and the tests before pushing.
 - **Owner decisions relayed by another session**: auto mode may refuse to record them on
