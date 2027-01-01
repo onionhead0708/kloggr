@@ -489,7 +489,10 @@ The list of notes scrolls, with a scroll bar, when it is longer than the
 panel.
 
 Noted text has a yellow background in both views, in notes mode or not.
-Outside notes mode, hovering it shows the note in a tooltip.
+Outside notes mode, hovering it shows the note in a tooltip, and a
+double-click on it turns notes mode on and opens its note for typing
+(with several notes on the text, the one that starts first). A
+double-click elsewhere still selects a word.
 
 Notes assume a log only grows at its end: they stay on their lines while
 the file grows, and with **Open Last** and **Clear before this line** (a note

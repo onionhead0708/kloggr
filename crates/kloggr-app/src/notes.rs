@@ -226,10 +226,38 @@ impl Notes {
         cx.notify();
     }
 
+    /// Selects note `id` and gives its editor the focus once drawn, scrolled
+    /// into view (#167).
+    pub fn edit(&mut self, id: &str, cx: &mut Context<Self>) {
+        let Some(item) = self.items.iter().find(|i| i.note.id == id) else {
+            return;
+        };
+        let id: SharedString = item.note.id.clone().into();
+        self.selected = Some(id.clone());
+        self.focus_next = Some(id);
+        cx.emit(NotesEvent::Changed);
+        cx.notify();
+    }
+
     /// The name the notes are kept under; `None` in memory only.
     #[cfg(test)]
     pub(crate) fn saved_as(&self) -> Option<&std::path::Path> {
         self.path.as_deref().filter(|_| !self.temporary)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn selected_id(&self) -> Option<String> {
+        self.selected.as_ref().map(|s| s.to_string())
+    }
+
+    /// Whether note `id`'s editor has the focus.
+    #[cfg(test)]
+    pub(crate) fn is_editing(&self, id: &str, window: &Window, cx: &App) -> bool {
+        self.items
+            .iter()
+            .find(|i| i.note.id == id)
+            .and_then(|i| i.editor.as_ref())
+            .is_some_and(|e| gpui::Focusable::focus_handle(e.read(cx), cx).is_focused(window))
     }
 
     #[cfg(test)]
@@ -883,6 +911,15 @@ impl crate::crawler::Crawler {
 
     pub(crate) fn select_note(&mut self, id: &str, cx: &mut Context<Self>) {
         self.notes.update(cx, |n, cx| n.select(id, false, cx));
+    }
+
+    /// Opens notes mode and the note `id` for typing: selected, shown in the
+    /// panel and focused (a double-click on its text, #167).
+    pub(crate) fn edit_note(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if !mode(cx) {
+            set_mode(true, window, cx);
+        }
+        self.notes.update(cx, |n, cx| n.edit(id, cx));
     }
 }
 

@@ -411,6 +411,9 @@ pub enum LogViewEvent {
     },
     /// In notes mode, noted text was clicked.
     NoteClicked(SharedString),
+    /// Outside notes mode, noted text was double-clicked (#167): open
+    /// notes mode and edit that note.
+    EditNote(SharedString),
 }
 
 /// What a Color Lines action does (#42).
@@ -753,6 +756,16 @@ impl LogView {
         }
     }
 
+    /// The middle of the character at `col` of view row `row`, once drawn.
+    #[cfg(test)]
+    pub(crate) fn point_of(&self, row: f32, col: f32) -> Option<Point<Pixels>> {
+        let layout = self.layout?;
+        Some(point(
+            layout.text.left() + layout.char_width * (col + 0.5),
+            layout.text.top() + layout.line_height * (row + 0.5),
+        ))
+    }
+
     /// The note at a point of the text, if any.
     fn note_at(&self, at: Point<Pixels>, cx: &App) -> Option<&NoteSpan> {
         if self.notes.is_empty() {
@@ -764,7 +777,11 @@ impl LogView {
         }
         let pos = self.position_at(at, &layout, cx)?;
         let line = self.line_of(pos.line, cx)?;
-        self.notes.iter().find(|n| n.covers(line, pos.col))
+        // Several notes on the text: the one that starts first (#167).
+        self.notes
+            .iter()
+            .filter(|n| n.covers(line, pos.col))
+            .min_by_key(|n| (n.lines.start, n.cols.as_ref().map_or(0, |c| c.start)))
     }
 
     /// The tooltip of the note under the mouse (outside notes mode).
@@ -1875,6 +1892,13 @@ impl LogView {
             self.cursor = pos.line;
             if event.modifiers.shift {
                 self.select(self.selection.extended_to(pos.line), cx);
+            } else if event.click_count == 2
+                && !self.notes_mode
+                && let Some(id) = self.note_at(at, cx).map(|n| n.id.clone())
+            {
+                // A double-click on noted text edits its note (#167); on
+                // other text it selects a word.
+                cx.emit(LogViewEvent::EditNote(id));
             } else if event.click_count == 2 {
                 if let Some(word) = self
                     .line_of(pos.line, cx)

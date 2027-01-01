@@ -503,6 +503,7 @@ impl Crawler {
                         this.add_note(*first, *count, cols.clone(), window, cx)
                     }
                     LogViewEvent::NoteClicked(id) => this.select_note(id, cx),
+                    LogViewEvent::EditNote(id) => this.edit_note(id, window, cx),
                 },
             ),
             cx.subscribe(&notes, |this, _, event, cx| match event {
@@ -3404,6 +3405,73 @@ mod tests {
         file_changed(&crawler, cx);
         assert_eq!(line_count(&crawler, cx), 2);
         assert!(!crawler.read_with(cx, |c, _| c.is_part()));
+    }
+
+    /// #167: outside notes mode, a double-click on noted text opens notes
+    /// mode and focuses that note (with several, the one that starts
+    /// first); on other text it still selects a word.
+    #[gpui::test]
+    fn double_click_on_noted_text_edits_its_note(cx: &mut TestAppContext) {
+        let log = TempLog::new("notes-double", 12);
+        let (crawler, cx) = crawler(cx, &log);
+        let (main, notes) = crawler.read_with(cx, |c, _| (c.main.clone(), c.notes.clone()));
+        let make = |first: usize, count: usize, text: &str, cx: &mut VisualTestContext| {
+            crawler.update_in(cx, |c, window, cx| {
+                c.add_note(first, count, None, window, cx)
+            });
+            let id = notes.read_with(cx, |n, _| n.ids().last().cloned().unwrap());
+            notes.update(cx, |n, cx| n.edited(&id, text.into(), cx));
+            id
+        };
+        let outer = make(2, 4, "outer", cx);
+        let inner = make(4, 1, "inner", cx);
+        assert_ne!(outer, inner);
+        crawler.update_in(cx, |_, window, cx| {
+            crate::notes::set_mode(false, window, cx)
+        });
+        cx.run_until_parked();
+        assert!(!cx.update(|_, cx| crate::notes::mode(cx)));
+
+        let double = |row: f32, cx: &mut VisualTestContext| {
+            let at = main.read_with(cx, |v, _| v.point_of(row, 1.)).unwrap();
+            cx.simulate_click(at, Modifiers::none());
+            cx.simulate_event(gpui::MouseDownEvent {
+                button: gpui::MouseButton::Left,
+                position: at,
+                modifiers: Modifiers::none(),
+                click_count: 2,
+                first_mouse: false,
+            });
+            cx.simulate_event(gpui::MouseUpEvent {
+                button: gpui::MouseButton::Left,
+                position: at,
+                modifiers: Modifiers::none(),
+                click_count: 2,
+            });
+            cx.run_until_parked();
+            cx.update(|window, _| window.refresh());
+            cx.run_until_parked();
+        };
+        // Line 5 (row 4) has both notes: the outer one starts first.
+        double(4., cx);
+        assert!(cx.update(|_, cx| crate::notes::mode(cx)), "notes mode on");
+        let (selected, focused) = cx.update(|window, cx| {
+            let n = notes.read(cx);
+            (n.selected_id(), n.is_editing(&outer, window, cx))
+        });
+        assert_eq!(selected.as_deref(), Some(outer.as_str()));
+        assert!(focused, "its editor has the focus");
+
+        // Text without a note: a word is selected, as before.
+        crawler.update_in(cx, |_, window, cx| {
+            crate::notes::set_mode(false, window, cx)
+        });
+        double(9., cx);
+        assert!(!cx.update(|_, cx| crate::notes::mode(cx)));
+        assert!(matches!(
+            main.read_with(cx, |v, _| v.selection().clone()),
+            Selection::Portion { line: 9, .. }
+        ));
     }
 
     /// Notes (#56) stay on their lines through Clear Before and Show Whole
