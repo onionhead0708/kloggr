@@ -255,10 +255,18 @@ check new shortcuts in the real app too (see `docs/decisions/20261110-070215-col
   crawler's `watch.changed` in the wait loop to pick up a change.
 - **ureq 3** (network code, #74): `https://user:pass@host` is sent as Basic, and the
   `Authorization` header is dropped on redirects by default. `http_status_as_error(false)`
-  returns 4xx as responses (needed to read `416`'s `Content-Range`). A stream needs a request
-  without a read timeout (`.config().timeout_per_read(None).build()`). A blocked read can't
-  be cancelled, so check the cancel flag after each chunk. Show and log URLs through
-  `download::shown_url` / `describe`: never with their userinfo or query.
+  returns 4xx as responses (needed to read `416`'s `Content-Range`). A blocked read can't be
+  cancelled, so a stream (which may be quiet for minutes) gets a short per-read timeout
+  (`.config().timeout_per_read(Some(1 s)).build()`): the read fails with an io error wrapping
+  `ureq::Error::Timeout`, and reading the same body again resumes it. Loop on that, checking
+  the cancel (and reload) flags, and check them again before writing a chunk. Show and log
+  URLs through `download::shown_url` / `describe`: never with their userinfo or query.
+- **Work started by a window** (#177 review): a download whose result a window's task
+  handles must stop if the window closes first. Cancel it in `Workspace::released`, don't
+  start follow-up threads once cancelled, and give the handle the task owns a `Drop` that
+  cancels unless it was handed on (`remote::Pending`). A thread that keeps state about a
+  file (a remote follower) should keep its own position, not derive it from the copy's
+  length: Edit > Clear File truncates the copy under it.
 - **HTTP in visual checks**: Python's `http.server` has no `Range` support (it makes a handy
   "server without ranges"); a 30-line range server in the scratchpad covers the rest. For a
   real-looking host in screenshots, add it to `/etc/hosts` and launch kloggr with
