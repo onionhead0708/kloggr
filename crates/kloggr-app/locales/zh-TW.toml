@@ -11,6 +11,8 @@ language = "zh-TW"
 name = "繁體中文 (draft)"
 
 [messages]
+" (1 line)" = "（1 行）"  # new
+" ({count} lines)" = "（{count} 行）"  # new
 " There are {count} older reports next to it." = " 旁邊還有 {count} 份更早的報告。"  # new
 " There is 1 older report next to it." = " 旁邊還有 1 份更早的報告。"  # new
 " — modified {date}" = " — 修改於 {date}"  # new
@@ -165,7 +167,12 @@ name = "繁體中文 (draft)"
 "Exclude: leave out the lines matching a second pattern" = "排除：去掉符合第二個模式的行"  # new
 "Exit application" = "結束應用程式"  # klogg, edited
 "Export Settings…" = "匯出設定…"  # new
+"Export result" = "匯出結果"  # new
+"Export selection to clipboard" = "匯出選取內容到剪貼簿"  # new
+"Export selection to file" = "匯出選取內容到檔案"  # new
 "Export settings" = "匯出設定"  # new
+"Export to clipboard" = "匯出到剪貼簿"  # new
+"Export to file…" = "匯出到檔案…"  # new
 "Exported to {file}" = "已匯出到 {file}"  # new
 "Export…" = "匯出…"  # klogg
 "Extend selection down" = "向下擴展選取"  # new

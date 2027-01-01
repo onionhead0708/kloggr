@@ -76,7 +76,7 @@ shot() {
 # view at the clicked result (the second row, an ERROR line with a stack trace).
 start light
 search 'ERROR|WARN'
-xdotool mousemove 600 552 click 1
+xdotool mousemove 600 530 click 1
 sleep 1
 shot main-window.png
 
@@ -101,7 +101,7 @@ xdotool key Escape
 start dark
 xdotool key alt+7
 search '"PaymentClient" and not "authorized"'
-xdotool mousemove 600 552 click 1
+xdotool mousemove 600 530 click 1
 sleep 1
 shot dark-style.png
 

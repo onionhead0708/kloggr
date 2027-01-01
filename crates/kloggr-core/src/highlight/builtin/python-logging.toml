@@ -1,0 +1,48 @@
+# Built-in highlighter set: Python's logging module, with the basicConfig
+# default "WARNING:app.db:text" (%(levelname)s:%(name)s:%(message)s) or the
+# common "2026-12-31 10:00:01,120 - app.db - WARNING - text"
+# (%(asctime)s - %(name)s - %(levelname)s - %(message)s): the time, the
+# logger and the level. Turned on by hand.
+name = "Python logging"
+
+[[highlighters]]
+pattern = '^(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2},\d{3}) - '
+match_only = true
+fore_color = "#000000"
+back_color = "#cfe8cf"
+
+[[highlighters]]
+pattern = '^(?:[\d\-:, ]+ - ([\w.]+) - |(?:CRITICAL|ERROR|WARNING|INFO|DEBUG):([\w.]+):)'
+match_only = true
+fore_color = "#000000"
+back_color = "#ffe8a1"
+
+[[highlighters]]
+pattern = '^(?:[\d\-:, ]+ - [\w.]+ - (CRITICAL) - |(CRITICAL):)'
+match_only = true
+fore_color = "#ffffff"
+back_color = "#b00020"
+
+[[highlighters]]
+pattern = '^(?:[\d\-:, ]+ - [\w.]+ - (ERROR) - |(ERROR):)'
+match_only = true
+fore_color = "#000000"
+back_color = "#ff9e9e"
+
+[[highlighters]]
+pattern = '^(?:[\d\-:, ]+ - [\w.]+ - (WARNING) - |(WARNING):)'
+match_only = true
+fore_color = "#000000"
+back_color = "#ffd88a"
+
+[[highlighters]]
+pattern = '^(?:[\d\-:, ]+ - [\w.]+ - (INFO) - |(INFO):)'
+match_only = true
+fore_color = "#000000"
+back_color = "#a8e0ff"
+
+[[highlighters]]
+pattern = '^(?:[\d\-:, ]+ - [\w.]+ - (DEBUG) - |(DEBUG):)'
+match_only = true
+fore_color = "#000000"
+back_color = "#d8d8d8"

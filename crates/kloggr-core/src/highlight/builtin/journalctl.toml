@@ -1,0 +1,41 @@
+# Built-in highlighter set: journalctl output in its default "short" format,
+# "Dec 31 10:00:01 host systemd[1]: Started foo.service." (also with
+# -o short-precise or short-iso): the time, the host, the unit or program,
+# systemd's job results and the "-- Boot … --" separators. Turned on by hand.
+name = "journalctl"
+
+[[highlighters]]
+pattern = '^-- .* --$'
+fore_color = "#ffffff"
+back_color = "#5a5a5a"
+
+[[highlighters]]
+pattern = '^(?:[A-Z][a-z]{2} [ \d]\d \d{2}:\d{2}:\d{2}(?:\.\d+)?|\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:[+-]\d{4}|Z)?)'
+match_only = true
+capture_groups = false
+fore_color = "#000000"
+back_color = "#cfe8cf"
+
+[[highlighters]]
+pattern = '^(?:[A-Z][a-z]{2} [ \d]\d |\d{4}-\d{2}-\d{2}T)\S+ (\S+) '
+match_only = true
+fore_color = "#000000"
+back_color = "#ffe8a1"
+
+[[highlighters]]
+pattern = '^(?:[A-Z][a-z]{2} [ \d]\d |\d{4}-\d{2}-\d{2}T)\S+ \S+ ([^\s:\[]+)(?:\[\d+\])?: '
+match_only = true
+fore_color = "#000000"
+back_color = "#e6d5ff"
+
+[[highlighters]]
+pattern = ': (Failed .*|.*Failed with result.*|.*Main process exited, code=exited, status=[1-9].*)$'
+match_only = true
+fore_color = "#000000"
+back_color = "#ff9e9e"
+
+[[highlighters]]
+pattern = ': (Started|Stopped|Starting|Stopping|Finished|Reached target|Reloaded|Deactivated successfully)\b'
+match_only = true
+fore_color = "#000000"
+back_color = "#a8e0ff"
