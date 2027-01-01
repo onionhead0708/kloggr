@@ -647,6 +647,21 @@ impl OptionsEditor {
                 |o, v| o.general.follow_on_load = v,
                 cx,
             ))
+            .child(heading(tr!("New matches in the background")))
+            .child(self.check(
+                "new-matches-title",
+                tr!("Mark the window title"),
+                o.general.new_matches_title_mark,
+                |o, v| o.general.new_matches_title_mark = v,
+                cx,
+            ))
+            .child(self.check(
+                "new-matches-attention",
+                tr!("Flash the taskbar"),
+                o.general.new_matches_attention,
+                |o, v| o.general.new_matches_attention = v,
+                cx,
+            ))
             .child(heading(tr!("Language")))
             .child(
                 h_flex().gap_2().child(self.language_button(cx)).child(
