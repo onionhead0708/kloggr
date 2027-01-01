@@ -163,13 +163,7 @@ impl Notes {
             }
             // A moved tab's notes: those not saved (a temporary tab's, or
             // the store failed) come with it.
-            for note in std::mem::take(&mut self.adopted) {
-                if !self.items.iter().any(|i| i.note.id == note.id)
-                    && !self.deleted.iter().any(|n| n.id == note.id)
-                {
-                    self.items.push(Item::new(note));
-                }
-            }
+            self.merge_adopted();
         }
         self.log = log;
         self.resolve();
@@ -244,10 +238,27 @@ impl Notes {
             .collect()
     }
 
-    /// Takes the notes a moved temporary tab brought (see
-    /// [`for_move`](Self::for_move)), before its file is set.
-    pub fn adopt(&mut self, notes: Vec<Note>) {
+    /// Takes the notes a moved tab brought (see [`for_move`](Self::for_move)):
+    /// merged by id when its file is set, or at once if it is (the moved
+    /// file was already open in this window).
+    pub fn adopt(&mut self, notes: Vec<Note>, cx: &mut Context<Self>) {
         self.adopted = notes;
+        if self.log.is_some() {
+            self.merge_adopted();
+            self.resolve();
+            cx.emit(NotesEvent::Changed);
+            cx.notify();
+        }
+    }
+
+    fn merge_adopted(&mut self) {
+        for note in std::mem::take(&mut self.adopted) {
+            if !self.items.iter().any(|i| i.note.id == note.id)
+                && !self.deleted.iter().any(|n| n.id == note.id)
+            {
+                self.items.push(Item::new(note));
+            }
+        }
     }
 
     /// The name the notes are kept under; `None` in memory only.

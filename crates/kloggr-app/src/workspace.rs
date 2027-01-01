@@ -2012,9 +2012,10 @@ impl Workspace {
                 .into_iter()
                 .find(|w| w.entity_id().as_u64() == id)
         });
-        self.remove_tab(index, window, cx);
         let config_dir = self.config_dir.clone();
+        let (source, source_window) = (cx.entity().downgrade(), window.window_handle());
         cx.defer(move |cx| {
+            // The target first: if it can't be opened, the tab stays here.
             let target = target.or_else(|| {
                 crate::open_main_window(config_dir, None, Vec::new(), Default::default(), cx)?;
                 MainWindows::live(cx).into_iter().last()
@@ -2022,6 +2023,19 @@ impl Workspace {
             let Some(ws) = target else {
                 return;
             };
+            source_window
+                .update(cx, |_, window, cx| {
+                    source
+                        .update(cx, |this, cx| {
+                            if let Some(index) =
+                                this.tabs.iter().position(|t| t.crawler == crawler)
+                            {
+                                this.remove_tab(index, window, cx);
+                            }
+                        })
+                        .ok();
+                })
+                .ok();
             let handle = ws.read(cx).window;
             handle
                 .update(cx, |_, window, cx| {
@@ -2038,16 +2052,24 @@ impl Workspace {
             self.update_session(cx, |s| s.set_tab_name(&moved.path, name));
         }
         let before = self.tabs.len();
-        self.open_indexed(moved.path, Some(moved.context), moved.log, window, cx);
-        // (A file already open here is just shown.)
+        let marks = moved.context.marks.clone();
+        self.open_indexed(moved.path.clone(), Some(moved.context), moved.log, window, cx);
+        let (labels, notes) = (moved.color_labels, moved.notes);
         if self.tabs.len() > before
             && let Some(tab) = self.tabs.last()
         {
-            let (labels, notes) = (moved.color_labels, moved.notes);
             tab.crawler.update(cx, |c, cx| {
                 c.color_labels = labels;
                 c.show_color_labels(cx);
-                c.notes.update(cx, |n, _| n.adopt(notes));
+                c.notes.update(cx, |n, cx| n.adopt(notes, cx));
+            });
+        } else if let Some(tab) = self.tabs.iter().find(|t| t.path == moved.path) {
+            // The file is already open here: that tab is shown, and gets the
+            // moved tab's marks and notes, so that none is lost. Its own
+            // searches, line colours and labels stay.
+            tab.crawler.update(cx, |c, cx| {
+                c.add_marks(marks, cx);
+                c.notes.update(cx, |n, cx| n.adopt(notes, cx));
             });
         }
     }
@@ -4432,6 +4454,23 @@ mod tests {
         let moved = crawler(&ws2, 1, cx);
         assert_eq!(marks(&moved, cx), [0]);
         assert_eq!(texts(&moved, cx), ["memory note"]);
+
+        // The file already open in the target: that tab gets the moved
+        // tab's marks and notes (review of #160), none is lost.
+        ws.update_in(cx, |ws, window, cx| ws.open(temp.clone(), window, cx));
+        wait_indexed(&ws, cx);
+        cx.run_until_parked();
+        let again = crawler(&ws, 0, cx);
+        again.update(cx, |c, cx| c.toggle_marks_for_test(2, cx));
+        note(&again, 2, "second memory note", cx);
+        ws.update_in(cx, |ws, window, cx| {
+            ws.move_tab_to_window(0, Some(target), window, cx)
+        });
+        cx.run_until_parked();
+        assert!(ws.read_with(cx, |ws, _| ws.tabs.is_empty()));
+        assert_eq!(ws2.read_with(cx, |ws, _| ws.tabs.len()), 2);
+        assert_eq!(marks(&moved, cx), [0, 2]);
+        assert_eq!(texts(&moved, cx), ["memory note", "second memory note"]);
         let _ = std::fs::remove_dir_all(Workspace::temp_root());
     }
 

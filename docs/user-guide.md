@@ -105,7 +105,9 @@ and closes tabs. Its **Move to new window** and **Move to window ▸** take the
 tab to another kloggr window with everything it had: its marks and notes, its
 search and results tabs, search limits, line colours, color labels, follow
 mode and name. The file isn't read again; the searches run again in the new
-window. **File > Close Others** closes every tab but the current one;
+window. If that window already shows the file, its tab is shown instead and
+gets the moved tab's marks and notes; its own search, line colours and color
+labels stay. **File > Close Others** closes every tab but the current one;
 it, Close to the left and Close to the right can be given keys in
 **Tools > Options… > Shortcuts**.
 
