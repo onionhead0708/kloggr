@@ -996,6 +996,25 @@ impl Crawler {
         }
     }
 
+    /// Adds marks on file lines `marks` (a tab moved here on the same file,
+    /// #66); lines already marked stay marked.
+    pub(crate) fn add_marks(&mut self, marks: Vec<u64>, cx: &mut Context<Self>) {
+        let Some(log) = self.log.clone() else {
+            self.pending_marks.extend(marks);
+            return;
+        };
+        let count = log.line_count();
+        self.filter.update(cx, |f, cx| {
+            let new: Vec<usize> = marks
+                .into_iter()
+                .map(|m| m as usize)
+                .filter(|&m| !f.marks().contains(m))
+                .collect();
+            f.toggle_marks(new, count);
+            cx.notify();
+        });
+    }
+
     /// Restores the per-file state of a session, before the file is loaded
     /// (klogg: `doSetViewContext`).
     pub fn set_context(&mut self, context: FileContext, cx: &mut Context<Self>) {
