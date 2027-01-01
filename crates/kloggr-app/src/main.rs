@@ -93,16 +93,50 @@ fn main() {
         std::env::consts::ARCH,
         args.files
     );
+    // `kloggr -` (#71): standard input is copied to a temporary file,
+    // which a tab follows.
+    let stdin = match args
+        .stdin
+        .then(|| start_stdin(args.name.clone()))
+        .transpose()
+    {
+        Ok(capture) => capture,
+        Err(message) => {
+            attach_parent_console();
+            eprintln!("kloggr: {message}");
+            std::process::exit(1);
+        }
+    };
     // klogg: a second kloggr hands its files to the first, unless
     // -m/--multi. With --last-mb they open here, as with -m: the running
     // kloggr gets only paths.
     let single = !args.multi && args.last_mb.is_none();
     if let Some(dir) = kloggr_core::settings::config_dir().filter(|_| single) {
-        match kloggr_core::instance::send_message(&dir, &args.files, args.session.as_deref()) {
-            Ok(true) => return,
+        match kloggr_core::instance::send_message(
+            &dir,
+            &args.files,
+            args.session.as_deref(),
+            stdin.as_ref(),
+        ) {
+            Ok(true) => {
+                // The running kloggr shows the capture: this one only
+                // copies standard input into it, until the input ends or
+                // the tab is closed.
+                if let Some(capture) = stdin {
+                    copy_stdin_for_another(&capture.path);
+                }
+                return;
+            }
             Ok(false) => {}
             Err(e) => tracing::warn!("cannot reach the running kloggr: {e}"),
         }
+    }
+    if let Some(capture) = &stdin {
+        let path = capture.path.clone();
+        std::thread::Builder::new()
+            .name("kloggr-stdin".into())
+            .spawn(move || copy_stdin(&path))
+            .expect("failed to spawn a thread");
     }
     if let Some(dir) = kloggr_core::settings::config_dir() {
         kloggr_core::crash::install_hook(dir);
@@ -186,6 +220,9 @@ fn main() {
         if single && let Some(dir) = config_dir.clone() {
             receive_files(dir, cx);
         }
+        if let Some(capture) = stdin.clone() {
+            workspace::open_stdin(capture, config_dir.clone(), cx);
+        }
         let finder_dir = config_dir.clone();
         cx.spawn(async move |cx| {
             while let Ok(urls) = opened_rx.recv().await {
@@ -226,6 +263,42 @@ fn main() {
     });
 }
 
+/// For `kloggr -` (#71): a new capture file for standard input, named after
+/// `--name`. Fails if standard input is a terminal.
+fn start_stdin(name: Option<String>) -> Result<kloggr_core::instance::Capture, String> {
+    if kloggr_core::stdin::is_terminal() {
+        return Err("`-` reads standard input, which is a terminal here: \
+                    pipe a command into kloggr (`command | kloggr -`)"
+            .to_owned());
+    }
+    let path = kloggr_core::stdin::create_capture(&std::env::temp_dir())
+        .map_err(|e| format!("cannot create a file for standard input: {e}"))?;
+    Ok(kloggr_core::instance::Capture { path, name })
+}
+
+/// Copies standard input into the capture `path` until the input ends or
+/// the capture is removed (its tab closed), which closes the pipe.
+fn copy_stdin(path: &std::path::Path) {
+    match kloggr_core::stdin::pump(kloggr_core::stdin::open(), path) {
+        Ok((why, bytes)) => tracing::info!("standard input: {why:?} after {bytes} bytes"),
+        Err(e) => tracing::warn!("cannot copy standard input: {e}"),
+    }
+}
+
+/// [`copy_stdin`] in a kloggr that handed the capture to the running one:
+/// it exits as soon as the capture is removed, even while the command
+/// writes nothing, so that the pipe closes; and at the end of the input.
+fn copy_stdin_for_another(path: &std::path::Path) {
+    let watched = path.to_path_buf();
+    std::thread::spawn(move || {
+        while watched.exists() {
+            std::thread::sleep(std::time::Duration::from_millis(500));
+        }
+        std::process::exit(0);
+    });
+    copy_stdin(path);
+}
+
 /// The command line (klogg: `CliParameters`).
 #[derive(Debug, Default, Clone, PartialEq)]
 struct Args {
@@ -246,6 +319,10 @@ struct Args {
     session: Option<String>,
     /// --last-mb N: open only the last N MB of the files given (#57).
     last_mb: Option<u32>,
+    /// `-`: read standard input (#71).
+    stdin: bool,
+    /// --name NAME: the tab name of standard input (#71).
+    name: Option<String>,
 }
 
 /// How the files given on the command line are opened.
@@ -261,6 +338,9 @@ impl Args {
 A fast log viewer for very large files.
 
 Options:
+  -                  read standard input, followed, in a tab named stdin:
+                     `command | kloggr -`
+      --name NAME    name that tab NAME
   -f, --follow       follow the files given
       --last-mb N    open only the last N MB of the files given (they open
                      in this kloggr, not in one already running)
@@ -313,6 +393,21 @@ Options:
                 // Older macOS passes a process serial number to apps
                 // started from Finder.
                 Some(a) if a.starts_with("-psn_") => continue,
+                Some("-") => {
+                    out.stdin = true;
+                    continue;
+                }
+                Some("--name") => {
+                    match args.next().and_then(|n| n.into_string().ok()) {
+                        Some(name) => out.name = Some(name),
+                        None => return Err(format!("--name needs a name\n\n{}", Self::HELP)),
+                    }
+                    continue;
+                }
+                Some(a) if a.starts_with("--name=") => {
+                    out.name = Some(a["--name=".len()..].to_owned());
+                    continue;
+                }
                 Some("--session") => {
                     let name = args.next().and_then(|n| n.into_string().ok());
                     match name
@@ -367,6 +462,13 @@ Options:
         }
         if want_mb {
             return Err("--last-mb needs a number of MB".to_owned());
+        }
+        out.name = out
+            .name
+            .map(|n| n.trim().replace(['\n', '\r'], " "))
+            .filter(|n| !n.is_empty());
+        if out.name.is_some() && !out.stdin {
+            return Err("--name names the tab of standard input: use it with -".to_owned());
         }
         Ok(out)
     }
@@ -460,7 +562,12 @@ fn receive_files(config_dir: PathBuf, cx: &mut App) {
     })
     .detach();
     cx.spawn(async move |cx| {
-        while let Ok(kloggr_core::instance::Message { files, session }) = rx.recv().await {
+        while let Ok(kloggr_core::instance::Message {
+            files,
+            session,
+            stdin,
+        }) = rx.recv().await
+        {
             let dir = config_dir.clone();
             cx.update(|cx| {
                 // A session opens in new windows; files given with it go in
@@ -468,8 +575,11 @@ fn receive_files(config_dir: PathBuf, cx: &mut App) {
                 if let Some(name) = session {
                     workspace::open_named_session(&dir, &name, cx);
                 }
-                if !files.is_empty() {
-                    workspace::open_from_another_launch(files, Some(dir), cx);
+                if !files.is_empty() || stdin.is_none() {
+                    workspace::open_from_another_launch(files, Some(dir.clone()), cx);
+                }
+                if let Some(capture) = stdin {
+                    workspace::open_stdin(capture, Some(dir), cx);
                 }
             });
         }
@@ -683,7 +793,29 @@ mod tests {
                 .starts_with("Unknown option -x")
         );
         assert_eq!(parse(&["--", "-m"]).unwrap().files, [PathBuf::from("-m")]);
-        assert_eq!(parse(&["-"]).unwrap().files, [PathBuf::from("-")]);
+        // `-` is standard input (#71); after `--`, a file named `-`.
+        let args = parse(&["-"]).unwrap();
+        assert!(args.stdin && args.files.is_empty() && args.name.is_none());
+        assert_eq!(parse(&["--", "-"]).unwrap().files, [PathBuf::from("-")]);
+        let args = parse(&["-", "--name", " build log ", "a.log"]).unwrap();
+        assert!(args.stdin);
+        assert_eq!(args.name.as_deref(), Some("build log"));
+        assert_eq!(args.files, [PathBuf::from("a.log")]);
+        assert_eq!(
+            parse(&["--name=npm test", "-"]).unwrap().name.as_deref(),
+            Some("npm test")
+        );
+        assert_eq!(parse(&["-", "--name", "  "]).unwrap().name, None);
+        assert!(
+            parse(&["-", "--name"])
+                .unwrap_err()
+                .starts_with("--name needs")
+        );
+        assert!(
+            parse(&["--name", "x", "a.log"])
+                .unwrap_err()
+                .starts_with("--name names")
+        );
         assert_eq!(parse(&["-psn_0_1234"]), Ok(Args::default()));
         assert!(parse(&["--help"]).unwrap_err().starts_with("Usage: kloggr"));
         assert!(parse(&["-v"]).unwrap_err().starts_with("kloggr 0."));
