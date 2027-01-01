@@ -33,6 +33,7 @@ changes, and say in the new one which entry it replaces.
 - [20261231-132922](decisions/20261231-132922-search-within-results.md) Search within results
 - [20261231-131322](decisions/20261231-131322-export-result-and-the-search-count-in-the-status-bar.md) Export result and the search count in the status bar
 - [20261231-130342](decisions/20261231-130342-new-matches-badge-title-mark-and-attention.md) New matches: a red tab dot, a status bar badge, a title mark and a request for attention
+- [20261231-123404](decisions/20261231-123404-groups-of-predefined-filters.md) Groups of predefined filters
 - [20261229-170616](decisions/20261229-170616-import-from-klogg-reads-highlighters-filters-and-history.md) Import from klogg reads highlighters, filters and history, not options
 - [20261229-050000](decisions/20261229-050000-notes-on-lines.md) Notes on lines
 - [20261229-040000](decisions/20261229-040000-showing-part-of-a-file-open-last-and-clear-before.md) Showing part of a file: Open Last and Clear Before

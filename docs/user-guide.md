@@ -382,15 +382,23 @@ over a line's margin in the filtered view flashes its place in the overview.
 ### Predefined filters
 
 **Tools > Predefined Filters…** edits filters you use often. Each has a name,
-a pattern, and whether the pattern is a regular expression; **Add** adds a row
-and puts the cursor in its name. The arrow buttons move a filter up or down,
-the bin removes it. **Import…** and
-**Export…** read and write klogg's filter files (`.conf`). When the list
+an optional group, a pattern, and whether the pattern is a regular expression;
+**Add** adds a row and puts the cursor in its name. The arrow buttons move a
+filter up or down, the bin removes it, and **Sort by group** puts the filters
+of each group together. **Import…** and
+**Export…** read and write klogg's filter files (`.conf`). With groups,
+**Export…** offers all the filters or a single group, to share a "Network"
+group with your team, say. A filter's group is saved in the file too: kloggr
+reads it back, and klogg ignores it. When the list
 isn't empty, an import asks whether to **add** the imported filters to it
 (those whose pattern is already there are skipped) or to **replace** it; OK
 keeps the result. Checking filters
 in the **Filters** drop-down builds the search from them; several checked
-filters are combined with "or". With **Boolean** on, a filter whose pattern is
+filters are combined with "or". Filters without a group come first, then a
+submenu for each group with its filters. **All of "Network"**, at the top of a
+group's submenu, checks all its filters, or unchecks them when they are all
+checked; the submenu's title shows how many are checked, such as
+**Network (2/3)**. With **Boolean** on, a filter whose pattern is
 itself a boolean combination, such as `"error" and not("timeout")`, is used as
 it is, in parentheses; other filters are put in quotes.
 
