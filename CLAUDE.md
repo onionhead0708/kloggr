@@ -265,7 +265,9 @@ check new shortcuts in the real app too (see `docs/decisions/20261110-070215-col
 - **CI**: the `other (macos-15)` job sometimes never gets a runner (queued 15 min, then
   cancelled with 0 steps; it happens on master too, since batch 1). That isn't the PR's
   failure: re-run it once (`gh api -X POST .../actions/runs/RUN/rerun-failed-jobs`), and if
-  it is cancelled again, say so once on the PR.
+  it is cancelled again, say so once on the PR. **The owner accepts that** (2027-01-01): a PR
+  may be merged when its macOS job only timed out or got no runner, as long as linux,
+  windows and index pass. A macOS job that ran and failed on a real error still blocks it.
 - **Stacked and sibling PRs**: a PR may target another PR's branch (say so in its body).
   When the lower PR merges and its branch is deleted, GitHub retargets the upper one to
   master by itself; if the branch is kept, retarget it by hand
