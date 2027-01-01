@@ -90,6 +90,8 @@ pub struct OptionsEditor {
     count_limit: Entity<InputState>,
     context_before: Entity<InputState>,
     context_after: Entity<InputState>,
+    record_start: Entity<InputState>,
+    record_lines: Entity<InputState>,
     search_color: Entity<ColorPickerState>,
     quickfind_color: Entity<ColorPickerState>,
     mark_color: Entity<ColorPickerState>,
@@ -195,6 +197,13 @@ impl OptionsEditor {
         let context = |n: usize| if n == 0 { String::new() } else { n.to_string() };
         let context_before = input(context(options.search.context_before), "0", window, cx);
         let context_after = input(context(options.search.context_after), "0", window, cx);
+        let record_start = input(
+            options.search.record_start.clone(),
+            kloggr_core::search::records::DEFAULT_RECORD_START,
+            window,
+            cx,
+        );
+        let record_lines = input(options.search.record_lines.to_string(), "", window, cx);
         let history_size = input(
             SavedSearches::get(cx).history_size.to_string(),
             "",
@@ -294,6 +303,8 @@ impl OptionsEditor {
             count_limit,
             context_before,
             context_after,
+            record_start,
+            record_lines,
             search_color,
             quickfind_color,
             mark_color,
@@ -402,6 +413,34 @@ impl OptionsEditor {
                 .to_string()
             })?;
         }
+        // Whole records (#16): empty is the default record start.
+        let start = text(&self.record_start);
+        o.search.record_start = if start.is_empty() {
+            kloggr_core::search::records::DEFAULT_RECORD_START.to_owned()
+        } else {
+            start
+        };
+        if let Err(e) = kloggr_core::search::records::Records::new(&o.search.record_start, 1) {
+            return Err(tr!(
+                "Record start: {error}",
+                error = crate::crawler::error_gist(&e.to_string())
+            )
+            .to_string());
+        }
+        let lines = text(&self.record_lines);
+        let range = kloggr_core::search::records::RECORD_LINES;
+        o.search.record_lines = match lines.parse::<usize>() {
+            Ok(n) if range.contains(&n) => n,
+            _ => {
+                return Err(tr!(
+                    "Longest record: \"{value}\" is not a number from {min} to {max}",
+                    value = lines,
+                    min = range.start(),
+                    max = range.end(),
+                )
+                .to_string());
+            }
+        };
         let interval = text(&self.poll_interval);
         o.file.poll_interval_ms = match interval.parse::<u32>() {
             Ok(ms) if kloggr_core::options::POLL_INTERVAL_MS.contains(&ms) => ms,
@@ -801,6 +840,34 @@ impl OptionsEditor {
                             .w(px(64.))
                             .child(Input::new(&self.context_after).small()),
                     ),
+            )
+            .child(self.check(
+                "whole-records",
+                tr!("Whole records (a match shows its stack trace and other lines)"),
+                o.search.whole_records,
+                |o, v| o.search.whole_records = v,
+                cx,
+            ))
+            .child(
+                h_flex()
+                    .gap_2()
+                    .child(div().w(px(160.)).text_sm().child(tr!("Record start")))
+                    .child(
+                        div()
+                            .w(px(300.))
+                            .child(Input::new(&self.record_start).small()),
+                    ),
+            )
+            .child(
+                h_flex()
+                    .gap_2()
+                    .child(div().w(px(160.)).text_sm().child(tr!("Longest record")))
+                    .child(
+                        div()
+                            .w(px(64.))
+                            .child(Input::new(&self.record_lines).small()),
+                    )
+                    .child(div().text_sm().child(tr!("lines"))),
             )
             .child(heading(tr!("Quick find")))
             .child(
@@ -1817,6 +1884,20 @@ mod tests {
             assert!(e.error.as_ref().unwrap().contains("Lines after"));
             e.context_after
                 .update(cx, |s, cx| s.set_value("3", window, cx));
+            // Whole records (#16): a bad pattern, a bad length; empty is
+            // the default record start.
+            e.record_start
+                .update(cx, |s, cx| s.set_value("^(", window, cx));
+            assert!(!e.apply(window, cx));
+            assert!(e.error.as_ref().unwrap().contains("Record start"));
+            e.record_start
+                .update(cx, |s, cx| s.set_value("", window, cx));
+            e.record_lines
+                .update(cx, |s, cx| s.set_value("1", window, cx));
+            assert!(!e.apply(window, cx));
+            assert!(e.error.as_ref().unwrap().contains("Longest record"));
+            e.record_lines
+                .update(cx, |s, cx| s.set_value("50", window, cx));
             e.options_mut().search.match_case = false;
             e.options_mut().view.line_numbers_main = false;
             assert!(e.apply(window, cx));
@@ -1824,6 +1905,11 @@ mod tests {
         let options = cx.update(|_, cx| Preferences::get(cx).clone());
         assert!(!options.search.match_case && !options.view.line_numbers_main);
         assert_eq!(options.search.quickfind_count_limit, 500);
+        assert_eq!(options.search.record_lines, 50);
+        assert_eq!(
+            options.search.record_start,
+            kloggr_core::search::records::DEFAULT_RECORD_START
+        );
         assert_eq!(
             (options.search.context_before, options.search.context_after),
             (0, 3)

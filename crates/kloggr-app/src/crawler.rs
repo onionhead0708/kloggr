@@ -16,6 +16,7 @@ use gpui::{
     px,
 };
 use gpui_component::button::{Button, ButtonVariants, DropdownButton};
+use gpui_component::checkbox::Checkbox;
 use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::menu::{DropdownMenu, PopupMenu};
 use gpui_component::resizable::{ResizableState, h_resizable, resizable_panel, v_resizable};
@@ -42,6 +43,7 @@ use crate::shortcuts::Shortcut;
 use crate::{msg, tr};
 use kloggr_core::highlight::{ColorLabels, ColorLines};
 use kloggr_core::search::find::Direction;
+use kloggr_core::search::records::{DEFAULT_RECORD_START, Records};
 use kloggr_core::searches::{self as compose, Mode};
 
 actions!(
@@ -315,7 +317,7 @@ fn within_lines(
 
 /// The gist of an error message, on one line: the regex crate's last line
 /// ("error: unclosed group").
-fn error_gist(message: &str) -> String {
+pub(crate) fn error_gist(message: &str) -> String {
     let last = message
         .lines()
         .map(str::trim)
@@ -326,6 +328,8 @@ fn error_gist(message: &str) -> String {
 
 enum SearchEvent {
     Batch(SearchProgress, Vec<usize>),
+    /// The records of the matches of the last batch (#16).
+    Records(Vec<std::ops::Range<usize>>),
     Done(Result<(), Cancelled>),
 }
 
@@ -392,6 +396,9 @@ pub struct Crawler {
     pub(crate) context_before: Entity<InputState>,
     pub(crate) context_after: Entity<InputState>,
     context: (usize, usize),
+    /// Whole records (#16): each match shows its whole record. The search
+    /// bar's box, like the context fields (not per file).
+    pub(crate) whole_records: bool,
     /// Earlier searches starting with what is typed, under the search box
     /// (klogg: the search box's `QCompleter`), and the one chosen with the
     /// arrow keys.
@@ -648,6 +655,7 @@ impl Crawler {
             context_before,
             context_after,
             context: defaults,
+            whole_records: Preferences::get(cx).search.whole_records,
             suggestions: Vec::new(),
             suggested: None,
             options: SearchOptions::default(),
@@ -1330,6 +1338,14 @@ impl Crawler {
         let (tx, rx) = async_channel::unbounded();
         let cancel = self.cancel.clone();
         let range = from.max(self.search_limits.start)..self.search_limits.end;
+        // Whole records (#16); an update first finds the last match's
+        // record again, which new lines can make longer.
+        let records = self.record_finder(cx);
+        let last_match = if self.updating {
+            self.filter.read(cx).matches().max()
+        } else {
+            None
+        };
         // Search within results (#20): the lines of the parent searches.
         let within = (!self.within.is_empty()).then(|| {
             let known = self.within_lines.take();
@@ -1346,8 +1362,20 @@ impl Crawler {
         background::spawn_blocking(
             "kloggr-search",
             move || {
+                let find_records = |found: &[usize]| {
+                    if let Some(records) = &records
+                        && !found.is_empty()
+                        && let Ok(found) = records.records_of(&log, found, &cancel)
+                    {
+                        tx.send_blocking(SearchEvent::Records(found)).ok();
+                    }
+                };
+                if let Some(last) = last_match {
+                    find_records(&[last]);
+                }
                 let send = |p, found: &[usize]| {
                     tx.send_blocking(SearchEvent::Batch(p, found.to_vec())).ok();
+                    find_records(found);
                 };
                 let result = match within {
                     None => search::search(&log, &matcher, range, &cancel, send),
@@ -1403,11 +1431,17 @@ impl Crawler {
                 )
                 .to_string();
             }
+            SearchEvent::Records(records) => {
+                self.filter.update(cx, |f, cx| {
+                    f.add_records(&records);
+                    cx.notify();
+                });
+            }
             SearchEvent::Done(Ok(())) => {
                 self.searching = false;
                 self.searched = Some(self.search_covers);
+                self.info.text = self.count_text(cx);
                 let count = self.filter.read(cx).matches().len();
-                self.info.text = tr!("{matches} found", matches = matches_text(count)).to_string();
                 tracing::info!(
                     matches = count,
                     elapsed = ?self.search_started.elapsed(),
@@ -1772,14 +1806,98 @@ impl Crawler {
         }
     }
 
-    /// Shows the current context lines in the current results.
+    /// Shows the current context lines and whole records in the current
+    /// results.
     pub(crate) fn apply_context(&mut self, cx: &mut Context<Self>) {
         let (before, after) = self.context;
         let count = self.log.as_ref().map_or(0, |l| l.line_count());
+        let whole = self.whole_records;
+        let mut fill = false;
         self.filter.update(cx, |f, cx| {
             f.set_context(before, after, count);
+            fill = whole && !f.whole_records() && !f.matches().is_empty();
+            f.set_whole_records(whole);
             cx.notify();
         });
+        if fill {
+            self.fill_records(cx);
+        }
+    }
+
+    /// The search bar's Whole records box (#16).
+    pub(crate) fn set_whole_records(&mut self, on: bool, cx: &mut Context<Self>) {
+        if on == self.whole_records {
+            return;
+        }
+        self.whole_records = on;
+        self.apply_context(cx);
+        if !self.searching && self.last_pattern.is_some() {
+            self.info.text = self.count_text(cx);
+        }
+        cx.notify();
+    }
+
+    /// How records are found, with Whole records on; the default record
+    /// start if the option's isn't a valid regular expression.
+    fn record_finder(&self, cx: &gpui::App) -> Option<Records> {
+        if !self.whole_records {
+            return None;
+        }
+        let search = &Preferences::get(cx).search;
+        Records::new(&search.record_start, search.record_lines)
+            .or_else(|_| Records::new(DEFAULT_RECORD_START, search.record_lines))
+            .ok()
+    }
+
+    /// Finds the records of the matches already found, on a worker: Whole
+    /// records was turned on after the search.
+    fn fill_records(&mut self, cx: &mut Context<Self>) {
+        let (Some(log), Some(records)) = (self.log.clone(), self.record_finder(cx)) else {
+            return;
+        };
+        let lines: Vec<usize> = self.filter.read(cx).matches().iter().collect();
+        // A new search sets it, and its matches replace these.
+        let cancel = self.cancel.clone();
+        cx.spawn(async move |this, cx| {
+            let executor = cx.background_executor().clone();
+            let flag = cancel.clone();
+            let found = background::run_blocking("kloggr-records", &executor, move || {
+                records.records_of(&log, &lines, &flag)
+            })
+            .await;
+            if let Some(Ok(found)) = found
+                && !cancel.load(Ordering::Relaxed)
+            {
+                this.update(cx, |c, cx| {
+                    c.filter.update(cx, |f, cx| {
+                        f.add_records(&found);
+                        cx.notify();
+                    });
+                    if !c.searching {
+                        c.info.text = c.count_text(cx);
+                    }
+                    cx.notify();
+                })
+                .ok();
+            }
+        })
+        .detach();
+    }
+
+    /// "N matches found", and with whole records the lines they show.
+    fn count_text(&self, cx: &gpui::App) -> String {
+        let filter = self.filter.read(cx);
+        let matches = matches_text(filter.matches().len());
+        if self.whole_records {
+            tr!(
+                "{matches} found ({lines} lines)",
+                matches = matches,
+                lines = filter.shown_with_matches(),
+            )
+            .to_string()
+        } else {
+            tr!("{matches} found", matches = matches).to_string()
+        }
     }
 
     /// The context fields, after the visibility drop-down: lines before and
@@ -1818,6 +1936,29 @@ impl Crawler {
                 &self.context_after,
                 tr!("Lines shown after each match (like grep -A)"),
             ))
+    }
+
+    /// The Whole records box (#16), after the context fields.
+    fn whole_records_box(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .id("whole-records-box")
+            .flex_none()
+            .debug_selector(|| "whole-records".into())
+            .tooltip(|window, cx| {
+                Tooltip::new(tr!(
+                    "Show each match's whole record: from its line starting with a date to the next one, as with a stack trace (record start in Options > General)"
+                ))
+                .build(window, cx)
+            })
+            .child(
+                Checkbox::new("whole-records")
+                    .label(tr!("Whole records"))
+                    .checked(self.whole_records)
+                    .small()
+                    .on_click(cx.listener(|this, checked: &bool, _, cx| {
+                        this.set_whole_records(*checked, cx)
+                    })),
+            )
     }
 
     /// The Clear button: empties the search box and focuses it (klogg's
@@ -1954,6 +2095,7 @@ impl Crawler {
                     }),
             )
             .child(self.context_fields(cx))
+            .child(self.whole_records_box(cx))
             .child(
                 option(
                     "match-case",
@@ -3285,6 +3427,60 @@ mod tests {
             assert!(c.input.focus_handle(cx).is_focused(window));
         });
         assert_eq!(info(&crawler, cx).text, shown);
+    }
+
+    /// Whole records (#16): each match shows its record, dimmed like
+    /// context lines; on after a search, the records are found then; a
+    /// followed file's last record grows with its new lines.
+    #[gpui::test]
+    fn whole_records(cx: &mut TestAppContext) {
+        let log = TempLog::new("records", 0);
+        std::fs::write(
+            &log.0,
+            "2026-12-30 11:02:44 INFO start\n\
+             2026-12-30 11:02:45 ERROR Order 4471 failed\n\
+             java.lang.IllegalStateException: stock\n\
+             \tat Stock.take(Stock.java:52)\n\
+             Caused by: deadlock detected\n\
+             2026-12-30 11:02:46 INFO Order 4472 placed\n",
+        )
+        .unwrap();
+        let (crawler, cx) = crawler(cx, &log);
+        let rows = |cx: &mut VisualTestContext| -> Vec<usize> {
+            crawler.read_with(cx, |c, cx| c.filter().read(cx).rows().iter().collect())
+        };
+        let on = SearchOptions {
+            auto_refresh: true,
+            ..SearchOptions::default()
+        };
+        assert_eq!(search(&crawler, cx, "ERROR", on), [1]);
+        assert_eq!(rows(cx), [1]);
+        // Turned on after the search.
+        crawler.update(cx, |c, cx| c.set_whole_records(true, cx));
+        cx.run_until_parked();
+        assert_eq!(rows(cx), [1, 2, 3, 4]);
+        assert_eq!(info(&crawler, cx).text, "1 match found (4 lines)");
+        crawler.read_with(cx, |c, cx| {
+            let f = c.filter().read(cx);
+            assert!(f.kind(3).context && !f.kind(1).context);
+        });
+        // A line of the trace gives the whole record too.
+        assert_eq!(search(&crawler, cx, "deadlock", on), [4]);
+        assert_eq!(rows(cx), [1, 2, 3, 4]);
+        // New lines that continue the last record are added to it.
+        crawler.update(cx, |c, cx| c.set_follow(true, cx));
+        append(
+            &log,
+            "\tat Thread.run\n2026-12-30 11:02:47 deadlock again\n",
+        );
+        file_changed(&crawler, cx);
+        cx.run_until_parked();
+        assert_eq!(rows(cx), [1, 2, 3, 4, 7]);
+        assert_eq!(matches(&crawler, cx), [4, 7]);
+        // Off: the matches alone.
+        crawler.update(cx, |c, cx| c.set_whole_records(false, cx));
+        assert_eq!(rows(cx), [4, 7]);
+        assert_eq!(info(&crawler, cx).text, "2 matches found");
     }
 
     /// Search within results (#20): each search scans the matches of the

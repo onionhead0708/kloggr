@@ -5,6 +5,7 @@
 //! - [`LineSet`]: compact set of matching lines (klogg: `SearchResultArray`)
 //! - [`FilteredLines`]: matches and marks shown by the filtered view (klogg:
 //!   `LogFilteredData`)
+//! - [`records`]: whole records around the matches (#16)
 //! - [`find`]: quick find, the next or previous occurrence (klogg: `QuickFind`)
 //! - [`search`]: parallel search of a line range, with progress, cancellation
 //!   and incremental results (klogg: `SearchOperation`)
@@ -15,6 +16,7 @@ pub mod find;
 mod line_set;
 mod matcher;
 pub mod overview;
+pub mod records;
 
 use std::ops::Range;
 use std::sync::atomic::{AtomicBool, Ordering};

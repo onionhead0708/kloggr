@@ -3065,7 +3065,7 @@ impl Element for LogElement {
                         && part == 0
                         && row > 0
                         && filter.is_some_and(|f| {
-                            f.has_context() && f.line_at(row - 1).is_some_and(|l| l + 1 != line)
+                            f.has_extra() && f.line_at(row - 1).is_some_and(|l| l + 1 != line)
                         });
                     // A separator under the line, or in the filtered view
                     // under the last line shown before it (#48).

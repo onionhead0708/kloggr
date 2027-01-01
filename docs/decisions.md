@@ -26,6 +26,7 @@ changes, and say in the new one which entry it replaces.
 
 <!-- The list below is generated from docs/decisions/: don't edit it by hand. -->
 
+- [20261231-140914](decisions/20261231-140914-whole-records.md) Whole records
 - [20261231-135040](decisions/20261231-135040-watch-list.md) Watch list
 - [20261231-133809](decisions/20261231-133809-search-in-all-open-files.md) Search in all open files
 - [20261231-132922](decisions/20261231-132922-search-within-results.md) Search within results
