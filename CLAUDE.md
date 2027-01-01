@@ -180,6 +180,12 @@ check new shortcuts in the real app too (see `docs/decisions/20261110-070215-col
   worktree can leave `target/debug/kloggr` linked from the wrong sources. Before a visual
   check, `touch` the changed crates' `lib.rs`/`main.rs`, rebuild, copy the binary to the
   scratchpad under its own name, and `grep -c "<a new string>"` it.
+- **Xvfb, several windows**: with no window manager every kloggr window opens at the same
+  place, the newest on top. Bring one up with `xdotool windowraise <id>` (ids from
+  `xdotool search --name kloggr`, names from `getwindowname`), or grab it alone with
+  `import -window <id>`. A second launch's files go to the window active last. The
+  clipboard can't be read back there (`xclip -o` finds no target); check copied text with
+  right-click > Send to scratchpad, the same text path.
 - **Xvfb**: a GPUI menu takes up to 2 s to open after a click (wait 3–4 s before the
   screenshot); the menu bar is at y≈50, under the title bar. `Escape` doesn't close a GPUI
   prompt: click its Cancel button. Opening an archive first asks whether to extract it
@@ -203,8 +209,24 @@ check new shortcuts in the real app too (see `docs/decisions/20261110-070215-col
   repository), pinned to the commit so later pushes don't change them.
 - **GPUI path prompts** can't open in a given folder: to read a file at a known place
   (e.g. klogg's settings, #133), open it directly when it exists and fall back to the picker.
+  `prompt_for_new_path(dir, name)` has no file-type list either: a format is chosen by the
+  extension typed (#43, `html_export::is_html`).
+- **Mouse buttons and menus**: gpui-component's `context_menu` opens on the right button's
+  *press* and stops propagation. To give Shift + right a drag (#51), the element's own
+  right-press listener (it bubbles first) calls `cx.stop_propagation()`, and on release
+  without a drag sends a plain press and release again with `window.defer` +
+  `window.dispatch_event(PlatformInput::MouseDown(..))`. On macOS GPUI turns Ctrl + left
+  press into a right press (`gpui-pre-macos` `window.rs`, `control` cleared), so
+  Ctrl+click gestures use `modifiers.secondary()` (Cmd there).
+- **Several windows in tests**: `open_main_window` works under `gpui::test`; find the new
+  workspace with `MainWindows::live(cx)` after `run_until_parked` (#66's
+  `move_tab_to_another_window`).
 - **Qt settings on macOS** are a plist (`~/Library/Preferences/com.<org>.<app>.plist`):
   Qt maps `/` in keys to `.`, and a literal `.` to `·` (`kloggr-core::klogg_import`).
+- **Screenshots for a PR** that aren't `docs/screenshots/` go on an orphan branch (batch 2
+  used `claude/hbatch2-screenshots`, one folder per issue) and are linked as
+  `https://github.com/OWNER/REPO/blob/BRANCH/PATH?raw=true`. In this environment
+  `cargo nextest` isn't installed: `cargo test --workspace --no-fail-fast`.
 - **Flaky under load**: `crash::tests::hook_saves_a_report` can fail while another
   build runs at the same time; re-run it alone before looking for a bug.
   `file::tests::saves_lines_as_they_are` wasn't flaky but racy: it looked for any
