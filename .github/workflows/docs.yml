@@ -1,8 +1,8 @@
-name: Decisions index
+name: Decisions
 
 # CI (ci.yml) skips changes that touch only documentation, so a PR that only
-# adds a decision would never run the check that docs/decisions.md lists every
-# file in docs/decisions/. This runs just that check, on Linux: it needs only
+# adds a decision would never run the check that every file in docs/decisions/
+# is well named and titled. This runs just that check, on Linux: it needs only
 # kloggr-core, not the app or GPUI. Changes that also touch code run it in CI
 # as part of the full test suite.
 on:
@@ -11,12 +11,12 @@ on:
     paths:
       - "docs/decisions.md"
       - "docs/decisions/**"
-      - "crates/kloggr-core/tests/decisions_index.rs"
+      - "crates/kloggr-core/tests/decisions.rs"
   pull_request:
     paths:
       - "docs/decisions.md"
       - "docs/decisions/**"
-      - "crates/kloggr-core/tests/decisions_index.rs"
+      - "crates/kloggr-core/tests/decisions.rs"
   workflow_dispatch:
 
 concurrency:
@@ -36,7 +36,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           # Its own small cache (kloggr-core only), saved from master as in ci.yml.
-          shared-key: decisions-index
+          shared-key: decisions
           save-if: ${{ github.ref == 'refs/heads/master' }}
-      - name: docs/decisions.md is up to date
-        run: cargo test -p kloggr-core --test decisions_index
+      - name: docs/decisions/ entries are valid
+        run: cargo test -p kloggr-core --test decisions
