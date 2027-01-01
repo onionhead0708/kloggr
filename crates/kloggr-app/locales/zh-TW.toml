@@ -679,6 +679,7 @@ name = "繁體中文 (draft)"
 "{key} is used by more than one action" = "{key} 被多個動作使用"  # new
 "{key}, or drop a file here" = "{key}，或將檔案拖放到此處"  # new
 "{limit}+ of {limit}+" = "{limit}+ / {limit}+"  # new
+"{lines} lines × {columns} columns selected" = "已選取 {lines} 行 × {columns} 欄"  # new
 "{matches} found" = "已找到 {matches} 個"  # new
 "{matches} found ({lines} lines)" = "已找到 {matches} 個（{lines} 行）"  # new
 "{name} (1 file)" = "{name}（1 個檔案）"  # new
