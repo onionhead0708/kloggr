@@ -5,6 +5,8 @@
 //! - [`LineSet`]: compact set of matching lines (klogg: `SearchResultArray`)
 //! - [`FilteredLines`]: matches and marks shown by the filtered view (klogg:
 //!   `LogFilteredData`)
+//! - [`HiddenLines`]: the main view without the lines matching a hide
+//!   pattern (#10)
 //! - [`records`]: whole records around the matches (#16)
 //! - [`find`]: quick find, the next or previous occurrence (klogg: `QuickFind`)
 //! - [`search`]: parallel search of a line range, with progress, cancellation
@@ -13,6 +15,7 @@
 mod boolean;
 mod filtered;
 pub mod find;
+mod hidden;
 mod line_set;
 mod matcher;
 pub mod overview;
@@ -25,6 +28,7 @@ use rayon::prelude::*;
 
 pub use boolean::BooleanError;
 pub use filtered::{FilteredLines, LineKind, Visibility};
+pub use hidden::HiddenLines;
 pub use line_set::LineSet;
 pub use matcher::{Matcher, Pattern, PatternError};
 
@@ -181,6 +185,19 @@ pub fn search_all(
         set.append_sorted(found)
     })?;
     Ok(set)
+}
+
+/// Whether `line` matches, as a search would find it (the text as shown,
+/// decoded unless UTF-8).
+pub fn line_matches(log: &LogFile, matcher: &Matcher, line: usize) -> bool {
+    let Some(text) = log.text_line(line) else {
+        return false;
+    };
+    if log.encoding() == Encoding::UTF_8 {
+        matcher.is_match(&text)
+    } else {
+        matcher.is_match(log.encoding().decode(&text).as_bytes())
+    }
 }
 
 fn search_block(log: &LogFile, matcher: &Matcher, range: Range<usize>) -> Vec<usize> {

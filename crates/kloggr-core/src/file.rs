@@ -1205,16 +1205,10 @@ mod tests {
             .unwrap_err();
         assert_eq!(err.kind(), std::io::ErrorKind::Interrupted);
         assert_eq!(std::fs::read(&out).unwrap(), b"a\r\nc\nd");
-        let dir: Vec<_> = std::fs::read_dir(out.parent().unwrap())
-            .unwrap()
-            .filter_map(|e| e.ok())
-            .filter(|e| {
-                e.file_name()
-                    .to_string_lossy()
-                    .contains("saved.log.kloggr-part")
-            })
-            .collect();
-        assert!(dir.is_empty());
+        // Only this save's own part file: other tests, run at the same time
+        // in other processes, save next to it ("cut-saved.log").
+        let name = out.file_name().unwrap().to_string_lossy();
+        assert!(!out.with_file_name(format!(".{name}.kloggr-part")).exists());
         std::fs::remove_file(out).unwrap();
         std::fs::remove_file(path).unwrap();
     }

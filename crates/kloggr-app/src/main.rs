@@ -12,6 +12,7 @@ mod follow;
 mod fonts;
 mod go_to_line;
 mod help;
+mod hide;
 mod highlighters;
 mod highlighters_dialog;
 mod i18n;

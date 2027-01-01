@@ -135,6 +135,33 @@ pub struct FileContext {
     /// it (#30).
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub watch_paused: bool,
+    /// Hide matching lines (#10): the pattern and whether it is on.
+    pub hide: Option<SavedHide>,
+}
+
+/// The main view's hide pattern (#10), kept per file.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SavedHide {
+    pub text: String,
+    pub regex: bool,
+    pub match_case: bool,
+    /// The lines are hidden (Ctrl+H turns it off and on).
+    pub on: bool,
+    /// The search also finds matches on hidden lines.
+    pub search_hidden: bool,
+}
+
+impl Default for SavedHide {
+    fn default() -> Self {
+        Self {
+            text: String::new(),
+            regex: true,
+            match_case: true,
+            on: true,
+            search_hidden: false,
+        }
+    }
 }
 
 /// The part of a file shown, as kept in the session.
@@ -221,6 +248,7 @@ impl Default for FileContext {
             search_limits: None,
             part: None,
             watch_paused: false,
+            hide: None,
         }
     }
 }
@@ -653,6 +681,12 @@ mod tests {
                         search_limits: Some(SearchLimits {
                             start: 10,
                             end: None,
+                        }),
+                        hide: Some(SavedHide {
+                            text: "DEBUG|heartbeat".into(),
+                            on: false,
+                            search_hidden: true,
+                            ..SavedHide::default()
                         }),
                         ..FileContext::default()
                     },

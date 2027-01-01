@@ -264,6 +264,7 @@ impl Crawler {
                     let log = log.clone();
                     view.update(cx, |v, cx| v.update_log(log, cx));
                 }
+                self.grow_hidden(cx);
                 self.refresh_search(cx);
                 self.update_notes(cx);
                 self.check_watches(cx);
@@ -420,6 +421,7 @@ impl Crawler {
             let log = log.clone();
             view.update(cx, |v, cx| v.set_log(Some(log), cx));
         }
+        self.apply_hide(cx);
         let following = self.following;
         self.set_follow(following, cx);
         let separators = self.part.carry_separators.take().unwrap_or_default();

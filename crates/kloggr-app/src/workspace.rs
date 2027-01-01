@@ -823,6 +823,9 @@ impl Workspace {
                 .checked(view.line_numbers_filtered),
                 MenuItem::separator(),
                 MenuItem::action(tr!("Text Wrap"), ToggleTextWrap).checked(view.text_wrap),
+                // #10.
+                MenuItem::action(tr!("Hide Matching Lines…"), crate::hide::HideMatchingLines)
+                    .disabled(no_tab),
                 // #56.
                 MenuItem::action(tr!("Notes"), crate::notes::ToggleNotes).checked(view.notes),
                 // klogg: no frozen columns with text wrap.
@@ -1560,6 +1563,10 @@ impl Workspace {
                 match event {
                     CrawlerEvent::OpenFile(path) => {
                         this.open_with(path.clone(), None, window, cx);
+                        return;
+                    }
+                    CrawlerEvent::SessionChanged => {
+                        this.save_open_files(cx);
                         return;
                     }
                     CrawlerEvent::FrozenChanged => {
