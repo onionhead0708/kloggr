@@ -90,7 +90,11 @@ the tabs** hides the × buttons, against closing files by mistake.
 (Ctrl+Shift+O) shows each tab's name in bold with its folder after it, and
 filters them on both as you type (`*` and `?` are wildcards). The
 tab's context menu renames the tab, copies the file's path, opens its folder
-and closes tabs. **File > Close Others** closes every tab but the current one;
+and closes tabs. Its **Move to new window** and **Move to window ▸** take the
+tab to another kloggr window with everything it had: its marks and notes, its
+search and results tabs, search limits, line colours, color labels, follow
+mode and name. The file isn't read again; the searches run again in the new
+window. **File > Close Others** closes every tab but the current one;
 it, Close to the left and Close to the right can be given keys in
 **Tools > Options… > Shortcuts**.
 
