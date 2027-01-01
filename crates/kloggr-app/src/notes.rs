@@ -20,14 +20,15 @@ use std::time::Duration;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    App, AppContext as _, Context, Entity, EventEmitter, Focusable as _, Global,
-    InteractiveElement, IntoElement, ParentElement, Render, SharedString,
-    StatefulInteractiveElement, Styled, Subscription, Task, WeakEntity, Window, actions, div, px,
+    App, AppContext as _, Context, Entity, EventEmitter, Global, InteractiveElement, IntoElement,
+    ParentElement, PromptLevel, Render, ScrollHandle, SharedString, StatefulInteractiveElement,
+    Styled, Subscription, Task, WeakEntity, Window, actions, div, px,
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::input::{InputEvent, Textarea, TextareaState};
+use gpui_component::scroll::ScrollableElement as _;
 use gpui_component::tooltip::Tooltip;
-use gpui_component::{ActiveTheme, Sizable, h_flex, v_flex};
+use gpui_component::{ActiveTheme, Disableable as _, Sizable, h_flex, v_flex};
 use kloggr_core::LogFile;
 use kloggr_core::notes::{self, Anchor, Exported, Note, NotesStore};
 
@@ -107,6 +108,10 @@ pub struct Notes {
     selected: Option<SharedString>,
     /// The note whose editor gets the focus once drawn.
     focus_next: Option<SharedString>,
+    /// Whether the focus of `focus_next` is already asked for.
+    focusing: bool,
+    /// The list of notes, scrolled to show a new note (#167).
+    scroll: ScrollHandle,
     message: Option<SharedString>,
     _save: Option<Task<()>>,
 }
@@ -128,6 +133,8 @@ impl Notes {
             deleted: Vec::new(),
             selected: None,
             focus_next: None,
+            focusing: false,
+            scroll: ScrollHandle::new(),
             message: None,
             _save: None,
         }
@@ -268,6 +275,57 @@ impl Notes {
             cx.emit(NotesEvent::Changed);
             cx.notify();
         }
+    }
+
+    /// Deletes every note of the file (#167), as if each was deleted:
+    /// those with text are kept as deleted, so that a merge with notes
+    /// another kloggr saved doesn't bring them back.
+    pub fn clear_all(&mut self, cx: &mut Context<Self>) {
+        if self.items.is_empty() {
+            return;
+        }
+        let now = notes::now_ms();
+        for item in self.items.drain(..) {
+            let mut note = item.note;
+            if !note.text.trim().is_empty() {
+                note.deleted = true;
+                note.modified = now;
+                self.deleted.push(note);
+            }
+        }
+        self.selected = None;
+        self.focus_next = None;
+        self.schedule_save(cx);
+        self.share(cx);
+        cx.emit(NotesEvent::Changed);
+        cx.notify();
+    }
+
+    /// Asks first, then deletes every note of the file (#167).
+    fn confirm_clear_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let count = self.items.len();
+        if count == 0 {
+            return;
+        }
+        let question = if count == 1 {
+            tr!("Delete the note of this file?")
+        } else {
+            tr!("Delete all {count} notes of this file?", count = count)
+        };
+        let (cancel, delete) = (tr!("Cancel"), tr!("Delete"));
+        let answer = window.prompt(
+            PromptLevel::Warning,
+            &question,
+            Some(&tr!("This can't be undone.")),
+            &[cancel.as_ref(), delete.as_ref()],
+            cx,
+        );
+        cx.spawn_in(window, async move |this, cx| {
+            if answer.await == Ok(1) {
+                this.update(cx, |this, cx| this.clear_all(cx)).ok();
+            }
+        })
+        .detach();
     }
 
     pub(crate) fn edited(&mut self, id: &str, text: String, cx: &mut Context<Self>) {
@@ -557,11 +615,32 @@ impl Render for Notes {
         let editors: Vec<Entity<TextareaState>> = (0..self.items.len())
             .map(|i| self.editor(i, window, cx))
             .collect();
-        if let Some(id) = self.focus_next.take()
-            && let Some(i) = self.items.iter().position(|i| i.note.id == id.as_str())
+        // A new note (#167): shown in the list, and its editor focused once
+        // drawn, after a menu that made it has given the focus back.
+        if let Some(id) = self.focus_next.clone()
+            && !self.focusing
         {
-            let focus = editors[i].focus_handle(cx);
-            window.focus(&focus, cx);
+            if let Some(i) = self.items.iter().position(|i| i.note.id == id.as_str()) {
+                self.scroll.scroll_to_item(i);
+                self.focusing = true;
+                cx.defer_in(window, move |this, window, cx| {
+                    this.focusing = false;
+                    if this.focus_next.as_ref() != Some(&id) {
+                        return;
+                    }
+                    this.focus_next = None;
+                    if let Some(editor) = this
+                        .items
+                        .iter()
+                        .find(|i| i.note.id == id.as_str())
+                        .and_then(|i| i.editor.clone())
+                    {
+                        editor.update(cx, |e, cx| e.focus(window, cx));
+                    }
+                });
+            } else {
+                self.focus_next = None;
+            }
         }
         let theme = cx.theme();
         let (muted, border, accent) = (theme.muted_foreground, theme.border, theme.primary);
@@ -693,6 +772,19 @@ impl Render for Notes {
                             .on_click(cx.listener(|this, _, window, cx| this.export(window, cx))),
                     )
                     .child(
+                        div().debug_selector(|| "clear-notes".into()).child(
+                            Button::new("clear-notes")
+                                .ghost()
+                                .xsmall()
+                                .label(tr!("Clear all…"))
+                                .tooltip(tr!("Delete all the notes of this file"))
+                                .disabled(self.items.is_empty())
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.confirm_clear_all(window, cx)
+                                })),
+                        ),
+                    )
+                    .child(
                         Button::new("close-notes")
                             .ghost()
                             .xsmall()
@@ -718,23 +810,31 @@ impl Render for Notes {
                     .clone()
                     .map(|m| div().px_2().py_1().text_xs().text_color(muted).child(m)),
             )
+            // The list scrolls, with a scroll bar (#167).
             .child(
-                v_flex()
-                    .id("notes-list")
+                div()
+                    .relative()
                     .flex_1()
                     .min_h_0()
-                    .overflow_y_scroll()
-                    .p_2()
-                    .gap_2()
-                    .children(notes)
-                    .when(self.items.is_empty(), |d| {
-                        d.child(
-                            div()
-                                .text_sm()
-                                .text_color(muted)
-                                .child(tr!("Select text with the mouse to make a note on it.")),
-                        )
-                    }),
+                    .child(
+                        v_flex()
+                            .id("notes-list")
+                            .debug_selector(|| "notes-list".into())
+                            .size_full()
+                            .overflow_y_scroll()
+                            .track_scroll(&self.scroll)
+                            .p_2()
+                            .gap_2()
+                            .children(notes)
+                            .when(self.items.is_empty(), |d| {
+                                d.child(
+                                    div().text_sm().text_color(muted).child(tr!(
+                                        "Select text with the mouse to make a note on it."
+                                    )),
+                                )
+                            }),
+                    )
+                    .vertical_scrollbar(&self.scroll),
             )
     }
 }
@@ -872,5 +972,91 @@ mod tests {
         notes.update(cx, |n, cx| n.add(0, 1, None, cx));
         assert!(!marked(cx));
         std::fs::remove_file(&path).ok();
+    }
+
+    fn long_log(name: &str) -> (PathBuf, Arc<LogFile>) {
+        let path = std::env::temp_dir().join(format!("kloggr-notes-{}-{name}", std::process::id()));
+        let text: String = (1..=100).map(|i| format!("line {i}\n")).collect();
+        std::fs::write(&path, text).unwrap();
+        let log = Arc::new(LogFile::open(&path).unwrap());
+        (path, log)
+    }
+
+    /// A new note (#167) gets the focus, after a draw, and is scrolled into
+    /// the list's view when the list is longer than the panel.
+    #[gpui::test]
+    fn a_new_note_is_focused_and_shown(cx: &mut TestAppContext) {
+        let (path, file) = long_log("focus");
+        cx.update(gpui_component::init);
+        let (notes, cx) = cx.add_window_view(|_, cx| Notes::new(cx));
+        notes.update(cx, |n, cx| n.set_log(Some(file.clone()), None, cx));
+        for line in 0..30 {
+            notes.update(cx, |n, cx| n.add(line, 1, None, cx));
+            let id = notes.read_with(cx, |n, _| n.ids()[line].clone());
+            notes.update(cx, |n, cx| n.edited(&id, format!("note {line}"), cx));
+        }
+        cx.run_until_parked();
+        notes.update(cx, |n, cx| n.add(80, 1, None, cx));
+        cx.run_until_parked();
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+
+        let focused = cx.update(|window, cx| {
+            let editor = notes.read(cx).items[30].editor.clone().unwrap();
+            gpui::Focusable::focus_handle(editor.read(cx), cx).is_focused(window)
+        });
+        assert!(focused, "the new note's editor has the focus");
+        let list = cx.debug_bounds("notes-list").unwrap();
+        let note = cx.debug_bounds("note-30").unwrap();
+        assert!(
+            list.size.height < px(30. * 80.),
+            "the list is longer than the panel"
+        );
+        assert!(
+            note.top() >= list.top() && note.bottom() <= list.bottom(),
+            "the new note is in view: {note:?} in {list:?}"
+        );
+        std::fs::remove_file(&path).ok();
+    }
+
+    /// Clear all (#167) asks first: Cancel keeps the notes, Delete removes
+    /// them all, here the in-memory notes of a temporary tab; another file's
+    /// notes are left alone.
+    #[gpui::test]
+    fn clear_all_asks_first(cx: &mut TestAppContext) {
+        let (_path, file) = log("clear");
+        let (_, other_file) = log("clear-other");
+        cx.update(gpui_component::init);
+        let (notes, cx) = cx.add_window_view(|_, cx| Notes::new(cx));
+        let other = cx.new(Notes::new);
+        notes.update(cx, |n, cx| n.set_log(Some(file.clone()), None, cx));
+        other.update(cx, |n, cx| n.set_log(Some(other_file), None, cx));
+        for (line, text) in [(0, "one"), (1, "two")] {
+            notes.update(cx, |n, cx| n.add(line, 1, None, cx));
+            let id = notes.read_with(cx, |n, _| n.ids()[line].clone());
+            notes.update(cx, |n, cx| n.edited(&id, text.into(), cx));
+        }
+        other.update(cx, |n, cx| n.add(0, 1, None, cx));
+        let id = other.read_with(cx, |n, _| n.ids()[0].clone());
+        other.update(cx, |n, cx| n.edited(&id, "kept".into(), cx));
+
+        notes.update_in(cx, |n, window, cx| n.confirm_clear_all(window, cx));
+        cx.run_until_parked();
+        cx.simulate_prompt_answer("Cancel");
+        cx.run_until_parked();
+        assert_eq!(notes.read_with(cx, |n, _| n.texts()), ["one", "two"]);
+
+        notes.update_in(cx, |n, window, cx| n.confirm_clear_all(window, cx));
+        cx.run_until_parked();
+        cx.simulate_prompt_answer("Delete");
+        cx.run_until_parked();
+        assert!(notes.read_with(cx, |n, _| n.ids().is_empty()));
+        assert!(notes.read_with(cx, |n, _| n.spans().is_empty()));
+        assert_eq!(other.read_with(cx, |n, _| n.texts()), ["kept"]);
+
+        // With no notes there is nothing to ask.
+        notes.update_in(cx, |n, window, cx| n.confirm_clear_all(window, cx));
+        cx.run_until_parked();
+        assert!(!cx.has_pending_prompt());
     }
 }
