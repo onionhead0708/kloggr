@@ -195,6 +195,10 @@ pub struct Search {
     /// the arrow keys go through the results. Not in klogg (klogg issue
     /// #171), off by default.
     pub focus_results: bool,
+    /// Search in all open files (#11) opens a new results tab in each other
+    /// file, so their searches stay; off: it replaces each tab's current
+    /// search. Not in klogg, on by default.
+    pub all_files_new_tab: bool,
     /// Highlight the search pattern's matches in the text (klogg:
     /// `regexpType.mainHighlight`, off there; on in kloggr).
     pub highlight_matches: bool,
@@ -249,6 +253,7 @@ impl Default for Search {
             boolean: false,
             auto_refresh: false,
             focus_results: false,
+            all_files_new_tab: true,
             highlight_matches: true,
             highlight_color: None,
             quickfind_incremental: true,
@@ -591,6 +596,7 @@ mod tests {
         // Not in klogg (issue #63).
         assert!(o.general.run_restored_searches);
         assert!(o.general.new_matches_title_mark && o.general.new_matches_attention);
+        assert!(o.search.all_files_new_tab);
         assert!(!o.view.mark_lines && o.view.mark_color.is_none());
         assert!(o.view.selection_color.is_none());
         assert!(o.view.view_background.is_none() && o.view.view_foreground.is_none());

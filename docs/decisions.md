@@ -26,6 +26,7 @@ changes, and say in the new one which entry it replaces.
 
 <!-- The list below is generated from docs/decisions/: don't edit it by hand. -->
 
+- [20261231-133809](decisions/20261231-133809-search-in-all-open-files.md) Search in all open files
 - [20261231-132922](decisions/20261231-132922-search-within-results.md) Search within results
 - [20261231-131322](decisions/20261231-131322-export-result-and-the-search-count-in-the-status-bar.md) Export result and the search count in the status bar
 - [20261231-130342](decisions/20261231-130342-new-matches-badge-title-mark-and-attention.md) New matches: a red tab dot, a status bar badge, a title mark and a request for attention
