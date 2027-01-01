@@ -15,6 +15,7 @@ use gpui::{
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::checkbox::Checkbox;
 use gpui_component::input::{Input, InputState, Textarea, TextareaState};
+use gpui_component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_component::{ActiveTheme, Disableable, Sizable, WindowExt, h_flex, v_flex};
 use kloggr_core::searches::{PredefinedFilter, Searches};
 
@@ -126,6 +127,7 @@ pub fn save_as_filter(pattern: String, regex: bool, window: &mut Window, cx: &mu
                     name,
                     pattern: pattern.clone(),
                     regex,
+                    group: String::new(),
                 };
                 SavedSearches::update(cx, |s| s.filters.push(filter));
             }))
@@ -158,6 +160,8 @@ fn ok_cancel(id: &'static str, ok: impl Fn(&mut Window, &mut App) + 'static) -> 
 /// One row of the predefined filters dialog.
 struct FilterRow {
     name: Entity<InputState>,
+    /// Its group in the Filters drop-down (#22), empty for none.
+    group: Entity<InputState>,
     pattern: Entity<InputState>,
     regex: bool,
 }
@@ -172,8 +176,9 @@ pub enum ImportMode {
 }
 
 /// klogg: `PredefinedFiltersDialog` (Tools > Predefined filters…): a table
-/// of name, pattern and "regex"; add, remove, move up and down, import and
-/// export klogg `.conf` files.
+/// of name, group (kloggr only, #22), pattern and "regex"; add, remove, move
+/// up and down, sort by group, import and export klogg `.conf` files (all
+/// the filters, or one group).
 pub struct FiltersEditor {
     rows: Vec<FilterRow>,
     /// The result of the last import or export.
@@ -208,6 +213,7 @@ impl FiltersEditor {
         };
         self.rows.push(FilterRow {
             name: input(f.name, tr!("Name"), window, cx),
+            group: input(f.group, tr!("None"), window, cx),
             pattern: input(f.pattern, tr!("Pattern"), window, cx),
             regex: f.regex,
         });
@@ -215,15 +221,41 @@ impl FiltersEditor {
 
     /// The filters as edited; rows without a name or pattern are dropped.
     pub fn filters(&self, cx: &App) -> Vec<PredefinedFilter> {
+        self.all_rows(cx)
+            .into_iter()
+            .filter(|f| !f.name.is_empty() && !f.pattern.is_empty())
+            .collect()
+    }
+
+    /// Every row, empty or not.
+    fn all_rows(&self, cx: &App) -> Vec<PredefinedFilter> {
         self.rows
             .iter()
             .map(|r| PredefinedFilter {
                 name: r.name.read(cx).value().trim().to_owned(),
                 pattern: r.pattern.read(cx).value().to_string(),
                 regex: r.regex,
+                group: r.group.read(cx).value().trim().to_owned(),
             })
-            .filter(|f| !f.name.is_empty() && !f.pattern.is_empty())
             .collect()
+    }
+
+    /// The groups of the filters, in the order of the Filters drop-down.
+    fn groups(&self, cx: &App) -> Vec<String> {
+        let (_, groups) = kloggr_core::searches::filter_groups(&self.filters(cx));
+        groups.into_iter().map(|(g, _)| g).collect()
+    }
+
+    /// Puts the rows in the order of the Filters drop-down: those without a
+    /// group, then each group together (#22). The order within each stays.
+    pub fn sort_by_group(&mut self, cx: &mut Context<Self>) {
+        let (single, groups) = kloggr_core::searches::filter_groups(&self.all_rows(cx));
+        let order = single
+            .into_iter()
+            .chain(groups.into_iter().flat_map(|(_, members)| members));
+        let mut rows: Vec<Option<FilterRow>> = self.rows.drain(..).map(Some).collect();
+        self.rows = order.filter_map(|i| rows[i].take()).collect();
+        cx.notify();
     }
 
     pub fn add(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -232,6 +264,7 @@ impl FiltersEditor {
                 name: String::new(),
                 pattern: String::new(),
                 regex: true,
+                group: String::new(),
             },
             window,
             cx,
@@ -356,25 +389,35 @@ impl FiltersEditor {
         cx.notify();
     }
 
-    fn export(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Asks where to export the filters: all of them, or those of `group`.
+    fn export(&mut self, group: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
         let dir = std::env::home_dir().unwrap_or_default();
-        let path = cx.prompt_for_new_path(&dir, Some("filters.conf"));
+        let name = match &group {
+            Some(group) => format!("{}.conf", file_stem(group)),
+            None => "filters.conf".to_owned(),
+        };
+        let path = cx.prompt_for_new_path(&dir, Some(&name));
         cx.spawn_in(window, async move |this, cx| {
             let Ok(Ok(Some(path))) = path.await else {
                 return;
             };
-            this.update(cx, |this, cx| this.export_to(path, cx)).ok();
+            this.update(cx, |this, cx| this.export_to(path, group.as_deref(), cx))
+                .ok();
         })
         .detach();
     }
 
-    /// Writes the rows as a klogg `.conf` file (klogg adds the extension if
-    /// missing).
-    pub fn export_to(&mut self, mut path: PathBuf, cx: &mut Context<Self>) {
+    /// Writes the rows, or only those of `group`, as a klogg `.conf` file
+    /// (klogg adds the extension if missing).
+    pub fn export_to(&mut self, mut path: PathBuf, group: Option<&str>, cx: &mut Context<Self>) {
         if path.extension().is_none_or(|e| e != "conf") {
             path.as_mut_os_string().push(".conf");
         }
-        let text = kloggr_core::searches::export_klogg_filters(&self.filters(cx));
+        let mut filters = self.filters(cx);
+        if let Some(group) = group {
+            filters.retain(|f| f.group == group);
+        }
+        let text = kloggr_core::searches::export_klogg_filters(&filters);
         self.message = Some(match std::fs::write(&path, text) {
             Ok(()) => tr!("Exported to {file}", file = path.display()).to_string(),
             Err(e) => format!("{}: {e}", path.display()),
@@ -388,16 +431,59 @@ impl FiltersEditor {
     }
 }
 
+/// The widths of the Name and Group columns of the filters dialog.
+const NAME_WIDTH: gpui::Pixels = px(170.);
+const GROUP_WIDTH: gpui::Pixels = px(120.);
+
+impl FiltersEditor {
+    /// Export…: with groups, a drop-down to export all the filters or one
+    /// group (#22).
+    fn export_button(&self, groups: Vec<String>, cx: &mut Context<Self>) -> impl IntoElement {
+        let button = Button::new("filter-export").label(tr!("Export…")).small();
+        if groups.is_empty() {
+            return button
+                .on_click(cx.listener(|this, _, window, cx| this.export(None, window, cx)))
+                .into_any_element();
+        }
+        let this = cx.entity().downgrade();
+        button
+            .dropdown_caret(true)
+            .dropdown_menu(move |mut menu, _, _| {
+                let export = |group: Option<String>| {
+                    let this = this.clone();
+                    move |_: &gpui::ClickEvent, window: &mut Window, cx: &mut App| {
+                        let group = group.clone();
+                        this.update(cx, |this, cx| this.export(group, window, cx))
+                            .ok();
+                    }
+                };
+                menu = menu
+                    .item(PopupMenuItem::new(tr!("All filters…")).on_click(export(None)))
+                    .separator();
+                for group in &groups {
+                    menu = menu.item(
+                        PopupMenuItem::new(tr!("Group \"{group}\"…", group = group))
+                            .on_click(export(Some(group.clone()))),
+                    );
+                }
+                menu
+            })
+            .into_any_element()
+    }
+}
+
 impl Render for FiltersEditor {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let (border, muted) = (cx.theme().border, cx.theme().muted_foreground);
         let n = self.rows.len();
+        let groups = self.groups(cx);
         let rows = self.rows.iter().enumerate().map(|(i, row)| {
             let id = |what: &str| SharedString::from(format!("filter-{what}-{i}"));
             h_flex()
                 .gap_2()
                 .py_0p5()
-                .child(div().w(px(180.)).child(Input::new(&row.name).small()))
+                .child(div().w(NAME_WIDTH).child(Input::new(&row.name).small()))
+                .child(div().w(GROUP_WIDTH).child(Input::new(&row.group).small()))
                 .child(div().flex_1().child(Input::new(&row.pattern).small()))
                 .child(
                     Checkbox::new(id("regex"))
@@ -464,7 +550,8 @@ impl Render for FiltersEditor {
                             .gap_2()
                             .text_sm()
                             .text_color(muted)
-                            .child(div().w(px(180.)).child(tr!("Name")))
+                            .child(div().w(NAME_WIDTH).child(tr!("Name")))
+                            .child(div().w(GROUP_WIDTH).child(tr!("Group")))
                             .child(div().flex_1().child(tr!("Pattern"))),
                     )
                     .child(
@@ -492,17 +579,20 @@ impl Render for FiltersEditor {
                             .on_click(cx.listener(|this, _, window, cx| this.add(window, cx))),
                     )
                     .child(
+                        Button::new("filter-sort")
+                            .label(tr!("Sort by group"))
+                            .small()
+                            .tooltip(tr!("Put the filters of each group together"))
+                            .disabled(groups.is_empty())
+                            .on_click(cx.listener(|this, _, _, cx| this.sort_by_group(cx))),
+                    )
+                    .child(
                         Button::new("filter-import")
                             .label(tr!("Import…"))
                             .small()
                             .on_click(cx.listener(|this, _, window, cx| this.import(window, cx))),
                     )
-                    .child(
-                        Button::new("filter-export")
-                            .label(tr!("Export…"))
-                            .small()
-                            .on_click(cx.listener(|this, _, window, cx| this.export(window, cx))),
-                    )
+                    .child(self.export_button(groups, cx))
                     .child(
                         div()
                             .flex_1()
@@ -542,13 +632,43 @@ pub fn edit_filters(window: &mut Window, cx: &mut App) {
     window.open_dialog(cx, move |dialog, _, _| {
         dialog
             .title(tr!("Predefined filters"))
-            .w(px(760.))
+            .w(px(860.))
             .child(editor.clone())
     });
 }
 
+/// A group's name as a file name: the characters Windows forbids in a file
+/// name (and `/` elsewhere), and control characters, become `_`; trailing
+/// dots and spaces go, which Windows drops.
+fn file_stem(group: &str) -> String {
+    let stem: String = group
+        .chars()
+        .map(|c| {
+            if matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') || c.is_control() {
+                '_'
+            } else {
+                c
+            }
+        })
+        .collect();
+    let stem = stem.trim_end_matches(['.', ' ']);
+    if stem.is_empty() {
+        "filters".to_owned()
+    } else {
+        stem.to_owned()
+    }
+}
 #[cfg(test)]
 mod tests {
+    /// Export's default file name for a group.
+    #[test]
+    fn group_file_names() {
+        assert_eq!(super::file_stem("Network"), "Network");
+        assert_eq!(super::file_stem("a/b\\c: d*?\"<>|"), "a_b_c_ d______");
+        assert_eq!(super::file_stem("dots. "), "dots");
+        assert_eq!(super::file_stem("..."), "filters");
+    }
+
     use super::*;
     use gpui::{TestAppContext, VisualTestContext};
 
@@ -558,11 +678,20 @@ mod tests {
             gpui_component::init(cx);
             SavedSearches::init(None, cx);
             SavedSearches::update(cx, |s| {
-                s.filters = vec![PredefinedFilter {
-                    name: "Errors".into(),
-                    pattern: "ERROR|FATAL".into(),
-                    regex: true,
-                }]
+                s.filters = vec![
+                    PredefinedFilter {
+                        name: "Errors".into(),
+                        pattern: "ERROR|FATAL".into(),
+                        regex: true,
+                        group: String::new(),
+                    },
+                    PredefinedFilter {
+                        name: "Timeouts".into(),
+                        pattern: "timed out".into(),
+                        regex: false,
+                        group: "Network".into(),
+                    },
+                ]
             });
         });
         let (editor, cx): (Entity<FiltersEditor>, &mut VisualTestContext) =
@@ -570,11 +699,24 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("kloggr-filters-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
 
-        // Export adds klogg's extension.
-        editor.update(cx, |e, cx| e.export_to(dir.join("mine"), cx));
+        // Export adds klogg's extension; the group goes in a key of its own.
+        editor.update(cx, |e, cx| e.export_to(dir.join("mine"), None, cx));
         let exported = dir.join("mine.conf");
         let text = std::fs::read_to_string(&exported).unwrap();
         assert!(text.starts_with("[PredefinedFiltersCollection]"));
+        assert!(text.contains("filters\\2\\group=Network"), "{text}");
+        assert!(text.contains("filters\\size=2"), "{text}");
+
+        // One group only (#22), and importing it keeps the group.
+        let network = dir.join("network.conf");
+        editor.update(cx, |e, cx| {
+            e.export_to(network.clone(), Some("Network"), cx)
+        });
+        let text = std::fs::read_to_string(&network).unwrap();
+        assert!(text.contains("filters\\size=1"), "{text}");
+        let imported = kloggr_core::searches::import_klogg_filters(&text).unwrap();
+        assert_eq!(imported[0].name, "Timeouts");
+        assert_eq!(imported[0].group, "Network");
 
         // Replace replaces the rows (klogg does too); OK would keep them.
         let other = dir.join("other.conf");
@@ -593,7 +735,8 @@ mod tests {
             [PredefinedFilter {
                 name: "Warn".into(),
                 pattern: "WARN".into(),
-                regex: false
+                regex: false,
+                group: String::new(),
             }]
         );
         assert!(cx.update(|_, cx| SavedSearches::get(cx).filters[0].name == "Errors"));
@@ -606,7 +749,7 @@ mod tests {
         });
         let filters = editor.read_with(cx, |e, cx| e.filters(cx));
         let names: Vec<&str> = filters.iter().map(|f| f.name.as_str()).collect();
-        assert_eq!(names, ["Warn", "Errors"]);
+        assert_eq!(names, ["Warn", "Errors", "Timeouts"]);
         let message = editor.read_with(cx, |e, _| e.message.clone().unwrap());
         assert!(message.starts_with("Added 0 filter(s)"), "{message}");
         assert!(message.ends_with("1 already in the list"), "{message}");
@@ -622,6 +765,42 @@ mod tests {
         let message = editor.read_with(cx, |e, _| e.message.clone().unwrap());
         assert!(message.contains("mine.txt"), "{message}");
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Sort by group puts each group together, in the order of the Filters
+    /// drop-down, keeping the order within each (#22).
+    #[gpui::test]
+    fn sort_by_group(cx: &mut TestAppContext) {
+        let filter = |name: &str, group: &str| PredefinedFilter {
+            name: name.into(),
+            pattern: name.into(),
+            regex: true,
+            group: group.into(),
+        };
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            SavedSearches::init(None, cx);
+            SavedSearches::update(cx, |s| {
+                s.filters = vec![
+                    filter("DNS", "Network"),
+                    filter("Errors", ""),
+                    filter("Slow SQL", "Database"),
+                    filter("Timeouts", "Network"),
+                    filter("Warnings", ""),
+                ]
+            });
+        });
+        let (editor, cx): (Entity<FiltersEditor>, &mut VisualTestContext) =
+            cx.add_window_view(FiltersEditor::new);
+        editor.update(cx, |e, cx| {
+            assert_eq!(e.groups(cx), ["Network", "Database"]);
+            e.sort_by_group(cx);
+            let names: Vec<String> = e.filters(cx).into_iter().map(|f| f.name).collect();
+            assert_eq!(names, ["Errors", "Warnings", "DNS", "Timeouts", "Slow SQL"]);
+            e.apply(cx);
+        });
+        let saved = cx.update(|_, cx| SavedSearches::get(cx).filters);
+        assert_eq!(saved[2].group, "Network");
     }
 
     /// Add focuses the new row's name (issue #92).

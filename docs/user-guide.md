@@ -66,6 +66,15 @@ the search results out:
 - **Export selection to clipboard** and **Export selection to file…** take
   only the selected lines; their labels say how many ("(7 lines)"). They are
   greyed while nothing is selected.
+- **HTML with the colours:** in the save dialog of either *to file* item,
+  give the file a name ending in `.html` (or `.htm`). kloggr then writes a
+  web page with the colours you see: highlighters, color labels, line
+  colours and ANSI colours, on the view's text and background colours. It
+  has no line numbers. Open it in a browser or attach it to a ticket. Any
+  other name saves the lines as text. The next save suggests the type you
+  chose last. The same works for **Save to file** in the main view's
+  right-click menu. Lines longer than 256 KiB are written without colours,
+  as the view shows them.
 
 A pattern with an error turns the search box's border red, and the status
 line says what is wrong (hover over it for the whole message).
@@ -248,9 +257,25 @@ results tab of the file, and are not saved with the file or the session.
 ### Whole records
 
 Many logs write one event over several lines: a line starting with a date,
-then lines without one, such as a stack trace. Tick **Whole records**, after
-the context fields, and each match shows its whole *record* in the filtered
-view: from the line starting with a date to the next such line.
+then lines without one, such as a stack trace. Click the **Whole records**
+button (a bracket around lines, before Aa in the search bar) and each match
+shows its whole *record* in the filtered view: from the line starting with a
+date to the next such line.
+
+The first click opens a small window under the button:
+
+```
+ Record starts with (regex)   [^\d{4}-\d\d-\d\d[ T]\d\d:\d\d    ]
+ Longest record (lines)       [1000 ]
+ ☐ Use as default                        [Cancel] [Show records]
+```
+
+**Show records** (or Enter) turns it on and searches again; **Cancel** (or
+Esc) changes nothing. A pattern that isn't a valid regular expression, or a
+count out of range, gets a red border and Show records can't be clicked.
+While it is on, the button's tooltip shows the record start in use; a click
+turns it off at once, and a right-click opens the window again to change the
+values.
 
 ```
 2026-12-30 11:02:44,120 ERROR [worker-2] Order 4471 failed      ● the match
@@ -266,8 +291,11 @@ and the status bar adds how many lines the results show ("1 match found
 (4 lines)"); the match count counts the matching lines only. While following
 a file, new lines that continue the last record are added to it.
 
-- **Options > General > Record start** is the regular expression a record's
-  first line matches. The default, `^\d{4}-\d\d-\d\d[ T]\d\d:\d\d`, is
+- **Record starts with** is the regular expression a record's first line
+  matches. The window starts from the values used last in this run, or from
+  **Options > General > Record start** and **Longest record**, which keep
+  the defaults; tick **Use as default** to save the values there. The
+  default, `^\d{4}-\d\d-\d\d[ T]\d\d:\d\d`, is
   a line starting with a date such as `2026-12-30 11:02` or
   `2026-12-30T11:02`. For other logs, for example: `^\[\d{4}-\d\d-\d\d`
   for `[2026-12-30 …]`, `^[A-Z][a-z]{2} [ \d]\d \d\d:` for syslog's
@@ -279,9 +307,9 @@ a file, new lines that continue the last record are added to it.
 - The search pattern still matches one line at a time: `Exception.*deadlock`
   doesn't match across the lines of a record (search either word), and
   highlighters colour line by line.
-- The box applies to every results tab of the file and starts from
+- The button applies to every results tab of the file and starts from
   **Options > General > Whole records**, off by default; like the context
-  fields, it is not saved with the file.
+  fields, it and its values are not saved with the file.
 
 The search pattern's matches are highlighted in light blue in both views
 (quick find's in yellow); **Options > General > Match highlight colour**
@@ -382,15 +410,23 @@ over a line's margin in the filtered view flashes its place in the overview.
 ### Predefined filters
 
 **Tools > Predefined Filters…** edits filters you use often. Each has a name,
-a pattern, and whether the pattern is a regular expression; **Add** adds a row
-and puts the cursor in its name. The arrow buttons move a filter up or down,
-the bin removes it. **Import…** and
-**Export…** read and write klogg's filter files (`.conf`). When the list
+an optional group, a pattern, and whether the pattern is a regular expression;
+**Add** adds a row and puts the cursor in its name. The arrow buttons move a
+filter up or down, the bin removes it, and **Sort by group** puts the filters
+of each group together. **Import…** and
+**Export…** read and write klogg's filter files (`.conf`). With groups,
+**Export…** offers all the filters or a single group, to share a "Network"
+group with your team, say. A filter's group is saved in the file too: kloggr
+reads it back, and klogg ignores it. When the list
 isn't empty, an import asks whether to **add** the imported filters to it
 (those whose pattern is already there are skipped) or to **replace** it; OK
 keeps the result. Checking filters
 in the **Filters** drop-down builds the search from them; several checked
-filters are combined with "or". With **Boolean** on, a filter whose pattern is
+filters are combined with "or". Filters without a group come first, then a
+submenu for each group with its filters. **All of "Network"**, at the top of a
+group's submenu, checks all its filters, or unchecks them when they are all
+checked; the submenu's title shows how many are checked, such as
+**Network (2/3)**. With **Boolean** on, a filter whose pattern is
 itself a boolean combination, such as `"error" and not("timeout")`, is used as
 it is, in parentheses; other filters are put in quotes.
 
@@ -810,7 +846,7 @@ it. Ctrl+N adds a tab; the text of the current tab has the keyboard focus.
   **As text** searches the codes. Highlighters and color labels are drawn
   over the ANSI colours, and a highlighter that colours the whole line
   replaces them. Save to file still copies the file's bytes, codes
-  included. UTF-16 files keep their codes.
+  included (saved as HTML, the page has the colours shown instead). UTF-16 files keep their codes.
 
   **Control characters** other than tabs, such as the SOH that separates
   the fields of FIX messages, are drawn as `␁` (a Unicode control

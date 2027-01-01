@@ -222,6 +222,31 @@ pub struct LineHighlights {
     pub spans: Spans,
 }
 
+/// The colours of a line of text, as the log view draws them: the
+/// highlighters, the ANSI colours under them (#44; `ansi` gives them, in
+/// bytes of `text`, only when no whole-line highlighter matched, since
+/// one replaces them), then the color labels over both.
+pub fn color_line(
+    text: &str,
+    highlighters: &CompiledSet,
+    labels: &CompiledSet,
+    ansi: Option<impl FnOnce() -> Vec<Span>>,
+) -> LineHighlights {
+    let mut found = highlighters.match_line(text);
+    if let Some(ansi) = ansi
+        && found.line.is_none()
+    {
+        let mut spans = Spans::new();
+        spans.extend(ansi());
+        if !spans.is_empty() {
+            spans.extend(std::mem::take(&mut found.spans).into_vec());
+            found.spans = spans;
+        }
+    }
+    labels.add_matches(text, &mut found.spans);
+    found
+}
+
 /// Compiled highlighters, applied in order.
 #[derive(Debug, Clone, Default)]
 pub struct CompiledSet {
