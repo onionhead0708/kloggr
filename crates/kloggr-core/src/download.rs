@@ -69,17 +69,14 @@ pub fn file_name(url: &str) -> String {
     }
 }
 
-/// Downloads `url` into `dir`, reporting the bytes received and the total
-/// size if the server tells it, and stopping once `cancel` is set. Returns
-/// the file's path: `dir/<name>`, or `dir/<stem>-2.<ext>`… if taken.
-pub fn download(
-    url: &str,
-    dir: &Path,
-    cancel: &AtomicBool,
-    mut progress: impl FnMut(u64, Option<u64>),
-) -> Result<PathBuf, DownloadError> {
-    let url = parse_url(url).ok_or_else(|| DownloadError::BadUrl(url.to_owned()))?;
-    let agent: ureq::Agent = ureq::Agent::config_builder()
+pub(crate) const USER_AGENT: &str = concat!("kloggr/", env!("CARGO_PKG_VERSION"));
+
+/// The agent of every download: the system's certificate verifier, and
+/// timeouts for a stalled connection only. With `status_as_error` false,
+/// 4xx and 5xx answers are returned as responses (for `416`, #74).
+pub(crate) fn agent(status_as_error: bool) -> ureq::Agent {
+    ureq::Agent::config_builder()
+        .http_status_as_error(status_as_error)
         .timeout_connect(Some(Duration::from_secs(30)))
         .timeout_recv_response(Some(Duration::from_secs(60)))
         // Large files take long: only a stalled transfer is an error.
@@ -90,10 +87,61 @@ pub fn download(
                 .build(),
         )
         .build()
-        .into();
-    let response = agent
+        .into()
+}
+
+/// `url` as it may be shown or logged: without its user name and password
+/// (`https://user:pass@host/…`), query (`?sig=…`) and fragment, which can
+/// hold credentials (#74).
+pub fn shown_url(url: &str) -> String {
+    let url = url.trim();
+    let url = url.split(['?', '#']).next().unwrap_or(url);
+    let Some((scheme, rest)) = url.split_once("://") else {
+        return url.to_owned();
+    };
+    let (authority, path) = rest.split_at(rest.find('/').unwrap_or(rest.len()));
+    let host = authority
+        .rsplit_once('@')
+        .map_or(authority, |(_, host)| host);
+    format!("{scheme}://{host}{path}")
+}
+
+/// `error` about `url` as text, with the parts of `url` that
+/// [`shown_url`] hides taken out, should the error quote it.
+pub fn describe(error: &DownloadError, url: &str) -> String {
+    let mut text = error.to_string();
+    let url = url.trim();
+    let shown = shown_url(url);
+    if url != shown {
+        text = text.replace(url, &shown);
+        let hidden = [
+            url.split_once('?').map(|(_, q)| q),
+            url.split_once('#').map(|(_, f)| f),
+            url.split_once("://")
+                .and_then(|(_, rest)| rest.split('/').next())
+                .and_then(|authority| authority.rsplit_once('@'))
+                .map(|(userinfo, _)| userinfo),
+        ];
+        for part in hidden.into_iter().flatten().filter(|p| !p.is_empty()) {
+            text = text.replace(part, "…");
+        }
+    }
+    text
+}
+
+/// Downloads `url` into `dir`, reporting the bytes received and the total
+/// size if the server tells it, and stopping once `cancel` is set. Returns
+/// the file's path: `dir/<name>`, or `dir/<stem>-2.<ext>`… if taken.
+pub fn download(
+    url: &str,
+    dir: &Path,
+    cancel: &AtomicBool,
+    mut progress: impl FnMut(u64, Option<u64>),
+) -> Result<PathBuf, DownloadError> {
+    let url = parse_url(url).ok_or_else(|| DownloadError::BadUrl(url.to_owned()))?;
+    let response = agent(true)
         .get(&url)
-        .header("User-Agent", concat!("kloggr/", env!("CARGO_PKG_VERSION")))
+        .header("User-Agent", USER_AGENT)
         .call()?;
     let total = response
         .headers()
@@ -135,7 +183,7 @@ pub fn download(
 }
 
 /// `dir/name`, or `dir/stem-2.ext`, `-3`… if taken.
-fn free_path(dir: &Path, name: &str) -> PathBuf {
+pub(crate) fn free_path(dir: &Path, name: &str) -> PathBuf {
     let first = dir.join(name);
     if !first.exists() {
         return first;
@@ -171,6 +219,31 @@ mod tests {
         assert_eq!(parse_url("https://"), None);
         assert_eq!(parse_url("two words"), None);
         assert_eq!(parse_url(""), None);
+    }
+
+    #[test]
+    fn shown_urls_hide_credentials() {
+        assert_eq!(
+            shown_url("https://user:secret@h.example:8443/logs/app.log?sig=abc#x"),
+            "https://h.example:8443/logs/app.log"
+        );
+        assert_eq!(shown_url("https://h/a.log"), "https://h/a.log");
+        assert_eq!(shown_url("https://u@h"), "https://h");
+        assert_eq!(shown_url("h/a.log?t=1"), "h/a.log");
+        let url = "https://user:secret@h/a.log?sig=abc";
+        let error = DownloadError::BadUrl(url.to_owned());
+        let text = describe(&error, url);
+        assert!(
+            !text.contains("secret") && !text.contains("sig=abc"),
+            "{text}"
+        );
+        assert!(text.contains("https://h/a.log"), "{text}");
+        let error = DownloadError::BadUrl("user:secret and abc".into());
+        let text = describe(&error, url);
+        assert!(
+            !text.contains("secret") && !text.contains("sig=abc"),
+            "{text}"
+        );
     }
 
     #[test]

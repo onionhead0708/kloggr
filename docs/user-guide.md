@@ -105,6 +105,8 @@ line says what is wrong (hover over it for the whole message).
   the clipboard is offered; **Open** stays disabled until the text is a URL)
   and opens it. The status line shows the
   progress; Esc cancels. Compressed downloads are extracted like local ones.
+  See **Files from URLs** below for following a URL and downloading only its
+  end.
 
 - **File > Open Last ▸ Last 10 MB… / 100 MB… / 1024 MB…** opens only the
   end of a file (see below). The sizes are set in **Options > File > Open
@@ -186,6 +188,38 @@ tar, also compressed) by extracting them to a temporary folder. When an
 archive holds several files, a list lets you choose which ones to open. The
 extracted files are removed when kloggr closes. **Options > File** sets
 whether kloggr extracts them, and whether it asks first.
+
+### Files from URLs
+
+**File > Open from URL…** asks for the URL, and:
+
+- **Follow (keep fetching new data)** keeps the file up to date after it is
+  downloaded. Every few seconds (**Options > File > Files from URLs: check
+  every**, 5 s by default) kloggr asks the server only for what was added,
+  and the new lines appear as in a followed local file. If the file on the
+  server was truncated, rewritten or rotated, kloggr downloads it again; the
+  marks and search results go, as when a local file is rotated. A server
+  that can't send parts of files (most can) would need the whole file each
+  time: kloggr stops following it instead, and says so in the status line.
+  A URL that keeps sending, such as a live log stream (Azure App Service's
+  `logstream`, for example), opens at once and grows as the lines arrive.
+- **Download: Whole file / Last 10 MB / …** downloads only the end of a large
+  file (the sizes of **File > Open Last**), from its first whole line. A
+  server that can't send parts sends the whole file, and the status line
+  says so.
+
+The status line says where the file came from and what kloggr is doing:
+`app.log — 6.1 MB — … — following https://logs.example.com/app.log,
+checked at 10:21:05`. **View > Reload** (F5) downloads a followed file again,
+or connects to a stream again when it has ended. Closing the tab stops
+following.
+
+A user name and password in the URL (`https://user:password@host/…`) are
+sent to the server, and a token in it (`?sig=…`) is kept. The URL is never
+saved: the tab is temporary, like any download, and the status line,
+tooltips and log file show it without the user name, password and the part
+after `?`. Sites that need other headers or a login page aren't supported:
+read them with `curl … | kloggr -` (see **Getting started**).
 
 ### Encodings
 

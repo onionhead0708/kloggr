@@ -391,6 +391,11 @@ pub struct File {
     /// klogg: `filewatch.pollingIntervalMs`, 2000 there; 1000 in kloggr
     /// (`docs/decisions.md`).
     pub poll_interval_ms: u32,
+    /// How often a file followed from a URL is checked for new data, in
+    /// seconds (#74; not in klogg). Longer than
+    /// [`poll_interval_ms`](Self::poll_interval_ms): each check is a request
+    /// to a web server.
+    pub remote_check_interval_s: u32,
     /// The encoding of files opened for the first time, by name; `None`:
     /// detected (klogg: `defaultView.encodingMib`, "Auto").
     pub default_encoding: Option<String>,
@@ -426,6 +431,12 @@ pub const QUICKFIND_COUNT_LIMITS: std::ops::RangeInclusive<u64> = 1..=1_000_000_
 /// `PollIntervalMax`).
 pub const POLL_INTERVAL_MS: std::ops::RangeInclusive<u32> = 10..=3_600_000;
 
+/// Remote check intervals allowed, in seconds (#74).
+pub const REMOTE_CHECK_INTERVAL_S: std::ops::RangeInclusive<u32> = 1..=3600;
+
+/// The default remote check interval (#74).
+pub const DEFAULT_REMOTE_CHECK_INTERVAL_S: u32 = 5;
+
 /// The default polling interval: half klogg's 2 s, so that a log on a share
 /// shows new lines within a second. Checking is a `stat` and, if the file
 /// grew, reading the new part.
@@ -441,6 +452,7 @@ impl Default for File {
             native_watch: true,
             poll: cfg!(windows),
             poll_interval_ms: DEFAULT_POLL_INTERVAL_MS,
+            remote_check_interval_s: DEFAULT_REMOTE_CHECK_INTERVAL_S,
             default_encoding: None,
             editor: None,
             open_last_mb: OPEN_LAST_MB.to_vec(),
@@ -604,6 +616,7 @@ mod tests {
         // Not klogg's 2000 ms (`docs/decisions.md`).
         assert_eq!(o.file.poll_interval_ms, 1000);
         assert!(POLL_INTERVAL_MS.contains(&o.file.poll_interval_ms));
+        assert_eq!(o.file.remote_check_interval_s, 5);
         assert!(o.view.tab_close_buttons && !o.general.tabs_mru);
         // Not in klogg (issue #63).
         assert!(o.general.run_restored_searches);
