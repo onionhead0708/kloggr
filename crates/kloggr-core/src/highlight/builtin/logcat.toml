@@ -1,0 +1,54 @@
+# Built-in highlighter set: Android logcat in its default "threadtime"
+# format, "12-31 10:00:01.120  412  413 I ActivityManager: text": the time,
+# the process and thread ids, the priority and the tag. Turned on for files
+# named logcat…; by hand for others.
+name = "Android logcat"
+file_patterns = ["**/logcat*"]
+
+[[highlighters]]
+pattern = '^\d{2}-\d{2} \d{2}:\d{2}:\d{2}\.\d{3}'
+match_only = true
+fore_color = "#000000"
+back_color = "#cfe8cf"
+
+[[highlighters]]
+pattern = '^\S+ \S+ +(\d+) +(\d+) [VDIWEFA] '
+match_only = true
+fore_color = "#000000"
+back_color = "#e6d5ff"
+
+[[highlighters]]
+pattern = '^\S+ \S+ +\d+ +\d+ ([FA]) '
+match_only = true
+fore_color = "#ffffff"
+back_color = "#b00020"
+
+[[highlighters]]
+pattern = '^\S+ \S+ +\d+ +\d+ (E) '
+match_only = true
+fore_color = "#000000"
+back_color = "#ff9e9e"
+
+[[highlighters]]
+pattern = '^\S+ \S+ +\d+ +\d+ (W) '
+match_only = true
+fore_color = "#000000"
+back_color = "#ffd88a"
+
+[[highlighters]]
+pattern = '^\S+ \S+ +\d+ +\d+ (I) '
+match_only = true
+fore_color = "#000000"
+back_color = "#a8e0ff"
+
+[[highlighters]]
+pattern = '^\S+ \S+ +\d+ +\d+ ([DV]) '
+match_only = true
+fore_color = "#000000"
+back_color = "#d8d8d8"
+
+[[highlighters]]
+pattern = '^\S+ \S+ +\d+ +\d+ [VDIWEFA] (.*?) *: '
+match_only = true
+fore_color = "#000000"
+back_color = "#ffe8a1"
