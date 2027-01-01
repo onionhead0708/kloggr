@@ -308,7 +308,8 @@ impl Notes {
     /// Deletes every note of the file (#167), as if each was deleted:
     /// those with text are kept as deleted, so that a merge with notes
     /// another kloggr saved doesn't bring them back.
-    pub fn clear_all(&mut self, cx: &mut Context<Self>) {
+    #[cfg(test)]
+    pub(crate) fn clear_all(&mut self, cx: &mut Context<Self>) {
         let ids: Vec<String> = self.items.iter().map(|i| i.note.id.clone()).collect();
         self.clear(&ids, cx);
     }
