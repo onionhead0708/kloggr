@@ -343,7 +343,9 @@ impl Crawler {
             Start::Whole => return None,
             Start::LastBytes(_) => skipped(),
             Start::At { .. } => match self.part.hidden_lines {
-                Some(h) => tr!("{count} lines hidden", count = grouped(h)).to_string(),
+                // "Not shown", kept apart from the lines hidden by a
+                // pattern (#10).
+                Some(h) => tr!("{count} earlier lines not shown", count = grouped(h)).to_string(),
                 None => skipped(),
             },
         })
@@ -370,9 +372,8 @@ impl Crawler {
             .to_string(),
             Start::At { .. } => match self.part.hidden_lines {
                 Some(h) => tr!(
-                    "showing from line {line} ({count} lines hidden)",
-                    line = grouped(h + 1),
-                    count = grouped(h)
+                    "showing from line {line} (earlier lines not shown)",
+                    line = grouped(h + 1)
                 )
                 .to_string(),
                 None => tr!(
