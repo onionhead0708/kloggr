@@ -50,6 +50,7 @@ use crate::highlighters::{
 use crate::highlighters_dialog;
 use crate::options_dialog;
 use crate::preferences::Preferences;
+use crate::remote;
 use crate::shortcuts::Shortcut;
 use crate::switcher;
 use crate::{log_view, part, quick_find};
@@ -421,7 +422,10 @@ enum ExtractEvent {
 enum DownloadEvent {
     /// Bytes received, and the size if known.
     Progress(u64, Option<u64>),
-    Done(Result<PathBuf, download::DownloadError>),
+    /// The file can be shown (#74: a stream as soon as it starts).
+    Ready { path: PathBuf, whole: bool },
+    /// The download failed, or was cancelled, before the file was ready.
+    Failed(download::DownloadError),
 }
 
 enum IndexEvent {
@@ -791,6 +795,7 @@ impl Workspace {
         cx.observe_global::<Preferences>(|this, cx| {
             let shown = Preferences::get(cx).file.recent_files;
             this.session.recent_files.set_shown(shown);
+            remote::update_intervals(cx);
             this.update_menus(cx);
         })
         .detach();
@@ -1375,10 +1380,28 @@ impl Workspace {
     /// Downloads `url` to the temporary folder, with progress in the status
     /// line, then opens it like any file (klogg: `openRemoteFile`). Stop
     /// (Esc) cancels it.
+    #[cfg(test)]
     fn open_url(&mut self, url: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_url_with(url, remote::Choice::default(), window, cx);
+    }
+
+    /// [`open_url`](Self::open_url), following the file or only its end as
+    /// the dialog chose (#74; `kloggr_core::remote`).
+    fn open_url_with(
+        &mut self,
+        url: String,
+        choice: remote::Choice,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(url) = download::parse_url(&url) else {
-            self.error =
-                Some(tr!("{url} is not an http or https URL", url = url.trim()).to_string());
+            self.error = Some(
+                tr!(
+                    "{url} is not an http or https URL",
+                    url = download::shown_url(&url)
+                )
+                .to_string(),
+            );
             cx.notify();
             return;
         };
@@ -1386,27 +1409,67 @@ impl Workspace {
         self.download_cancel.store(true, Ordering::Relaxed);
         let cancel = Arc::new(AtomicBool::new(false));
         self.download_cancel = cancel.clone();
+        let control = Arc::new(kloggr_core::remote::Control::new(
+            cancel,
+            remote::interval(cx),
+        ));
+        let pending = remote::Pending::new(&url, control.clone());
+        let shown = pending.shown.clone();
+        let state = pending.state.clone();
         let dir = Self::temp_root().join("downloads");
         let (tx, rx) = async_channel::unbounded();
         let thread_url = url.clone();
+        let fetch = choice.fetch();
         background::spawn_blocking(
             "kloggr-download",
             move || {
                 let mut last = None;
-                let result = download::download(&thread_url, &dir, &cancel, |got, total| {
-                    // One event per percent, or per MiB without a size.
-                    let step = total.map_or(got >> 20, |t| got * 100 / t.max(1));
-                    if last.replace(step) != Some(step) {
-                        tx.send_blocking(DownloadEvent::Progress(got, total)).ok();
+                let started =
+                    kloggr_core::remote::start(&thread_url, &dir, fetch, &control, |got, total| {
+                        // One event per percent, or per MiB without a size.
+                        let step = total.map_or(got >> 20, |t| got * 100 / t.max(1));
+                        if last.replace(step) != Some(step) {
+                            tx.send_blocking(DownloadEvent::Progress(got, total)).ok();
+                        }
+                    });
+                let started = match started {
+                    Ok(started) => started,
+                    Err(e) => {
+                        tx.send_blocking(DownloadEvent::Failed(e)).ok();
+                        return;
                     }
-                });
-                tx.send_blocking(DownloadEvent::Done(result)).ok();
+                };
+                // A window closed (or Esc) meanwhile: nothing to follow.
+                if let Some(follower) = started.follower.filter(|_| !control.cancelled()) {
+                    let streaming = started.streaming;
+                    let ready = kloggr_core::remote::Event::Ready {
+                        path: started.path.clone(),
+                        streaming,
+                        whole: started.whole,
+                    };
+                    remote::apply(&state, &ready, streaming);
+                    // Its own thread, also in tests: it runs until the tab
+                    // closes, and only writes the state the windows read.
+                    std::thread::Builder::new()
+                        .name("kloggr-follow-url".into())
+                        .spawn(move || {
+                            follower.run(&control, |event| remote::apply(&state, &event, streaming))
+                        })
+                        .expect("failed to spawn a worker thread");
+                }
+                tx.send_blocking(DownloadEvent::Ready {
+                    path: started.path,
+                    whole: started.whole,
+                })
+                .ok();
             },
             cx,
         );
-        self.downloading = Some(tr!("Downloading {url}…", url = url).to_string());
+        remote::refresh_windows_on_changes(cx);
+        self.downloading = Some(tr!("Downloading {url}…", url = shown).to_string());
         self.error = None;
         cx.notify();
+        let mut pending = Some(pending);
         self._download = Some(cx.spawn_in(window, async move |this, cx| {
             while let Ok(event) = rx.recv().await {
                 let alive = this.update_in(cx, |this, window, cx| {
@@ -1417,23 +1480,57 @@ impl Workspace {
                                 None => archives::human_size(got).to_string(),
                             };
                             this.downloading = Some(
-                                tr!("Downloading {url}… {done}", url = url, done = done)
+                                tr!("Downloading {url}… {done}", url = shown, done = done)
                                     .to_string(),
                             );
                         }
-                        DownloadEvent::Done(result) => {
+                        DownloadEvent::Ready { path, whole } => {
                             this.downloading = None;
-                            match result {
-                                Ok(path) => this.open(path, window, cx),
-                                Err(download::DownloadError::Cancelled) => {}
-                                // klogg: a message box with the error.
-                                Err(e) => {
-                                    this.error = Some(
-                                        tr!("Cannot download {url}: {error}", url = url, error = e)
-                                            .to_string(),
-                                    )
+                            // From now on the tab stops it, not Esc or the
+                            // next download.
+                            this.download_cancel = Arc::default();
+                            let path = std::fs::canonicalize(&path).unwrap_or(path);
+                            let Some(pending) = pending.take() else {
+                                return;
+                            };
+                            let options = &Preferences::get(cx).file;
+                            let archive = options.extract_archives
+                                && archive::kind(&path).is_ok_and(|k| !k.is_plain());
+                            if archive {
+                                // Extracted: there is nothing to follow.
+                                pending.control.cancel.store(true, Ordering::Relaxed);
+                                this.open(path, window, cx);
+                            } else {
+                                pending.register(&path, whole, cx);
+                                if choice.follow {
+                                    let how = crate::OpenHow {
+                                        follow: true,
+                                        last_mb: None,
+                                    };
+                                    this.open_following(path.clone(), how, window, cx);
+                                } else {
+                                    this.open(path.clone(), window, cx);
+                                }
+                                // Not opened: no tab stops it.
+                                if !this.tabs.iter().any(|t| t.path == path) {
+                                    remote::stop(&path, cx);
                                 }
                             }
+                        }
+                        DownloadEvent::Failed(download::DownloadError::Cancelled) => {
+                            this.downloading = None;
+                        }
+                        // klogg: a message box with the error.
+                        DownloadEvent::Failed(e) => {
+                            this.downloading = None;
+                            this.error = Some(
+                                tr!(
+                                    "Cannot download {url}: {error}",
+                                    url = shown,
+                                    error = download::describe(&e, &url)
+                                )
+                                .to_string(),
+                            );
                         }
                     }
                     cx.notify();
@@ -2093,8 +2190,14 @@ impl Workspace {
     }
 
     fn released(&mut self, cx: &mut App) {
-        // A window closed while others stay open: its captures go too.
+        // A window closed while others stay open: its captures go too, and
+        // its files from URLs stop following (#74).
         self.release_captures(cx);
+        // A download still running: a follower would outlive the window.
+        self.download_cancel.store(true, Ordering::Relaxed);
+        for tab in &self.tabs {
+            remote::stop(&tab.path, cx);
+        }
         let quitting = cx.try_global::<MainWindows>().is_some_and(|w| w.quitting);
         let id = self.id;
         cx.default_global::<MainWindows>()
@@ -2422,6 +2525,9 @@ impl Workspace {
             return;
         };
         self.remove_tab(index, window, cx);
+        // A file from a URL stops following (#74); not in `remove_tab`: a
+        // tab moved to another window keeps following.
+        remote::stop(&path, cx);
         // Closing standard input's tab ends the input (#71): the copy stops
         // when its capture is gone, which closes the pipe. Here, not in
         // `remove_tab`: a tab moved to another window keeps its input.
@@ -2669,6 +2775,13 @@ impl Workspace {
     /// View > Reload (klogg: `MainWindow::reload`): indexes the current
     /// file again, keeping its marks. Ignored while it is first indexed.
     fn reload(&mut self, cx: &mut Context<Self>) {
+        // A file followed from a URL is downloaded again (#74); its
+        // replacement is then indexed again like a rotated file.
+        if let Some(tab) = self.tabs.get(self.active)
+            && remote::reload(&tab.path, cx)
+        {
+            return;
+        }
         if let Some(crawler) = self.crawler().cloned() {
             crawler.update(cx, |c, cx| c.reload_file(cx));
         }
@@ -2830,13 +2943,35 @@ impl Workspace {
             .map_or_else(String::new, |t| t.status.clone())
     }
 
-    /// The full path of the file the status line is about, for its tooltip.
-    fn status_path(&self) -> Option<SharedString> {
+    /// The status line, with what a file from a URL is doing (#74).
+    fn status_text(&self, cx: &App) -> String {
+        let status = self.status();
+        if self.error.is_some() || self.extracting.is_some() || self.downloading.is_some() {
+            return status;
+        }
+        let remote = self
+            .tabs
+            .get(self.active)
+            .and_then(|t| remote::status(&t.path, cx));
+        match remote {
+            Some(remote) => format!("{status} — {remote}"),
+            None => status,
+        }
+    }
+
+    /// The full path of the file the status line is about, for its tooltip;
+    /// after the URL it came from (without its credentials, #74).
+    fn status_path(&self, cx: &App) -> Option<SharedString> {
         if self.error.is_some() || self.extracting.is_some() || self.downloading.is_some() {
             return None;
         }
         let tab = self.tabs.get(self.active)?;
-        Some(tab.path.display().to_string().into())
+        let path = tab.path.display().to_string();
+        // The URL's state may be cut off in the status line.
+        Some(match remote::status(&tab.path, cx) {
+            Some(state) => format!("{state}\n{path}").into(),
+            None => path.into(),
+        })
     }
 
     /// How long ago the current file changed, while under a day (klogg
@@ -2915,17 +3050,13 @@ impl Workspace {
             .filter(|t| download::parse_url(t).is_some())
             .map(|t| t.trim().to_owned())
             .unwrap_or_default();
-        self.prompt_text(
-            Prompt {
-                title: tr!("Open from URL"),
-                label: tr!("URL to download"),
-                placeholder: Some("https://example.com/app.log".into()),
-                ok: tr!("Open"),
-                // Open waits for something that looks like a URL (issue #111).
-                accept: |text| download::parse_url(text).is_some(),
-            },
+        let this = cx.entity().downgrade();
+        remote::open_dialog(
             initial,
-            |ws, url, window, cx| ws.open_url(url, window, cx),
+            move |url, choice, window, cx| {
+                this.update(cx, |ws, cx| ws.open_url_with(url, choice, window, cx))
+                    .ok();
+            },
             window,
             cx,
         );
@@ -3618,8 +3749,8 @@ impl Render for Workspace {
                             .flex_1()
                             .min_w_0()
                             .truncate()
-                            .child(self.status())
-                            .when_some(self.status_path(), |status, path| {
+                            .child(self.status_text(cx))
+                            .when_some(self.status_path(cx), |status, path| {
                                 status.tooltip(move |window, cx| {
                                     Tooltip::new(path.clone()).build(window, cx)
                                 })
@@ -3749,7 +3880,7 @@ fn geometry_of(window: &Window) -> WindowGeometry {
 
 /// "1  app.log — /var/log" (klogg numbers recent files 1..9, then a, b, …).
 /// "100 MB", "1024 MB": Open Last's sizes.
-fn mb_text(mb: u32) -> String {
+pub(crate) fn mb_text(mb: u32) -> String {
     format!("{mb} MB")
 }
 
@@ -4923,6 +5054,218 @@ mod tests {
         let _ = std::fs::remove_dir_all(Workspace::temp_root());
     }
 
+    /// Serves `body` to every request, honouring `Range: bytes=N-` and
+    /// `bytes=-N` (#74); `body` can change meanwhile.
+    fn serve_ranges(body: Arc<std::sync::Mutex<Vec<u8>>>) -> String {
+        serve_ranges_counted(body).0
+    }
+
+    /// [`serve_ranges`], with the number of requests received.
+    fn serve_ranges_counted(
+        body: Arc<std::sync::Mutex<Vec<u8>>>,
+    ) -> (String, Arc<std::sync::atomic::AtomicUsize>) {
+        use std::io::{BufRead, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counted = hits.clone();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { return };
+                counted.fetch_add(1, Ordering::Relaxed);
+                let mut reader = std::io::BufReader::new(stream.try_clone().unwrap());
+                let mut line = String::new();
+                let mut range = None;
+                while reader.read_line(&mut line).unwrap_or(0) > 2 {
+                    if let Some(r) = line.to_ascii_lowercase().strip_prefix("range: bytes=") {
+                        range = Some(r.trim().to_owned());
+                    }
+                    line.clear();
+                }
+                let body = body.lock().unwrap().clone();
+                let len = body.len();
+                let from = range.and_then(|r| {
+                    let (a, b) = r.split_once('-')?;
+                    Some(if a.is_empty() {
+                        len.saturating_sub(b.parse().ok()?)
+                    } else {
+                        a.parse().ok()?
+                    })
+                });
+                let (head, part) = match from {
+                    None => (
+                        format!("HTTP/1.1 200 OK\r\nContent-Length: {len}\r\n"),
+                        &body[..],
+                    ),
+                    Some(f) if f >= len => (
+                        format!(
+                            "HTTP/1.1 416 No\r\nContent-Range: bytes */{len}\r\nContent-Length: 0\r\n"
+                        ),
+                        &[][..],
+                    ),
+                    Some(f) => (
+                        format!(
+                            "HTTP/1.1 206 Partial\r\nContent-Range: bytes {f}-{}/{len}\r\nContent-Length: {}\r\n",
+                            len - 1,
+                            len - f
+                        ),
+                        &body[f..],
+                    ),
+                };
+                let _ = stream.write_all(format!("{head}Connection: close\r\n\r\n").as_bytes());
+                let _ = stream.write_all(part);
+            }
+        });
+        (format!("http://127.0.0.1:{port}"), hits)
+    }
+
+    /// #74: Open from URL with Follow shows what the server adds to the
+    /// file; the status line names the URL without its credentials; F5
+    /// downloads it again; closing the tab stops following.
+    #[gpui::test]
+    fn follow_a_file_from_a_url(cx: &mut TestAppContext) {
+        let fx = Fixture::new("url-follow");
+        let (ws, cx) = workspace(cx, fx.config());
+        cx.update(|_, cx| {
+            let mut o = Preferences::get(cx).clone();
+            o.file.remote_check_interval_s = 1;
+            o.file.poll = true;
+            o.file.poll_interval_ms = 50;
+            Preferences::set(o, None, cx);
+        });
+        let body = Arc::new(std::sync::Mutex::new(b"one\ntwo\n".to_vec()));
+        let server = serve_ranges(body.clone());
+        let url = format!(
+            "{}/logs/remote.log?sig=abc",
+            server.replace("http://", "http://user:secret@")
+        );
+        // The dialog's last choice: Follow.
+        cx.update(|_, cx| {
+            cx.set_global(remote::Choice {
+                follow: true,
+                last_mb: None,
+            })
+        });
+        cx.write_to_clipboard(ClipboardItem::new_string(url.clone()));
+        cx.dispatch_action(OpenUrl);
+        cx.run_until_parked();
+        cx.simulate_keystrokes("enter");
+        assert_eq!(wait_indexed(&ws, cx), 2);
+        let path = ws.read_with(cx, |ws, _| ws.tabs[0].path.clone());
+        assert!(Workspace::is_temporary(&path));
+        assert!(ws.read_with(cx, |ws, cx| ws.crawler().unwrap().read(cx).following));
+        let status = ws.read_with(cx, |ws, cx| ws.status_text(cx));
+        let shown = format!("{server}/logs/remote.log");
+        assert!(status.contains(&format!("following {shown}")), "{status}");
+        assert!(
+            !status.contains("secret") && !status.contains("sig="),
+            "{status}"
+        );
+        let tooltip = ws.read_with(cx, |ws, cx| ws.status_path(cx)).unwrap();
+        assert!(
+            tooltip.starts_with(&format!("following {shown}")) && !tooltip.contains("secret"),
+            "{tooltip}"
+        );
+
+        // New lines on the server arrive; the file's watcher (which tests
+        // don't run) would then report the change.
+        let changed = ws.read_with(cx, |ws, cx| {
+            ws.tabs[0].crawler.read(cx).watch.changed.clone().unwrap()
+        });
+        let lines_are = |n: usize, cx: &mut VisualTestContext| {
+            changed.try_send(()).ok();
+            ws.read_with(cx, |ws, cx| {
+                ws.crawler()
+                    .and_then(|c| c.read(cx).log().map(LogFile::line_count))
+                    == Some(n)
+            })
+        };
+        body.lock().unwrap().extend_from_slice(b"three\nfour\n");
+        wait_until(cx, |cx| lines_are(4, cx));
+        wait_until(cx, |cx| {
+            ws.read_with(cx, |ws, cx| ws.status_text(cx).contains("checked at"))
+        });
+
+        // F5 downloads it again: a rewritten file replaces the copy.
+        *body.lock().unwrap() = b"new\n".to_vec();
+        cx.dispatch_action(Reload);
+        wait_until(cx, |_| std::fs::read(&path).unwrap_or_default() == b"new\n");
+        wait_until(cx, |cx| lines_are(1, cx));
+
+        // Closing the tab stops following.
+        ws.update_in(cx, |ws, window, cx| ws.close_tab(0, window, cx));
+        cx.run_until_parked();
+        assert!(cx.update(|_, cx| remote::status(&path, cx).is_none()));
+        let _ = std::fs::remove_dir_all(Workspace::temp_root());
+    }
+
+    /// #74: a window closed while its Follow download runs leaves nothing
+    /// polling the URL.
+    #[gpui::test]
+    fn a_closed_window_stops_its_url_download(cx: &mut TestAppContext) {
+        let fx = Fixture::new("url-closed");
+        let (ws, cx) = workspace(cx, fx.config());
+        cx.update(|_, cx| {
+            let mut o = Preferences::get(cx).clone();
+            o.file.remote_check_interval_s = 1;
+            Preferences::set(o, None, cx);
+        });
+        let body = Arc::new(std::sync::Mutex::new(b"one\ntwo\n".to_vec()));
+        let (server, hits) = serve_ranges_counted(body);
+        let choice = remote::Choice {
+            follow: true,
+            last_mb: None,
+        };
+        ws.update_in(cx, |ws, window, cx| {
+            ws.open_url_with(format!("{server}/a.log"), choice, window, cx);
+            ws.released(cx);
+        });
+        let start = std::time::Instant::now();
+        while start.elapsed() < std::time::Duration::from_millis(2500) {
+            cx.run_until_parked();
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        assert!(hits.load(Ordering::Relaxed) <= 1, "{hits:?}");
+        assert!(ws.read_with(cx, |ws, _| ws.tabs.is_empty()));
+        let _ = std::fs::remove_dir_all(Workspace::temp_root());
+    }
+
+    /// #74: without Follow, the status line still names the URL; only the
+    /// end of the file can be downloaded.
+    #[gpui::test]
+    fn open_the_end_of_a_url(cx: &mut TestAppContext) {
+        let fx = Fixture::new("url-last");
+        let (ws, cx) = workspace(cx, fx.config());
+        let lines: Vec<u8> = (0..300_000)
+            .flat_map(|i| format!("line {i}\n").into_bytes())
+            .collect();
+        let total = lines.len();
+        let body = Arc::new(std::sync::Mutex::new(lines));
+        let url = format!("{}/big.log", serve_ranges(body));
+        let choice = remote::Choice {
+            follow: false,
+            last_mb: Some(1),
+        };
+        ws.update_in(cx, |ws, window, cx| {
+            ws.open_url_with(url.clone(), choice, window, cx)
+        });
+        let count = wait_indexed(&ws, cx);
+        let path = ws.read_with(cx, |ws, _| ws.tabs[0].path.clone());
+        let copy = std::fs::read(&path).unwrap();
+        assert!(
+            copy.len() <= 1 << 20 && copy.len() < total,
+            "{}",
+            copy.len()
+        );
+        assert!(copy.starts_with(b"line "), "a whole first line");
+        assert_eq!(count, copy.iter().filter(|&&b| b == b'\n').count());
+        let status = ws.read_with(cx, |ws, cx| ws.status_text(cx));
+        assert!(status.contains(&format!("from {url}")), "{status}");
+        // Not followed: F5 reads the copy again.
+        cx.update(|_, cx| assert!(!remote::reload(&path, cx)));
+        let _ = std::fs::remove_dir_all(Workspace::temp_root());
+    }
+
     /// #66: a tab moved to a new window, then to another existing window,
     /// keeps its marks, its notes (saved, and a temporary tab's in
     /// memory), its color labels and its name, and isn't indexed again.
@@ -5868,7 +6211,7 @@ mod tests {
         let dir = path.parent().unwrap().display().to_string();
         assert!(!status.contains(&dir), "{status}");
         assert_eq!(
-            ws.read_with(cx, |ws, _| ws.status_path()),
+            ws.read_with(cx, |ws, cx| ws.status_path(cx)),
             Some(path.display().to_string().into())
         );
     }

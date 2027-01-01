@@ -81,6 +81,7 @@ pub struct OptionsEditor {
     font_size: Entity<InputState>,
     recent_files: Entity<InputState>,
     poll_interval: Entity<InputState>,
+    remote_interval: Entity<InputState>,
     open_last: Entity<InputState>,
     notes_days: Entity<InputState>,
     editor: Entity<InputState>,
@@ -168,6 +169,12 @@ impl OptionsEditor {
         );
         let recent_files = input(options.file.recent_files.to_string(), "", window, cx);
         let poll_interval = input(options.file.poll_interval_ms.to_string(), "", window, cx);
+        let remote_interval = input(
+            options.file.remote_check_interval_s.to_string(),
+            "",
+            window,
+            cx,
+        );
         let notes_days = input(options.file.notes_keep_days.to_string(), "", window, cx);
         let open_last = input(
             options
@@ -296,6 +303,7 @@ impl OptionsEditor {
             font_size,
             recent_files,
             poll_interval,
+            remote_interval,
             open_last,
             notes_days,
             editor,
@@ -449,6 +457,20 @@ impl OptionsEditor {
                 return Err(tr!(
                     "Polling interval: \"{value}\" is not a number of milliseconds from {min} to {max}",
                     value = interval,
+                    min = range.start(),
+                    max = range.end(),
+                )
+                .to_string());
+            }
+        };
+        let remote = text(&self.remote_interval);
+        o.file.remote_check_interval_s = match remote.parse::<u32>() {
+            Ok(s) if kloggr_core::options::REMOTE_CHECK_INTERVAL_S.contains(&s) => s,
+            _ => {
+                let range = kloggr_core::options::REMOTE_CHECK_INTERVAL_S;
+                return Err(tr!(
+                    "Remote check interval: \"{value}\" is not a number of seconds from {min} to {max}",
+                    value = remote,
                     min = range.start(),
                     max = range.end(),
                 )
@@ -1228,6 +1250,13 @@ impl OptionsEditor {
                                 .disabled(off(o).poll_interval),
                         ),
                     ),
+            )
+            // Not in klogg (#74): files followed from File > Open from URL.
+            .child(
+                h_flex()
+                    .gap_2()
+                    .child(div().text_sm().child(tr!("Files from URLs: check every (s)")))
+                    .child(div().w(px(96.)).child(Input::new(&self.remote_interval).small())),
             )
     }
 

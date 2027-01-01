@@ -9,6 +9,7 @@
 //! - [`text`]: display text: tab expansion, long-line windowing (klogg: `untabify`)
 //! - [`editor`]: the external editor command of Open in Editor
 //! - [`download`]: downloading a file from a URL (klogg: `Downloader`)
+//! - [`remote`]: following a file opened from a URL (#74)
 //! - [`digits`]: the number typed before a view command (klogg: `DigitsBuffer`)
 //! - [`selection`]: line / range / portion selection (klogg: `Selection`)
 //! - [`viewport`]: scroll position in lines and columns
@@ -49,6 +50,7 @@ pub mod notes;
 pub mod options;
 mod qt_ini;
 pub mod raw_path;
+pub mod remote;
 pub mod scratch;
 pub mod search;
 pub mod searches;

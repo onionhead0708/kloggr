@@ -391,6 +391,11 @@ pub struct File {
     /// klogg: `filewatch.pollingIntervalMs`, 2000 there; 1000 in kloggr
     /// (`docs/decisions.md`).
     pub poll_interval_ms: u32,
+    /// How often a file followed from a URL is checked for new data, in
+    /// seconds (#74; not in klogg). Longer than
+    /// [`poll_interval_ms`](Self::poll_interval_ms): each check is a request
+    /// to a web server.
+    pub remote_check_interval_s: u32,
     /// The encoding of files opened for the first time, by name; `None`:
     /// detected (klogg: `defaultView.encodingMib`, "Auto").
     pub default_encoding: Option<String>,
@@ -426,6 +431,12 @@ pub const QUICKFIND_COUNT_LIMITS: std::ops::RangeInclusive<u64> = 1..=1_000_000_
 /// `PollIntervalMax`).
 pub const POLL_INTERVAL_MS: std::ops::RangeInclusive<u32> = 10..=3_600_000;
 
+/// Remote check intervals allowed, in seconds (#74).
+pub const REMOTE_CHECK_INTERVAL_S: std::ops::RangeInclusive<u32> = 1..=3600;
+
+/// The default remote check interval (#74).
+pub const DEFAULT_REMOTE_CHECK_INTERVAL_S: u32 = 5;
+
 /// The default polling interval: half klogg's 2 s, so that a log on a share
 /// shows new lines within a second. Checking is a `stat` and, if the file
 /// grew, reading the new part.
@@ -441,6 +452,7 @@ impl Default for File {
             native_watch: true,
             poll: cfg!(windows),
             poll_interval_ms: DEFAULT_POLL_INTERVAL_MS,
+            remote_check_interval_s: DEFAULT_REMOTE_CHECK_INTERVAL_S,
             default_encoding: None,
             editor: None,
             open_last_mb: OPEN_LAST_MB.to_vec(),
@@ -535,6 +547,15 @@ impl Options {
             .recent_files
             .clamp(1, settings::MAX_RECENT_FILES);
         options.file.notes_keep_days = options.file.notes_keep_days.min(NOTES_KEEP_DAYS_MAX);
+        // A hand-edited 0 would check (or send requests) without a pause.
+        options.file.poll_interval_ms = options
+            .file
+            .poll_interval_ms
+            .clamp(*POLL_INTERVAL_MS.start(), *POLL_INTERVAL_MS.end());
+        options.file.remote_check_interval_s = options.file.remote_check_interval_s.clamp(
+            *REMOTE_CHECK_INTERVAL_S.start(),
+            *REMOTE_CHECK_INTERVAL_S.end(),
+        );
         let sizes = &mut options.file.open_last_mb;
         sizes.retain(|n| OPEN_LAST_MB_RANGE.contains(n));
         sizes.sort_unstable();
@@ -604,6 +625,7 @@ mod tests {
         // Not klogg's 2000 ms (`docs/decisions.md`).
         assert_eq!(o.file.poll_interval_ms, 1000);
         assert!(POLL_INTERVAL_MS.contains(&o.file.poll_interval_ms));
+        assert_eq!(o.file.remote_check_interval_s, 5);
         assert!(o.view.tab_close_buttons && !o.general.tabs_mru);
         // Not in klogg (issue #63).
         assert!(o.general.run_restored_searches);
@@ -667,6 +689,20 @@ mod tests {
         assert_eq!(o.view.font_family, None);
         assert_eq!(o.file.editor, None);
         assert!(!o.search.regex && o.search.match_case);
+        for (poll, remote, want) in [(0, 0, (10, 1)), (u32::MAX, 100_000, (3_600_000, 3600))] {
+            std::fs::write(
+                dir.join(OPTIONS_FILE),
+                format!(
+                    "version = 1\n[file]\npoll_interval_ms = {poll}\nremote_check_interval_s = {remote}\n"
+                ),
+            )
+            .unwrap();
+            let o = Options::load(&dir);
+            assert_eq!(
+                (o.file.poll_interval_ms, o.file.remote_check_interval_s),
+                want
+            );
+        }
         std::fs::write(dir.join(OPTIONS_FILE), "version = 3\n").unwrap();
         assert_eq!(Options::load(&dir), Options::default());
         let _ = std::fs::remove_dir_all(&dir);
