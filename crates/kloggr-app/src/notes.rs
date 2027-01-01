@@ -309,11 +309,23 @@ impl Notes {
     /// those with text are kept as deleted, so that a merge with notes
     /// another kloggr saved doesn't bring them back.
     pub fn clear_all(&mut self, cx: &mut Context<Self>) {
-        if self.items.is_empty() {
+        let ids: Vec<String> = self.items.iter().map(|i| i.note.id.clone()).collect();
+        self.clear(&ids, cx);
+    }
+
+    /// Deletes the notes `ids`, as [`clear_all`](Self::clear_all) does: those
+    /// counted when Clear all asked, not notes that came since (from another
+    /// tab or another kloggr).
+    fn clear(&mut self, ids: &[String], cx: &mut Context<Self>) {
+        if self.items.is_empty() || ids.is_empty() {
             return;
         }
         let now = notes::now_ms();
-        for item in self.items.drain(..) {
+        let (gone, kept): (Vec<Item>, Vec<Item>) = std::mem::take(&mut self.items)
+            .into_iter()
+            .partition(|i| ids.contains(&i.note.id));
+        self.items = kept;
+        for item in gone {
             let mut note = item.note;
             if !note.text.trim().is_empty() {
                 note.deleted = true;
@@ -321,8 +333,20 @@ impl Notes {
                 self.deleted.push(note);
             }
         }
-        self.selected = None;
-        self.focus_next = None;
+        if self
+            .selected
+            .as_ref()
+            .is_some_and(|s| !self.items.iter().any(|i| i.note.id == s.as_ref()))
+        {
+            self.selected = None;
+        }
+        if self
+            .focus_next
+            .as_ref()
+            .is_some_and(|s| !self.items.iter().any(|i| i.note.id == s.as_ref()))
+        {
+            self.focus_next = None;
+        }
         self.schedule_save(cx);
         self.share(cx);
         cx.emit(NotesEvent::Changed);
@@ -331,7 +355,9 @@ impl Notes {
 
     /// Asks first, then deletes every note of the file (#167).
     fn confirm_clear_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let count = self.items.len();
+        // The notes counted are the ones deleted, whatever comes meanwhile.
+        let ids: Vec<String> = self.items.iter().map(|i| i.note.id.clone()).collect();
+        let count = ids.len();
         if count == 0 {
             return;
         }
@@ -350,7 +376,7 @@ impl Notes {
         );
         cx.spawn_in(window, async move |this, cx| {
             if answer.await == Ok(1) {
-                this.update(cx, |this, cx| this.clear_all(cx)).ok();
+                this.update(cx, |this, cx| this.clear(&ids, cx)).ok();
             }
         })
         .detach();
@@ -1085,8 +1111,15 @@ mod tests {
 
         notes.update_in(cx, |n, window, cx| n.confirm_clear_all(window, cx));
         cx.run_until_parked();
+        // A note made while it asks (as from another tab) isn't counted, so
+        // it stays.
+        notes.update(cx, |n, cx| n.add(2, 1, None, cx));
+        let late = notes.read_with(cx, |n, _| n.ids()[2].clone());
+        notes.update(cx, |n, cx| n.edited(&late, "late".into(), cx));
         cx.simulate_prompt_answer("Delete");
         cx.run_until_parked();
+        assert_eq!(notes.read_with(cx, |n, _| n.texts()), ["late"]);
+        notes.update(cx, |n, cx| n.clear_all(cx));
         assert!(notes.read_with(cx, |n, _| n.ids().is_empty()));
         assert!(notes.read_with(cx, |n, _| n.spans().is_empty()));
         assert_eq!(other.read_with(cx, |n, _| n.texts()), ["kept"]);
