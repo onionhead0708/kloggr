@@ -439,6 +439,39 @@ is replaced.
 the file still has and running the last search again. **View > Stop** (Esc)
 stops a search; while a file is loading, it closes the tab.
 
+### Watch list
+
+**Tools > Watch List…** keeps patterns that kloggr checks in the lines
+added to the open files, whether they are followed or not, and what to do
+when one matches. Each row has:
+
+| Column | Meaning |
+|---|---|
+| On | The watch is checked |
+| Pattern, Regex, Aa | The text to find: plain text unless Regex is ticked; Aa is case sensitive |
+| Files | Which files it applies to: empty for all, or globs separated by `;`, such as `*payments*.log`. A glob without `/` is matched against the file name, one with `/` against the whole path |
+| Stop follow | Follow stops, with the first matching line selected in the main view |
+| Mark line | The matching lines get a mark (at most 10,000 per file until kloggr restarts) |
+| Mark tab | The red tab dot, the **● N new matches** badge and the title mark, as for new search matches above |
+| Notify | A desktop notification with the file, the watch and the line. The next match of the same watch in the same file replaces it, with "+N more". Clicking it shows the line in its tab |
+
+When a watch matches, the status bar also says *Watch "ERROR" matched line
+9912*; click it to show the line. Only new lines are checked, never a file
+as it is opened, and not again on **View > Reload**. A file that is
+rotated or rewritten is new content: it is checked once from its start
+after it is indexed again. A last line still without its line feed is
+checked when it is complete.
+
+The list is the same for every file and window, saved in `watch.toml` in
+the configuration folder; **Import…** adds the watches of a file written
+by **Export…** that aren't in the list yet. To pause it for one file,
+untick **Watch this file** in the tab's right-click menu; the lines added
+while it is paused are not checked later. The session remembers it.
+
+On macOS, the first notification asks for permission, and notifications
+only appear for the installed app, not `cargo run`. On Linux they need a
+notification service, which the usual desktops have.
+
 ## Selecting and copying
 
 Click and drag to select text, Shift+click to extend, double-click to select

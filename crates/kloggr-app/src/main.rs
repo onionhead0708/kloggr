@@ -30,6 +30,7 @@ mod settings_bundle;
 mod shortcuts;
 mod switcher;
 mod update_check;
+mod watch_list;
 mod workspace;
 
 use std::path::PathBuf;
@@ -137,6 +138,11 @@ fn main() {
         preferences::Preferences::apply_style(None, cx);
         highlighters::Highlighters::init(config_dir.clone(), cx);
         saved_searches::SavedSearches::init(config_dir.clone(), cx);
+        watch_list::WatchLists::init(config_dir.clone(), cx);
+        // The watch list's notifications (#30): Windows needs the id, the
+        // others show the name.
+        cx.set_app_identity("io.github.onionhead0708.kloggr", "kloggr");
+        workspace::handle_watch_notifications(cx);
         // klogg: the last session's windows, then the files given in
         // the first one. Files given start a new session (unless -s).
         let load_last = preferences::Preferences::get(cx).general.load_last_session;

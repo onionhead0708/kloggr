@@ -347,6 +347,20 @@ pub enum CrawlerEvent {
     OpenFile(std::path::PathBuf),
     /// Search in all open files (#11): run this tab's search in the others.
     SearchAllFiles(AllFilesSearch),
+    /// A watch of the watch list with Notify matched new lines (#30).
+    WatchNotify(WatchNotice),
+}
+
+/// A desktop notification asked by the watch list (#30).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WatchNotice {
+    /// The watch's index in the list.
+    pub(crate) watch: usize,
+    /// The last matching line, and its text.
+    pub(crate) line: usize,
+    pub(crate) text: String,
+    /// Lines matched.
+    pub(crate) count: usize,
 }
 
 /// The search that Search in all open files runs in each tab (#11).
@@ -397,6 +411,19 @@ pub struct Crawler {
     /// Other files are open in the window: Search in all open files can
     /// run (#11; set by the workspace).
     pub(crate) other_files: bool,
+    /// The watch list (#30 part 2): lines before this one have been
+    /// checked, or were there when the file was opened.
+    pub(crate) watched_to: usize,
+    /// The file was replaced on disk (rotated): once indexed again, it is
+    /// checked from its start.
+    pub(crate) watch_rotated: bool,
+    /// The tab's "Watch this file", saved in the session.
+    pub(crate) watch_this_file: bool,
+    /// Lines the watch list marked in this file, at most
+    /// `watch_list::MAX_MARKS`.
+    pub(crate) watch_marks: usize,
+    /// The last match of the watch list, in the status bar until clicked.
+    pub(crate) watch_message: Option<(String, usize)>,
     searching: bool,
     /// When the running search started, for the log.
     search_started: std::time::Instant,
@@ -629,6 +656,11 @@ impl Crawler {
             within: Vec::new(),
             within_lines: None,
             other_files: false,
+            watched_to: 0,
+            watch_rotated: false,
+            watch_this_file: true,
+            watch_marks: 0,
+            watch_message: None,
             searching: false,
             search_started: std::time::Instant::now(),
             current_line: 0,
@@ -718,6 +750,8 @@ impl Crawler {
         if let (Some(pattern), Some(_)) = (self.last_pattern.clone(), &self.log) {
             self.run(pattern, cx);
         }
+        // The watch list only checks the lines added from now on.
+        self.watched_to = self.log.as_deref().map_or(0, crate::follow::complete_lines);
         self.show_part_header(cx);
         self.update_notes(cx);
         self.start_watching(cx);
@@ -900,6 +934,7 @@ impl Crawler {
                 .map(|(line, color)| ColoredLine { line, color })
                 .collect(),
             part: self.saved_part(),
+            watch_paused: !self.watch_this_file,
         }
     }
 
@@ -924,6 +959,7 @@ impl Crawler {
             self.filtered_height = height as f32;
         }
         self.set_follow(context.follow, cx);
+        self.watch_this_file = !context.watch_paused;
         self.set_highlighter_sets(context.highlighter_sets, cx);
         self.color_lines =
             ColorLines::from_pairs(context.color_lines.iter().map(|c| (c.line, c.color)));
