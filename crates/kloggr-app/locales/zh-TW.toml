@@ -650,6 +650,7 @@ name = "繁體中文 (draft)"
 "changed {count} s ago" = "{count} 秒前變更"  # new
 "detected as {encoding}" = "偵測為 {encoding}"  # klogg
 "displayed as {encoding}" = "顯示為 {encoding}"  # klogg
+"downloading {url} again… {done}" = "正在重新下載 {url}… {done}"  # new
 "e.g. **/nginx/*.log; /var/log/syslog*" = "例如 **/nginx/*.log; /var/log/syslog*"  # new
 "every line shown (Ctrl+H hides them)" = "顯示所有行（Ctrl+H 隱藏）"  # new
 "finding the lines to hide…" = "正在尋找要隱藏的行…"  # new

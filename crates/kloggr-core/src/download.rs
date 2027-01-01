@@ -122,11 +122,39 @@ pub fn describe(error: &DownloadError, url: &str) -> String {
                 .and_then(|authority| authority.rsplit_once('@'))
                 .map(|(userinfo, _)| userinfo),
         ];
-        for part in hidden.into_iter().flatten().filter(|p| !p.is_empty()) {
-            text = text.replace(part, "…");
-        }
+        let hidden: Vec<&str> = hidden
+            .into_iter()
+            .flatten()
+            .filter(|p| !p.is_empty())
+            .collect();
+        text = mask_words(&text, &hidden);
     }
     text
+}
+
+/// Replaces the `hidden` parts of a URL in the words of `text` that look like
+/// a URL's (with `://`, `@`, `?` or `#`), and anywhere for parts long enough
+/// not to be a word of their own: a short user name or query value isn't
+/// taken out of the rest of the message.
+fn mask_words(text: &str, hidden: &[&str]) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while !rest.is_empty() {
+        let end = rest.find(char::is_whitespace).unwrap_or(rest.len());
+        let (word, after) = rest.split_at(end);
+        let url_like = ["://", "@", "?", "#"].iter().any(|m| word.contains(m));
+        let mut word = word.to_owned();
+        for part in hidden {
+            if url_like || part.chars().count() >= 4 {
+                word = word.replace(part, "…");
+            }
+        }
+        out.push_str(&word);
+        let space = after.len() - after.trim_start().len();
+        out.push_str(&after[..space]);
+        rest = &after[space..];
+    }
+    out
 }
 
 /// Downloads `url` into `dir`, reporting the bytes received and the total
@@ -243,6 +271,18 @@ mod tests {
         assert!(
             !text.contains("secret") && !text.contains("sig=abc"),
             "{text}"
+        );
+        // Short parts are hidden in the URL, not in the rest of the text.
+        let url = "https://u@h/a.log?a=1";
+        let error = DownloadError::BadUrl(format!("unknown user for {url}, a=1 data=1"));
+        assert_eq!(
+            describe(&error, url),
+            "unknown user for https://h/a.log, a=1 data=1 is not an http or https URL"
+        );
+        let error = DownloadError::BadUrl("fetching u@h/a.log?a=1 failed".into());
+        assert_eq!(
+            describe(&error, url),
+            "fetching …@h/a.log?… failed is not an http or https URL"
         );
     }
 

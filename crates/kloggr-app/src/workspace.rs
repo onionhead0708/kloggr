@@ -1439,7 +1439,8 @@ impl Workspace {
                         return;
                     }
                 };
-                if let Some(follower) = started.follower {
+                // A window closed (or Esc) meanwhile: nothing to follow.
+                if let Some(follower) = started.follower.filter(|_| !control.cancelled()) {
                     let streaming = started.streaming;
                     let ready = kloggr_core::remote::Event::Ready {
                         path: started.path.clone(),
@@ -1499,16 +1500,21 @@ impl Workspace {
                                 // Extracted: there is nothing to follow.
                                 pending.control.cancel.store(true, Ordering::Relaxed);
                                 this.open(path, window, cx);
-                            } else if choice.follow {
-                                pending.register(&path, whole, cx);
-                                let how = crate::OpenHow {
-                                    follow: true,
-                                    last_mb: None,
-                                };
-                                this.open_following(path, how, window, cx);
                             } else {
                                 pending.register(&path, whole, cx);
-                                this.open(path, window, cx);
+                                if choice.follow {
+                                    let how = crate::OpenHow {
+                                        follow: true,
+                                        last_mb: None,
+                                    };
+                                    this.open_following(path.clone(), how, window, cx);
+                                } else {
+                                    this.open(path.clone(), window, cx);
+                                }
+                                // Not opened: no tab stops it.
+                                if !this.tabs.iter().any(|t| t.path == path) {
+                                    remote::stop(&path, cx);
+                                }
                             }
                         }
                         DownloadEvent::Failed(download::DownloadError::Cancelled) => {
@@ -2187,6 +2193,8 @@ impl Workspace {
         // A window closed while others stay open: its captures go too, and
         // its files from URLs stop following (#74).
         self.release_captures(cx);
+        // A download still running: a follower would outlive the window.
+        self.download_cancel.store(true, Ordering::Relaxed);
         for tab in &self.tabs {
             remote::stop(&tab.path, cx);
         }
@@ -5049,12 +5057,22 @@ mod tests {
     /// Serves `body` to every request, honouring `Range: bytes=N-` and
     /// `bytes=-N` (#74); `body` can change meanwhile.
     fn serve_ranges(body: Arc<std::sync::Mutex<Vec<u8>>>) -> String {
+        serve_ranges_counted(body).0
+    }
+
+    /// [`serve_ranges`], with the number of requests received.
+    fn serve_ranges_counted(
+        body: Arc<std::sync::Mutex<Vec<u8>>>,
+    ) -> (String, Arc<std::sync::atomic::AtomicUsize>) {
         use std::io::{BufRead, Write};
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
+        let hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counted = hits.clone();
         std::thread::spawn(move || {
             for stream in listener.incoming() {
                 let Ok(mut stream) = stream else { return };
+                counted.fetch_add(1, Ordering::Relaxed);
                 let mut reader = std::io::BufReader::new(stream.try_clone().unwrap());
                 let mut line = String::new();
                 let mut range = None;
@@ -5098,7 +5116,7 @@ mod tests {
                 let _ = stream.write_all(part);
             }
         });
-        format!("http://127.0.0.1:{port}")
+        (format!("http://127.0.0.1:{port}"), hits)
     }
 
     /// #74: Open from URL with Follow shows what the server adds to the
@@ -5178,6 +5196,37 @@ mod tests {
         ws.update_in(cx, |ws, window, cx| ws.close_tab(0, window, cx));
         cx.run_until_parked();
         assert!(cx.update(|_, cx| remote::status(&path, cx).is_none()));
+        let _ = std::fs::remove_dir_all(Workspace::temp_root());
+    }
+
+    /// #74: a window closed while its Follow download runs leaves nothing
+    /// polling the URL.
+    #[gpui::test]
+    fn a_closed_window_stops_its_url_download(cx: &mut TestAppContext) {
+        let fx = Fixture::new("url-closed");
+        let (ws, cx) = workspace(cx, fx.config());
+        cx.update(|_, cx| {
+            let mut o = Preferences::get(cx).clone();
+            o.file.remote_check_interval_s = 1;
+            Preferences::set(o, None, cx);
+        });
+        let body = Arc::new(std::sync::Mutex::new(b"one\ntwo\n".to_vec()));
+        let (server, hits) = serve_ranges_counted(body);
+        let choice = remote::Choice {
+            follow: true,
+            last_mb: None,
+        };
+        ws.update_in(cx, |ws, window, cx| {
+            ws.open_url_with(format!("{server}/a.log"), choice, window, cx);
+            ws.released(cx);
+        });
+        let start = std::time::Instant::now();
+        while start.elapsed() < std::time::Duration::from_millis(2500) {
+            cx.run_until_parked();
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        assert!(hits.load(Ordering::Relaxed) <= 1, "{hits:?}");
+        assert!(ws.read_with(cx, |ws, _| ws.tabs.is_empty()));
         let _ = std::fs::remove_dir_all(Workspace::temp_root());
     }
 

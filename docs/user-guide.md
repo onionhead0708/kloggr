@@ -211,8 +211,9 @@ whether kloggr extracts them, and whether it asks first.
 The status line says where the file came from and what kloggr is doing:
 `app.log — 6.1 MB — … — following https://logs.example.com/app.log,
 checked at 10:21:05`. **View > Reload** (F5) downloads a followed file again,
-or connects to a stream again when it has ended. Closing the tab stops
-following.
+or connects to a stream again (also while it still arrives), starting a new
+copy. **Edit > Clear File** empties the copy; following goes on with only
+the lines added after it. Closing the tab stops following.
 
 A user name and password in the URL (`https://user:password@host/…`) are
 sent to the server, and a token in it (`?sig=…`) is kept. The URL is never

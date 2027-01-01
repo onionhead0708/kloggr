@@ -40,8 +40,9 @@ pub enum State {
     Downloaded,
     /// Followed; last checked then (`None`: not yet).
     Following(Option<SystemTime>),
-    /// Downloading the file again: bytes received, and the total.
-    Downloading(u64, Option<u64>),
+    /// Downloading the file again: bytes received, the total, and whether
+    /// it changed on the server (else F5 asked for it).
+    Downloading(u64, Option<u64>, bool),
     /// A check failed: the error (the URL's credentials hidden).
     Retrying(String),
     /// The server ignores `Range`: not followed until F5.
@@ -53,15 +54,18 @@ pub enum State {
 }
 
 impl State {
-    /// After `event`, which the thread sent once the file was ready;
-    /// `streaming`: the file is a stream.
-    fn after(event: &Event, streaming: bool) -> Self {
+    /// After `event`, which the thread sent once the file was ready, in
+    /// this state; `streaming`: the file is a stream.
+    fn after(&self, event: &Event, streaming: bool) -> Self {
         match event {
-            Event::Progress(got, total) => Self::Downloading(*got, *total),
+            Event::Progress(got, total) => {
+                let changed = matches!(self, Self::Downloading(_, _, true));
+                Self::Downloading(*got, *total, changed)
+            }
             Event::Ready { .. } | Event::Reloaded if streaming => Self::Streaming,
             Event::Ready { .. } => Self::Following(None),
             Event::Checked(_) | Event::Reloaded => Self::Following(Some(SystemTime::now())),
-            Event::Replaced => Self::Downloading(0, None),
+            Event::Replaced => Self::Downloading(0, None, true),
             Event::NoRanges => Self::NoRanges,
             Event::Retrying(error, _) => Self::Retrying(error.clone()),
             Event::StreamEnded => Self::StreamEnded,
@@ -123,10 +127,21 @@ pub fn update_intervals(cx: &App) {
 }
 
 /// A download started from the dialog, until its file is ready.
+/// A download's state until its file is ready. Dropped unregistered (its
+/// window closed first), it stops the download and any follower.
 pub struct Pending {
     pub shown: String,
     pub state: Arc<Mutex<State>>,
     pub control: Arc<Control>,
+    registered: bool,
+}
+
+impl Drop for Pending {
+    fn drop(&mut self) {
+        if !self.registered {
+            self.control.cancel.store(true, Ordering::Relaxed);
+        }
+    }
 }
 
 impl Pending {
@@ -135,16 +150,18 @@ impl Pending {
             shown: download::shown_url(url),
             state: Arc::new(Mutex::new(State::Downloaded)),
             control,
+            registered: false,
         }
     }
 
     /// The file is ready at `path`: its tab shows this state from now on.
-    pub fn register(self, path: &Path, whole: bool, cx: &mut App) {
+    pub fn register(mut self, path: &Path, whole: bool, cx: &mut App) {
+        self.registered = true;
         let remote = Remote {
-            shown: self.shown,
+            shown: self.shown.clone(),
             whole,
-            state: self.state,
-            control: self.control,
+            state: self.state.clone(),
+            control: self.control.clone(),
         };
         let old = cx
             .default_global::<Remotes>()
@@ -162,7 +179,8 @@ static CHANGED: AtomicBool = AtomicBool::new(false);
 /// The state after `event`, for the thread (after the file was ready, a
 /// stream if `streaming`).
 pub fn apply(state: &Mutex<State>, event: &Event, streaming: bool) {
-    *state.lock().unwrap_or_else(|e| e.into_inner()) = State::after(event, streaming);
+    let mut state = state.lock().unwrap_or_else(|e| e.into_inner());
+    *state = state.after(event, streaming);
     CHANGED.store(true, Ordering::Relaxed);
 }
 
@@ -204,9 +222,12 @@ pub fn reload(path: &Path, cx: &mut App) -> bool {
     let Some(remote) = cx.try_global::<Remotes>().and_then(|r| r.by_path.get(path)) else {
         return false;
     };
-    if *remote.state.lock().unwrap_or_else(|e| e.into_inner()) == State::Downloaded {
+    let mut state = remote.state.lock().unwrap_or_else(|e| e.into_inner());
+    if *state == State::Downloaded {
         return false;
     }
+    *state = State::Downloading(0, None, false);
+    CHANGED.store(true, Ordering::Relaxed);
     remote.control.reload.store(true, Ordering::Relaxed);
     true
 }
@@ -232,17 +253,21 @@ pub fn status(path: &Path, cx: &App) -> Option<String> {
                 .to_string(),
         )
         .to_string(),
-        State::Downloading(got, total) => {
+        State::Downloading(got, total, changed) => {
             let done = match total {
                 Some(total) => format!("{}%", got * 100 / total.max(1)),
                 None => archives::human_size(got).to_string(),
             };
-            tr!(
-                "{url} changed on the server: downloading it again… {done}",
-                url = url,
-                done = done
-            )
-            .to_string()
+            if changed {
+                tr!(
+                    "{url} changed on the server: downloading it again… {done}",
+                    url = url,
+                    done = done
+                )
+                .to_string()
+            } else {
+                tr!("downloading {url} again… {done}", url = url, done = done).to_string()
+            }
         }
         State::Retrying(error) => tr!(
             "cannot check {url}: {error}; trying again",
@@ -404,4 +429,33 @@ pub fn open_dialog(
                     ),
             )
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A download whose window closed before its file was ready stops,
+    /// follower included; a registered one is stopped by its tab.
+    #[test]
+    fn an_unregistered_download_stops_when_dropped() {
+        let control = Arc::new(Control::new(Arc::default(), Duration::from_secs(5)));
+        drop(Pending::new("https://h/a.log", control.clone()));
+        assert!(control.cancelled());
+    }
+
+    #[test]
+    fn a_reload_is_not_a_change_on_the_server() {
+        let replaced = State::Following(None).after(&Event::Replaced, false);
+        let progress = Event::Progress(10, Some(20));
+        assert_eq!(
+            replaced.after(&progress, false),
+            State::Downloading(10, Some(20), true)
+        );
+        let reload = State::Downloading(0, None, false);
+        assert_eq!(
+            reload.after(&progress, false),
+            State::Downloading(10, Some(20), false)
+        );
+    }
 }

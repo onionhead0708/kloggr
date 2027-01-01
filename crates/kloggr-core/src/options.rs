@@ -547,6 +547,15 @@ impl Options {
             .recent_files
             .clamp(1, settings::MAX_RECENT_FILES);
         options.file.notes_keep_days = options.file.notes_keep_days.min(NOTES_KEEP_DAYS_MAX);
+        // A hand-edited 0 would check (or send requests) without a pause.
+        options.file.poll_interval_ms = options
+            .file
+            .poll_interval_ms
+            .clamp(*POLL_INTERVAL_MS.start(), *POLL_INTERVAL_MS.end());
+        options.file.remote_check_interval_s = options.file.remote_check_interval_s.clamp(
+            *REMOTE_CHECK_INTERVAL_S.start(),
+            *REMOTE_CHECK_INTERVAL_S.end(),
+        );
         let sizes = &mut options.file.open_last_mb;
         sizes.retain(|n| OPEN_LAST_MB_RANGE.contains(n));
         sizes.sort_unstable();
@@ -680,6 +689,20 @@ mod tests {
         assert_eq!(o.view.font_family, None);
         assert_eq!(o.file.editor, None);
         assert!(!o.search.regex && o.search.match_case);
+        for (poll, remote, want) in [(0, 0, (10, 1)), (u32::MAX, 100_000, (3_600_000, 3600))] {
+            std::fs::write(
+                dir.join(OPTIONS_FILE),
+                format!(
+                    "version = 1\n[file]\npoll_interval_ms = {poll}\nremote_check_interval_s = {remote}\n"
+                ),
+            )
+            .unwrap();
+            let o = Options::load(&dir);
+            assert_eq!(
+                (o.file.poll_interval_ms, o.file.remote_check_interval_s),
+                want
+            );
+        }
         std::fs::write(dir.join(OPTIONS_FILE), "version = 3\n").unwrap();
         assert_eq!(Options::load(&dir), Options::default());
         let _ = std::fs::remove_dir_all(&dir);

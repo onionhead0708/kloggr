@@ -64,7 +64,7 @@ impl Control {
         }
     }
 
-    fn cancelled(&self) -> bool {
+    pub fn cancelled(&self) -> bool {
         self.cancel.load(Ordering::Relaxed)
     }
 }
@@ -151,8 +151,27 @@ fn get(
     Ok(request.call()?)
 }
 
-/// A stream's request: without the time limit on each read, since a quiet
-/// log may send nothing for minutes.
+/// The file, or its `range`. An empty file has no last bytes (`416`): then
+/// the whole of it.
+fn get_file(
+    agent: &ureq::Agent,
+    url: &str,
+    range: Option<&str>,
+) -> Result<ureq::http::Response<ureq::Body>, DownloadError> {
+    let response = get(agent, url, range.map(str::to_owned))?;
+    if range.is_some() && response.status().as_u16() == 416 {
+        return get(agent, url, None);
+    }
+    Ok(response)
+}
+
+/// How long a stream's read waits before looking whether it must stop (or
+/// connect again); then it waits again. A quiet log may send nothing for
+/// minutes.
+const STREAM_READ_WAIT: Duration = Duration::from_secs(1);
+
+/// A stream's request: reads wait at most [`STREAM_READ_WAIT`] at a time
+/// (see [`copy_body`]'s `quiet`).
 fn get_stream(
     agent: &ureq::Agent,
     url: &str,
@@ -161,11 +180,18 @@ fn get_stream(
         .get(url)
         .header("User-Agent", USER_AGENT)
         .config()
-        .timeout_per_read(None)
+        .timeout_per_read(Some(STREAM_READ_WAIT))
         .build()
         .call()?;
     check_status(&response)?;
     Ok(response)
+}
+
+/// A read that timed out: ureq's reader can be read again after it.
+fn is_read_timeout(e: &std::io::Error) -> bool {
+    e.get_ref()
+        .and_then(|inner| inner.downcast_ref::<ureq::Error>())
+        .is_some_and(|e| matches!(e, ureq::Error::Timeout(_)))
 }
 
 /// A status that isn't a success, as an error.
@@ -176,21 +202,25 @@ fn check_status(response: &ureq::http::Response<ureq::Body>) -> Result<u16, Down
     }
 }
 
-/// A downloaded copy: where it is, and where its first byte is in the
-/// remote file.
+/// A downloaded copy: where it is, and which bytes of the remote file it
+/// was given. The end is kept rather than taken from the copy's length, so
+/// that a copy cleared meanwhile (Edit > Clear File) goes on with only the
+/// new bytes.
 struct Copy {
     path: PathBuf,
-    remote_start: u64,
+    remote_end: u64,
 }
 
-/// Copies `reader` to `out` in chunks, until its end or `stop()`. With
-/// `skip_line`, the bytes up to the first line feed are dropped (the
-/// partial first line of a file's end). Returns the bytes received and
-/// those dropped.
+/// Copies `reader` to `out` in chunks, until its end or `stop()` (checked
+/// before each read, and before writing what it read). With `skip_line`,
+/// the bytes up to the first line feed are dropped (the partial first line
+/// of a file's end). With `quiet`, a read that timed out isn't an error: it
+/// reads again (a stream). Returns the bytes received and those dropped.
 fn copy_body(
     reader: &mut impl Read,
     out: &mut impl Write,
     skip_line: bool,
+    quiet: bool,
     stop: &dyn Fn() -> bool,
     mut progress: impl FnMut(u64),
 ) -> Result<(u64, u64), DownloadError> {
@@ -205,8 +235,12 @@ fn copy_body(
             Ok(0) => break,
             Ok(n) => n,
             Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) if quiet && is_read_timeout(&e) => continue,
             Err(e) => return Err(e.into()),
         };
+        if stop() {
+            return Err(DownloadError::Cancelled);
+        }
         received += n as u64;
         let mut chunk = &buf[..n];
         if skipping {
@@ -223,7 +257,6 @@ fn copy_body(
             }
         }
         out.write_all(chunk)?;
-        out.flush()?;
         progress(received);
     }
     Ok((received, skipped))
@@ -292,12 +325,16 @@ pub fn start(
 ) -> Result<Started, DownloadError> {
     let url = parse_url(url).ok_or_else(|| DownloadError::BadUrl(url.to_owned()))?;
     let agent = agent(false);
-    let range = fetch.last_bytes.map(|n| format!("bytes=-{n}"));
-    let response = get(&agent, &url, range.clone())?;
+    // One byte more: the one before the cut, so that a line starting right
+    // at it is kept (the copy starts after the first line feed).
+    let range = fetch
+        .last_bytes
+        .map(|n| format!("bytes=-{}", n.saturating_add(1)));
+    let response = get_file(&agent, &url, range.as_deref())?;
     let status = check_status(&response)?;
     std::fs::create_dir_all(dir)?;
     let path = free_path(dir, &file_name(&url));
-    let whole = fetch.last_bytes.is_some() && status == 200;
+    let whole = fetch.last_bytes.is_some() && status == 200 && content_length(&response) != Some(0);
 
     if fetch.follow && status == 200 && content_length(&response).is_none() {
         // Again without the time limit on reads; nothing was written, so
@@ -392,17 +429,18 @@ fn download_to(
     let start = range.as_ref().and_then(|r| r.start).unwrap_or(0);
     let total = range
         .as_ref()
-        .and_then(|r| r.total.map(|t| t - start))
+        .and_then(|r| r.total.map(|t| t.saturating_sub(start)))
         .or_else(|| content_length(&response));
     let part = part_of(path);
     let result = (|| {
         let mut reader = response.into_body().into_reader();
         let mut out = std::io::BufWriter::new(File::create(&part)?);
         progress(0, total);
-        let (_, skipped) = copy_body(
+        let (received, _) = copy_body(
             &mut reader,
             &mut out,
             start > 0,
+            false,
             &|| control.cancelled(),
             |got| progress(got, total),
         )?;
@@ -410,7 +448,7 @@ fn download_to(
         replace(&part, path)?;
         Ok(Copy {
             path: path.to_path_buf(),
-            remote_start: start + skipped,
+            remote_end: start + received,
         })
     })();
     if result.is_err() {
@@ -481,7 +519,7 @@ fn poll_loop(
         let result = if reload {
             download_again(agent, url, range.as_deref(), &mut copy, control, events)
         } else {
-            match poll(agent, url, &copy, control) {
+            match poll(agent, url, &mut copy, control) {
                 Ok(Poll::Appended(n)) => {
                     events(Event::Checked(n));
                     Ok(())
@@ -526,7 +564,7 @@ fn download_again(
     control: &Control,
     events: &mut dyn FnMut(Event),
 ) -> Result<(), DownloadError> {
-    let response = get(agent, url, range.map(str::to_owned))?;
+    let response = get_file(agent, url, range)?;
     check_status(&response)?;
     *copy = download_to(response, &copy.path, control, &mut |got, total| {
         events(Event::Progress(got, total))
@@ -539,12 +577,13 @@ fn download_again(
 fn poll(
     agent: &ureq::Agent,
     url: &str,
-    copy: &Copy,
+    copy: &mut Copy,
     control: &Control,
 ) -> Result<Poll, DownloadError> {
     let local_len = std::fs::metadata(&copy.path)?.len();
-    let end = copy.remote_start + local_len;
-    let overlap = local_len.min(OVERLAP);
+    let end = copy.remote_end;
+    // Less when the copy was cleared: then only what follows is compared.
+    let overlap = local_len.min(OVERLAP).min(end);
     let from = end - overlap;
     let response = get(agent, url, Some(format!("bytes={from}-")))?;
     match response.status().as_u16() {
@@ -553,7 +592,10 @@ fn poll(
             let total = content_range(&response).and_then(|r| r.total);
             Ok(match total {
                 Some(total) if total < end => Poll::Replaced,
-                _ => Poll::Appended(0),
+                Some(_) => Poll::Appended(0),
+                // Without the size, nothing tells an unchanged file from
+                // a shorter one.
+                None => Poll::NoRanges,
             })
         }
         206 => {
@@ -583,9 +625,11 @@ fn poll(
                 &mut reader,
                 &mut out,
                 false,
+                false,
                 &|| control.cancelled() || !path.exists(),
                 |_| {},
             )?;
+            copy.remote_end += added;
             Ok(Poll::Appended(added))
         }
         code => Err(DownloadError::Http(ureq::Error::StatusCode(code))),
@@ -606,8 +650,9 @@ fn read_full(reader: &mut impl Read, buf: &mut [u8]) -> std::io::Result<usize> {
     Ok(got)
 }
 
-/// Appends a stream to `path` as it arrives; when it ends, waits for a
-/// reload, which connects again and starts a new copy.
+/// Appends a stream to `path` as it arrives. When it ends (or fails), waits
+/// for a reload; a reload while it arrives stops it. Either way the reload
+/// connects again and starts a new copy.
 fn stream(
     agent: &ureq::Agent,
     url: &str,
@@ -624,26 +669,42 @@ fn stream(
                 &mut reader,
                 &mut out,
                 false,
-                &|| control.cancelled() || !path.exists(),
+                true,
+                &|| control.cancelled() || !path.exists() || control.reload.load(Ordering::Relaxed),
                 |_| {},
             )
         })();
-        match result {
-            Ok(_) => events(Event::StreamEnded),
-            Err(DownloadError::Cancelled) => return Ok(()),
-            Err(e) => events(Event::Retrying(
-                crate::download::describe(&e, url),
-                Duration::ZERO,
-            )),
-        }
         // Connect again on a reload only: a log stream sends its recent
         // history first, which would repeat lines.
-        loop {
-            match wait(control, path, None) {
-                Wake::Stop => return Ok(()),
-                Wake::Timeout => unreachable!("no timeout"),
-                Wake::Reload => {}
+        let reload_now = match result {
+            Ok(_) => {
+                events(Event::StreamEnded);
+                false
             }
+            Err(DownloadError::Cancelled) => {
+                if !control.reload.swap(false, Ordering::Relaxed) || control.cancelled() {
+                    return Ok(());
+                }
+                true
+            }
+            Err(e) => {
+                events(Event::Retrying(
+                    crate::download::describe(&e, url),
+                    Duration::ZERO,
+                ));
+                false
+            }
+        };
+        let mut waited = reload_now;
+        loop {
+            if !waited {
+                match wait(control, path, None) {
+                    Wake::Stop => return Ok(()),
+                    Wake::Timeout => unreachable!("no timeout"),
+                    Wake::Reload => {}
+                }
+            }
+            waited = false;
             match get_stream(agent, url) {
                 Ok(r) => {
                     // A new, empty copy in the old one's place: the view
@@ -721,6 +782,10 @@ mod tests {
         /// open until `end_stream`.
         stream: bool,
         end_stream: bool,
+        /// Answers `206` as if the range started here.
+        wrong_start: Option<u64>,
+        /// Answers `416` without a `Content-Range`.
+        no_content_range: bool,
         /// The Range headers received, in order.
         ranges: Vec<Option<String>>,
         /// The Authorization headers received.
@@ -775,11 +840,17 @@ mod tests {
             }
             line.clear();
         }
-        let (body, ignore, is_stream) = {
+        let (body, ignore, is_stream, wrong_start, no_content_range) = {
             let mut s = served.lock().unwrap();
             s.ranges.push(range.clone());
             s.auth.push(auth);
-            (s.body.clone(), s.ignore_ranges, s.stream)
+            (
+                s.body.clone(),
+                s.ignore_ranges,
+                s.stream,
+                s.wrong_start,
+                s.no_content_range,
+            )
         };
         if is_stream {
             let head = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n";
@@ -809,12 +880,20 @@ mod tests {
             None => ("200 OK", String::new(), &body[..]),
             Some(from) if from >= len => (
                 "416 Range Not Satisfiable",
-                format!("Content-Range: bytes */{len}\r\n"),
+                if no_content_range {
+                    String::new()
+                } else {
+                    format!("Content-Range: bytes */{len}\r\n")
+                },
                 &[][..],
             ),
             Some(from) => (
                 "206 Partial Content",
-                format!("Content-Range: bytes {from}-{}/{len}\r\n", len - 1),
+                format!(
+                    "Content-Range: bytes {}-{}/{len}\r\n",
+                    wrong_start.unwrap_or(from),
+                    len - 1
+                ),
                 &body[from as usize..],
             ),
         };
@@ -1039,7 +1118,7 @@ mod tests {
             },
         );
         let path = run.path();
-        assert_eq!(server.ranges()[0].as_deref(), Some("bytes=-10000"));
+        assert_eq!(server.ranges()[0].as_deref(), Some("bytes=-10001"));
         let copy = std::fs::read(&path).unwrap();
         assert!(
             copy.len() < 10_000 && all.ends_with(&copy),
@@ -1213,5 +1292,153 @@ mod tests {
             }
         }
         run.stop().unwrap();
+    }
+
+    #[test]
+    fn a_cleared_copy_goes_on_with_only_new_bytes() {
+        let dir = Dir::new("cleared");
+        let server = Server::new(b"one\ntwo\n");
+        let run = Run::start(
+            format!("{}/app.log", server.url),
+            &dir.0,
+            Fetch {
+                follow: true,
+                last_bytes: None,
+            },
+        );
+        let path = run.path();
+        run.wait_for(|e| matches!(e, Event::Checked(_)));
+        // Edit > Clear File empties the copy.
+        std::fs::write(&path, b"").unwrap();
+        let before = server.ranges().len();
+        server.set(|s| s.body.extend_from_slice(b"three\n"));
+        run.wait_content(&path, b"three\n");
+        std::thread::sleep(Duration::from_millis(100));
+        assert_eq!(std::fs::read(&path).unwrap(), b"three\n");
+        assert!(
+            server.ranges()[before..]
+                .iter()
+                .all(|r| r.as_deref() == Some("bytes=8-")),
+            "{:?}",
+            server.ranges()
+        );
+        run.stop().unwrap();
+    }
+
+    #[test]
+    fn the_end_of_an_empty_file_is_the_empty_file() {
+        let dir = Dir::new("empty");
+        let server = Server::new(b"");
+        let run = Run::start(
+            format!("{}/empty.log", server.url),
+            &dir.0,
+            Fetch {
+                follow: true,
+                last_bytes: Some(1000),
+            },
+        );
+        let path = run.path();
+        assert_eq!(std::fs::read(&path).unwrap(), b"");
+        assert_eq!(server.ranges()[..2], [Some("bytes=-1001".into()), None]);
+        assert!(
+            run.events()
+                .iter()
+                .any(|e| matches!(e, Event::Ready { whole: false, .. }))
+        );
+        server.set(|s| s.body = b"first\n".to_vec());
+        run.wait_content(&path, b"first\n");
+        run.stop().unwrap();
+    }
+
+    #[test]
+    fn a_cut_right_after_a_line_feed_keeps_the_next_line() {
+        let dir = Dir::new("cut");
+        // The last 6 bytes are exactly "three\n", after a line feed.
+        let server = Server::new(b"one\ntwo\nthree\n");
+        let run = Run::start(
+            format!("{}/app.log", server.url),
+            &dir.0,
+            Fetch {
+                follow: false,
+                last_bytes: Some(6),
+            },
+        );
+        assert_eq!(std::fs::read(run.path()).unwrap(), b"three\n");
+        run.stop().unwrap();
+    }
+
+    #[test]
+    fn a_416_without_the_size_stops_following() {
+        let dir = Dir::new("416");
+        let server = Server::new(b"one\n");
+        server.set(|s| s.no_content_range = true);
+        let run = Run::start(
+            format!("{}/app.log", server.url),
+            &dir.0,
+            Fetch {
+                follow: true,
+                last_bytes: None,
+            },
+        );
+        run.path();
+        // The copy's whole length is asked for again (the overlap), so the
+        // server must see the copy as ending: empty it on the server.
+        server.set(|s| s.body.clear());
+        run.wait_for(|e| *e == Event::NoRanges);
+        run.stop().unwrap();
+    }
+
+    #[test]
+    fn a_part_starting_elsewhere_downloads_again() {
+        let dir = Dir::new("wrong-start");
+        let server = Server::new(b"one\ntwo\n");
+        let run = Run::start(
+            format!("{}/app.log", server.url),
+            &dir.0,
+            Fetch {
+                follow: true,
+                last_bytes: None,
+            },
+        );
+        let path = run.path();
+        run.clear();
+        server.set(|s| s.wrong_start = Some(3));
+        run.wait_for(|e| *e == Event::Replaced);
+        server.set(|s| s.wrong_start = None);
+        run.wait_content(&path, b"one\ntwo\n");
+        run.stop().unwrap();
+    }
+
+    #[test]
+    fn a_quiet_stream_stops_and_reloads_while_open() {
+        let dir = Dir::new("quiet");
+        let server = Server::new(b"hello\n");
+        server.set(|s| s.stream = true);
+        let run = Run::start(
+            format!("{}/api/logstream", server.url),
+            &dir.0,
+            Fetch {
+                follow: true,
+                last_bytes: None,
+            },
+        );
+        let path = run.path();
+        run.wait_content(&path, b"hello\n");
+        // F5 while it arrives: connects again, into a new copy.
+        server.set(|s| s.body = b"again\n".to_vec());
+        run.clear();
+        run.control.reload.store(true, Ordering::Relaxed);
+        run.wait_for(|e| *e == Event::Reloaded);
+        run.wait_content(&path, b"again\n");
+        assert_eq!(server.ranges().len(), 3, "the first, then two streams");
+        // Closing the tab stops it while the server sends nothing.
+        let started = Instant::now();
+        run.stop().unwrap();
+        assert!(started.elapsed() < Duration::from_secs(5));
+        assert!(!run_ended(&server));
+    }
+
+    fn run_ended(server: &Server) -> bool {
+        server.served.lock().unwrap().end_stream
     }
 }

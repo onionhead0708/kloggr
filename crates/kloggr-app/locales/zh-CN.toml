@@ -650,6 +650,7 @@ name = "简体中文 (draft)"
 "changed {count} s ago" = "{count} 秒前变更"  # new
 "detected as {encoding}" = "检测为 {encoding}"  # klogg, edited
 "displayed as {encoding}" = "显示为 {encoding}"  # klogg, edited
+"downloading {url} again… {done}" = "正在重新下载 {url}… {done}"  # new
 "e.g. **/nginx/*.log; /var/log/syslog*" = "例如 **/nginx/*.log; /var/log/syslog*"  # new
 "every line shown (Ctrl+H hides them)" = "显示所有行（Ctrl+H 隐藏）"  # new
 "finding the lines to hide…" = "正在查找要隐藏的行…"  # new
