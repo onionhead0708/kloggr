@@ -66,6 +66,15 @@ the search results out:
 - **Export selection to clipboard** and **Export selection to file…** take
   only the selected lines; their labels say how many ("(7 lines)"). They are
   greyed while nothing is selected.
+- **HTML with the colours:** in the save dialog of either *to file* item,
+  give the file a name ending in `.html` (or `.htm`). kloggr then writes a
+  web page with the colours you see: highlighters, color labels, line
+  colours and ANSI colours, on the view's text and background colours. It
+  has no line numbers. Open it in a browser or attach it to a ticket. Any
+  other name saves the lines as text. The next save suggests the type you
+  chose last. The same works for **Save to file** in the main view's
+  right-click menu. Lines longer than 256 KiB are written without colours,
+  as the view shows them.
 
 A pattern with an error turns the search box's border red, and the status
 line says what is wrong (hover over it for the whole message).
@@ -817,7 +826,7 @@ it. Ctrl+N adds a tab; the text of the current tab has the keyboard focus.
   **As text** searches the codes. Highlighters and color labels are drawn
   over the ANSI colours, and a highlighter that colours the whole line
   replaces them. Save to file still copies the file's bytes, codes
-  included. UTF-16 files keep their codes.
+  included (saved as HTML, the page has the colours shown instead). UTF-16 files keep their codes.
 
   **Control characters** other than tabs, such as the SOH that separates
   the fields of FIX messages, are drawn as `␁` (a Unicode control
