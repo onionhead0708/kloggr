@@ -508,11 +508,13 @@ impl Layout {
 #[derive(Debug, Clone, Copy)]
 enum MouseGrab {
     Text(Drag),
-    /// Shift + right button pressed on the text (#51): a drag makes a
-    /// block, a click without one opens the context menu.
+    /// A block gesture's button pressed on the text (#51): a drag makes a
+    /// block. Without one, Shift + right click opens the context menu
+    /// (`menu`), and Option + click or a middle click is a plain click.
     PendingBlock {
         start: Position,
         at: Point<Pixels>,
+        menu: bool,
     },
     /// Dragging a scrollbar thumb; offset of the grab point in the thumb.
     VThumb(Pixels),
@@ -1945,10 +1947,15 @@ impl LogView {
         } else if let Some(pos) = self.position_at(at, &layout, cx) {
             self.cursor = pos.line;
             if event.button != MouseButton::Left || block_with_left(&event.modifiers) {
-                // A block (#51).
-                let (drag, selection) = Drag::start_block(pos);
+                // A block (#51) once the mouse moves; until then a plain
+                // click, so a click without a drag leaves no 1×1 block.
+                let (_, selection) = Drag::start(pos);
                 self.dragged = false;
-                self.grab = Some(MouseGrab::Text(drag));
+                self.grab = Some(MouseGrab::PendingBlock {
+                    start: pos,
+                    at,
+                    menu: false,
+                });
                 self.clicked = Some(pos);
                 self.select(selection, cx);
             } else if event.modifiers.secondary() {
@@ -2008,7 +2015,11 @@ impl LogView {
         // release, so that a drag can make a block instead.
         if block_with_right(&event.modifiers) {
             cx.stop_propagation();
-            self.grab = Some(MouseGrab::PendingBlock { start: pos, at });
+            self.grab = Some(MouseGrab::PendingBlock {
+                start: pos,
+                at,
+                menu: true,
+            });
             return;
         }
         let inside = self.selection.is_line_selected(pos.line)
@@ -2098,7 +2109,10 @@ impl LogView {
         };
         let button = match grab {
             MouseGrab::Text(drag) if drag.is_block() => event.pressed_button.is_some(),
-            MouseGrab::PendingBlock { .. } => event.pressed_button == Some(MouseButton::Right),
+            MouseGrab::PendingBlock { menu: true, .. } => {
+                event.pressed_button == Some(MouseButton::Right)
+            }
+            MouseGrab::PendingBlock { menu: false, .. } => event.pressed_button.is_some(),
             _ => event.pressed_button == Some(MouseButton::Left),
         };
         if !button {
@@ -2234,13 +2248,18 @@ impl LogView {
                     || block_with_left(&event.modifiers)
                     || cfg!(target_os = "macos")
             }
-            Some(MouseGrab::PendingBlock { .. }) => event.button == MouseButton::Right,
+            Some(MouseGrab::PendingBlock { menu, .. }) => {
+                (event.button == MouseButton::Right) == *menu
+            }
             _ => event.button == MouseButton::Left,
         };
         if !ours {
             return;
         }
         match self.grab.take() {
+            // Option + click or a middle click without a drag: the plain
+            // click made on the press stays.
+            Some(MouseGrab::PendingBlock { menu: false, .. }) => self.update_primary(cx),
             Some(MouseGrab::PendingBlock { at, .. }) => {
                 // Shift + right click without a drag: the context menu, as
                 // for a plain right click.
@@ -4210,6 +4229,30 @@ mod tests {
             !cx.update(|window, _| focus.is_focused(window)),
             "the menu has the focus"
         );
+    }
+
+    /// #51 review: the middle button (macOS, Windows) makes a block only
+    /// once the mouse moves; a click without a drag is a plain click, not a
+    /// 1×1 block.
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    #[gpui::test]
+    fn middle_click_without_a_drag_is_a_plain_click(cx: &mut TestAppContext) {
+        let (view, cx) = open(cx, "middle.log", &numbered(20));
+        let l = layout(&view, cx);
+        let none = Modifiers::none();
+        cx.simulate_mouse_down(cell(&l, 3., 4.), MouseButton::Middle, none);
+        cx.simulate_mouse_up(cell(&l, 3., 4.), MouseButton::Middle, none);
+        assert_eq!(selection(&view, cx), Selection::Line(3));
+        cx.simulate_mouse_down(cell(&l, 2., 5.), MouseButton::Middle, none);
+        cx.simulate_mouse_move(cell(&l, 4., 7.), MouseButton::Middle, none);
+        cx.simulate_mouse_up(cell(&l, 4., 7.), MouseButton::Middle, none);
+        let block = Selection::Block {
+            top: 2,
+            bottom: 4,
+            left: 5,
+            right: 7,
+        };
+        assert_eq!(selection(&view, cx), block);
     }
 
     #[gpui::test]
