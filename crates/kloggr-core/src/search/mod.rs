@@ -5,6 +5,9 @@
 //! - [`LineSet`]: compact set of matching lines (klogg: `SearchResultArray`)
 //! - [`FilteredLines`]: matches and marks shown by the filtered view (klogg:
 //!   `LogFilteredData`)
+//! - [`HiddenLines`]: the main view without the lines matching a hide
+//!   pattern (#10)
+//! - [`records`]: whole records around the matches (#16)
 //! - [`find`]: quick find, the next or previous occurrence (klogg: `QuickFind`)
 //! - [`search`]: parallel search of a line range, with progress, cancellation
 //!   and incremental results (klogg: `SearchOperation`)
@@ -12,9 +15,11 @@
 mod boolean;
 mod filtered;
 pub mod find;
+mod hidden;
 mod line_set;
 mod matcher;
 pub mod overview;
+pub mod records;
 
 use std::ops::Range;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -23,6 +28,7 @@ use rayon::prelude::*;
 
 pub use boolean::BooleanError;
 pub use filtered::{FilteredLines, LineKind, Visibility};
+pub use hidden::HiddenLines;
 pub use line_set::LineSet;
 pub use matcher::{Matcher, Pattern, PatternError};
 
@@ -108,6 +114,65 @@ pub fn search(
     Ok(())
 }
 
+/// Like [`search`], over the lines of `lines` only, in order: Search within
+/// results (#20), where `lines` are another search's matches. Runs of
+/// consecutive lines are read as blocks, as [`search`] reads them, so a
+/// dense set costs about what searching its range would; the work scales
+/// with the set, not the file. Progress counts the set's lines.
+pub fn search_lines(
+    log: &LogFile,
+    matcher: &Matcher,
+    lines: &LineSet,
+    cancel: &AtomicBool,
+    mut on_batch: impl FnMut(SearchProgress, &[usize]),
+) -> Result<(), Cancelled> {
+    let batch = BLOCK_LINES * rayon::current_num_threads().max(1) * 4;
+    let count = log.line_count();
+    let mut progress = SearchProgress {
+        done: 0,
+        total: lines.len(),
+        matches: 0,
+    };
+    let mut all = lines.iter().take_while(|&l| l < count).peekable();
+    while all.peek().is_some() {
+        if cancel.load(Ordering::Relaxed) {
+            return Err(Cancelled);
+        }
+        let chunk: Vec<usize> = all.by_ref().take(batch).collect();
+        let found: Vec<usize> = chunk
+            .par_chunks(BLOCK_LINES)
+            .map(|part| {
+                runs(part)
+                    .flat_map(|run| search_block(log, matcher, run))
+                    .collect::<Vec<_>>()
+            })
+            .collect::<Vec<_>>()
+            .concat();
+        progress.done += chunk.len();
+        progress.matches += found.len();
+        on_batch(progress, &found);
+    }
+    // Lines past the end of the file count as searched.
+    progress.done = progress.total;
+    on_batch(progress, &[]);
+    Ok(())
+}
+
+/// The runs of consecutive numbers in sorted `lines`, as ranges.
+fn runs(lines: &[usize]) -> impl Iterator<Item = Range<usize>> + '_ {
+    let mut i = 0;
+    std::iter::from_fn(move || {
+        let start = *lines.get(i)?;
+        let mut end = start + 1;
+        i += 1;
+        while lines.get(i) == Some(&end) {
+            end += 1;
+            i += 1;
+        }
+        Some(start..end)
+    })
+}
+
 /// Like [`search`], collecting every matching line.
 pub fn search_all(
     log: &LogFile,
@@ -120,6 +185,19 @@ pub fn search_all(
         set.append_sorted(found)
     })?;
     Ok(set)
+}
+
+/// Whether `line` matches, as a search would find it (the text as shown,
+/// decoded unless UTF-8).
+pub fn line_matches(log: &LogFile, matcher: &Matcher, line: usize) -> bool {
+    let Some(text) = log.text_line(line) else {
+        return false;
+    };
+    if log.encoding() == Encoding::UTF_8 {
+        matcher.is_match(&text)
+    } else {
+        matcher.is_match(log.encoding().decode(&text).as_bytes())
+    }
 }
 
 fn search_block(log: &LogFile, matcher: &Matcher, range: Range<usize>) -> Vec<usize> {
@@ -229,6 +307,74 @@ mod tests {
         let set = search_all(&log, &m, 0..usize::MAX, &never).unwrap();
         assert_eq!(set.len(), (0..n).filter(|i| i % 10 == 7).count());
         assert!(set.iter().all(|i| i % 10 == 7));
+    }
+
+    #[test]
+    fn search_within_lines() {
+        let mut content = String::new();
+        let n = BLOCK_LINES * 2 + 50;
+        for i in 0..n {
+            let level = if i % 3 == 0 { "ERROR" } else { "INFO" };
+            let what = if i % 2 == 0 { "orders" } else { "payments" };
+            content.push_str(&format!("{i} {level} {what}\n"));
+        }
+        let f = TempFile::new("within", content.as_bytes());
+        let log = LogFile::open(&f.0).unwrap();
+        let never = AtomicBool::new(false);
+        let errors = search_all(
+            &log,
+            &Matcher::new(&Pattern::plain("ERROR")).unwrap(),
+            0..usize::MAX,
+            &never,
+        )
+        .unwrap();
+        // Within the errors: the same as the boolean AND over the file.
+        let within = |pattern: Pattern, lines: &LineSet| {
+            let m = Matcher::new(&pattern).unwrap();
+            let mut found = Vec::new();
+            let mut last = None;
+            search_lines(&log, &m, lines, &never, |p, f| {
+                found.extend_from_slice(f);
+                last = Some(p);
+            })
+            .unwrap();
+            (found, last.unwrap())
+        };
+        let (found, progress) = within(Pattern::plain("orders"), &errors);
+        let and = run(&log, Pattern::regex(r#""ERROR" and "orders""#).boolean());
+        assert_eq!(found, and);
+        assert_eq!(found, (0..n).filter(|i| i % 6 == 0).collect::<Vec<_>>());
+        assert_eq!(
+            (progress.done, progress.total),
+            (errors.len(), errors.len())
+        );
+        assert_eq!(progress.matches, found.len());
+        // Excluding: the errors without "orders".
+        let (found, _) = within(Pattern::plain("orders").excluding(), &errors);
+        assert_eq!(
+            found,
+            (0..n)
+                .filter(|i| i % 3 == 0 && i % 2 == 1)
+                .collect::<Vec<_>>()
+        );
+        // An empty set, every line, and lines past the end.
+        assert!(
+            within(Pattern::plain("orders"), &LineSet::new())
+                .0
+                .is_empty()
+        );
+        let all: LineSet = (0..n + 10).collect();
+        let (found, progress) = within(Pattern::plain("payments"), &all);
+        assert_eq!(found, run(&log, Pattern::plain("payments")));
+        assert_eq!(progress.done, n + 10);
+        // Cancelled.
+        let stop = AtomicBool::new(true);
+        let m = Matcher::new(&Pattern::plain("x")).unwrap();
+        assert!(search_lines(&log, &m, &errors, &stop, |_, _| {}).is_err());
+        assert_eq!(
+            runs(&[1, 2, 3, 7, 9, 10]).collect::<Vec<_>>(),
+            [1..4, 7..8, 9..11]
+        );
     }
 
     #[test]

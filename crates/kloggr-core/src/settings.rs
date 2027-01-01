@@ -131,6 +131,37 @@ pub struct FileContext {
     /// The part of the file shown (Open Last #57, Clear Before #61);
     /// `None`: the whole file.
     pub part: Option<SavedPart>,
+    /// The tab's "Watch this file" is off: the watch list doesn't check
+    /// it (#30).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub watch_paused: bool,
+    /// Hide matching lines (#10): the pattern and whether it is on.
+    pub hide: Option<SavedHide>,
+}
+
+/// The main view's hide pattern (#10), kept per file.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SavedHide {
+    pub text: String,
+    pub regex: bool,
+    pub match_case: bool,
+    /// The lines are hidden (Ctrl+H turns it off and on).
+    pub on: bool,
+    /// The search also finds matches on hidden lines.
+    pub search_hidden: bool,
+}
+
+impl Default for SavedHide {
+    fn default() -> Self {
+        Self {
+            text: String::new(),
+            regex: true,
+            match_case: true,
+            on: true,
+            search_hidden: false,
+        }
+    }
 }
 
 /// The part of a file shown, as kept in the session.
@@ -177,6 +208,10 @@ pub struct SavedSearch {
     pub regex: bool,
     pub inverse: bool,
     pub boolean: bool,
+    /// Search within results (#20): the searches this one searched within,
+    /// outermost first; empty for a search of the whole file.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub within: Vec<SavedSearch>,
 }
 
 impl Default for SavedSearch {
@@ -188,6 +223,7 @@ impl Default for SavedSearch {
             regex: true,
             inverse: false,
             boolean: false,
+            within: Vec::new(),
         }
     }
 }
@@ -211,6 +247,8 @@ impl Default for FileContext {
             current_search: 0,
             search_limits: None,
             part: None,
+            watch_paused: false,
+            hide: None,
         }
     }
 }
@@ -633,12 +671,22 @@ mod tests {
                                 regex: false,
                                 inverse: true,
                                 boolean: true,
+                                within: vec![SavedSearch {
+                                    text: "login".into(),
+                                    ..SavedSearch::default()
+                                }],
                             },
                         ],
                         current_search: 1,
                         search_limits: Some(SearchLimits {
                             start: 10,
                             end: None,
+                        }),
+                        hide: Some(SavedHide {
+                            text: "DEBUG|heartbeat".into(),
+                            on: false,
+                            search_hidden: true,
+                            ..SavedHide::default()
                         }),
                         ..FileContext::default()
                     },

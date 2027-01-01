@@ -131,6 +131,13 @@ impl Viewport {
         self.clamp();
     }
 
+    /// Updates the number of lines only, before the next layout (rows
+    /// added since the last one can then be revealed).
+    pub fn set_line_count(&mut self, line_count: usize) {
+        self.line_count = line_count;
+        self.clamp();
+    }
+
     /// Raises the horizontal scroll limit to `cols` (the widest line known).
     pub fn grow_max_cols(&mut self, cols: usize) {
         self.max_cols = self.max_cols.max(cols);
