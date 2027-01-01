@@ -36,7 +36,8 @@ use kloggr_core::{archive, download, named_sessions};
 use crate::archives;
 use crate::background;
 use crate::crawler::{
-    Crawler, CrawlerEvent, EditPredefinedFilters, ToggleFreezeFiltered, ToggleFreezeMain,
+    AllFilesSearch, Crawler, CrawlerEvent, EditPredefinedFilters, ToggleFreezeFiltered,
+    ToggleFreezeMain, WatchNotice,
 };
 use crate::follow::{
     ClearSeparators, InsertSeparator, NextSeparator, PreviousSeparator, Reload, Stop, ToggleFollow,
@@ -57,6 +58,7 @@ use crate::{msg, tr};
 actions!(
     workspace,
     [
+        EditWatchList,
         Open,
         Close,
         Quit,
@@ -150,7 +152,8 @@ tab_action!(
     CopyTabPath,
     OpenTabFolder,
     RenameTab,
-    ResetTabName
+    ResetTabName,
+    ToggleWatchFile
 );
 
 /// klogg's defaults: `QKeySequence::Open`, `Close`, `Quit`, and the tab keys
@@ -427,6 +430,50 @@ impl Render for DraggedTab {
     }
 }
 
+/// Where a click on a watch notification goes (#30), by tag.
+#[derive(Default)]
+struct WatchTargets(std::collections::HashMap<String, WatchTarget>);
+
+impl gpui::Global for WatchTargets {}
+
+struct WatchTarget {
+    window: gpui::AnyWindowHandle,
+    workspace: gpui::WeakEntity<Workspace>,
+    path: PathBuf,
+    line: usize,
+    /// Matches notified since the last click.
+    count: usize,
+}
+
+/// Shows the line of a watch notification when it is clicked (#30).
+pub fn handle_watch_notifications(cx: &mut App) {
+    cx.on_system_notification_response(|response, cx| {
+        let Some(target) = cx
+            .try_global::<WatchTargets>()
+            .is_some()
+            .then(|| {
+                cx.global_mut::<WatchTargets>()
+                    .0
+                    .remove(response.tag.as_ref())
+            })
+            .flatten()
+        else {
+            return;
+        };
+        target
+            .window
+            .update(cx, |_, window, cx| {
+                window.activate_window();
+                if let Some(ws) = target.workspace.upgrade() {
+                    ws.update(cx, |ws, cx| {
+                        ws.show_file_line(&target.path, target.line, window, cx)
+                    });
+                }
+            })
+            .ok();
+    });
+}
+
 /// One open file (klogg: a `CrawlerWidget` in `TabbedCrawlerWidget`).
 struct Tab {
     path: PathBuf,
@@ -438,6 +485,9 @@ struct Tab {
     /// Its search found new matches while it was in the background: a red
     /// dot instead (#30; klogg: the "new filtered data" tab icon).
     new_matches: bool,
+    /// Searched by Search in all open files from another tab: its match
+    /// count shows on the tab until it is shown (#11).
+    all_files: bool,
     /// Stops the tab's indexing thread.
     cancel: Arc<AtomicBool>,
     _indexing: Option<Task<()>>,
@@ -773,6 +823,9 @@ impl Workspace {
                 .checked(view.line_numbers_filtered),
                 MenuItem::separator(),
                 MenuItem::action(tr!("Text Wrap"), ToggleTextWrap).checked(view.text_wrap),
+                // #10.
+                MenuItem::action(tr!("Hide Matching Lines…"), crate::hide::HideMatchingLines)
+                    .disabled(no_tab),
                 // #56.
                 MenuItem::action(tr!("Notes"), crate::notes::ToggleNotes).checked(view.notes),
                 // klogg: no frozen columns with text wrap.
@@ -808,6 +861,7 @@ impl Workspace {
             Menu::new(tr!("Tools")).items([
                 MenuItem::action(tr!("Options…"), ShowOptions),
                 MenuItem::action(tr!("Predefined Filters…"), EditPredefinedFilters),
+                MenuItem::action(tr!("Watch List…"), EditWatchList),
                 MenuItem::action(tr!("Scratchpad"), OpenScratchpad),
                 MenuItem::separator(),
                 MenuItem::action(tr!("Highlighters…"), EditHighlighters),
@@ -1511,6 +1565,10 @@ impl Workspace {
                         this.open_with(path.clone(), None, window, cx);
                         return;
                     }
+                    CrawlerEvent::SessionChanged => {
+                        this.save_open_files(cx);
+                        return;
+                    }
                     CrawlerEvent::FrozenChanged => {
                         // klogg: `saveFrozenColumns`.
                         if let Some(tab) = this.tabs.iter().find(|t| t.crawler == crawler) {
@@ -1530,6 +1588,14 @@ impl Workspace {
                     }
                     CrawlerEvent::NewMatches => {
                         this.new_matches(&crawler, window, cx);
+                    }
+                    CrawlerEvent::WatchNotify(notice) => {
+                        this.watch_notify(&crawler, notice, window, cx);
+                        return;
+                    }
+                    CrawlerEvent::SearchAllFiles(search) => {
+                        this.search_all_files(&crawler, search, window, cx);
+                        return;
                     }
                     CrawlerEvent::NewData => {
                         let active = this.crawler().cloned();
@@ -1621,13 +1687,201 @@ impl Workspace {
             crawler,
             new_data: false,
             new_matches: false,
+            all_files: false,
             cancel,
             _indexing: Some(task),
             _events: events,
         });
         self.error = None;
+        self.update_other_files(cx);
         let index = self.tabs.len() - 1;
         self.activate(index, window, cx);
+    }
+
+    /// The tab's "Watch this file" (#30): pauses the watch list for it;
+    /// saved in the session.
+    fn toggle_watch_file(&mut self, index: usize, cx: &mut Context<Self>) {
+        let Some(tab) = self.tabs.get(index) else {
+            return;
+        };
+        tab.crawler.update(cx, |c, cx| {
+            c.watch_this_file = !c.watch_this_file;
+            // Paused, the lines added meanwhile are not checked later.
+            c.watched_to = c.log.as_deref().map_or(0, crate::follow::complete_lines);
+            cx.notify();
+        });
+        self.save_open_files(cx);
+        cx.notify();
+    }
+
+    /// A desktop notification for a watch that matched (#30): one per
+    /// watch and file, replaced by the next with the count of the others
+    /// since the last one was clicked; a click shows the line.
+    fn watch_notify(
+        &mut self,
+        crawler: &Entity<Crawler>,
+        notice: &WatchNotice,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(tab) = self.tabs.iter().find(|t| &t.crawler == crawler) else {
+            return;
+        };
+        let path = tab.path.clone();
+        let file = self.tab_label(tab);
+        let pattern = crate::watch_list::WatchLists::get(cx)
+            .watches
+            .get(notice.watch)
+            .map(|w| w.pattern.clone())
+            .unwrap_or_default();
+        let tag = format!("kloggr-watch-{}-{}", notice.watch, path.display());
+        let workspace = cx.entity().downgrade();
+        let targets = cx.default_global::<WatchTargets>();
+        let earlier = targets.0.get(&tag).map_or(0, |t| t.count);
+        let count = earlier + notice.count;
+        targets.0.insert(
+            tag.clone(),
+            WatchTarget {
+                window: window.window_handle(),
+                workspace,
+                path,
+                line: notice.line,
+                count,
+            },
+        );
+        let mut body = tr!(
+            "line {line}: {text}",
+            line = notice.line + 1,
+            text = notice.text
+        )
+        .to_string();
+        if count > 1 {
+            body.push('\n');
+            body.push_str(&tr!("+{count} more", count = count - 1));
+        }
+        cx.show_system_notification(gpui::SystemNotification {
+            tag: tag.into(),
+            title: tr!(
+                "{file}: watch \"{pattern}\"",
+                file = file,
+                pattern = pattern
+            ),
+            body: body.into(),
+            actions: Vec::new(),
+        });
+    }
+
+    /// Shows line `line` of the tab of `path` (a click on a watch
+    /// notification).
+    fn show_file_line(
+        &mut self,
+        path: &Path,
+        line: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(index) = self.tabs.iter().position(|t| t.path == path) else {
+            return;
+        };
+        self.activate(index, window, cx);
+        let crawler = self.tabs[index].crawler.clone();
+        crawler.update(cx, |c, cx| c.show_line_in_views(line, cx));
+        cx.notify();
+    }
+
+    /// The watch list's last match in the status bar (#30); a click shows
+    /// the line.
+    fn watch_message(&self, cx: &App) -> Option<impl IntoElement + use<>> {
+        let crawler = self.crawler().filter(|_| self.error.is_none())?.clone();
+        let (text, _) = crawler.read(cx).watch_message.clone()?;
+        Some(
+            div()
+                .id("watch-message")
+                .flex_none()
+                .max_w(px(360.))
+                .truncate()
+                .cursor_pointer()
+                .text_color(cx.theme().blue)
+                .tooltip(|window, cx| Tooltip::new(tr!("Show the line")).build(window, cx))
+                .on_click(move |_, _, cx| crawler.update(cx, |c, cx| c.show_watch_match(cx)))
+                .debug_selector(|| "watch-message".into())
+                .child(text),
+        )
+    }
+
+    /// Tells each tab whether other files are open, for Search in all open
+    /// files (#11).
+    fn update_other_files(&self, cx: &mut Context<Self>) {
+        let others = self.tabs.len() > 1;
+        for tab in &self.tabs {
+            tab.crawler.update(cx, |c, cx| {
+                if c.other_files != others {
+                    c.other_files = others;
+                    cx.notify();
+                }
+            });
+        }
+    }
+
+    /// Search in all open files (#11; klogg issue #41, not in klogg): runs
+    /// the search of tab `from` in every other tab, in a new results tab or
+    /// replacing its search (Options > General). Each searches on its own
+    /// worker; the tabs show their match counts until they are shown.
+    fn search_all_files(
+        &mut self,
+        from: &Entity<Crawler>,
+        search: &AllFilesSearch,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let new_tab = Preferences::get(cx).search.all_files_new_tab;
+        let others: Vec<Entity<Crawler>> = self
+            .tabs
+            .iter_mut()
+            .filter(|t| &t.crawler != from)
+            .map(|t| {
+                t.all_files = true;
+                t.crawler.clone()
+            })
+            .collect();
+        for crawler in others {
+            crawler.update(cx, |c, cx| {
+                c.run_all_files_search(search, new_tab, window, cx)
+            });
+        }
+        cx.notify();
+    }
+
+    /// The match count on a tab searched by Search in all open files
+    /// (#11): "…" while it searches, blue when it found something.
+    fn all_files_count(&self, tab: &Tab, cx: &App) -> Option<impl IntoElement + use<>> {
+        if !tab.all_files {
+            return None;
+        }
+        let crawler = tab.crawler.read(cx);
+        let theme = cx.theme();
+        let (text, color) = if crawler.is_searching() || crawler.log.is_none() {
+            ("…".to_owned(), theme.muted_foreground)
+        } else {
+            let n = crawler.filter.read(cx).matches().len();
+            let color = if n > 0 {
+                theme.blue
+            } else {
+                theme.muted_foreground
+            };
+            (n.to_string(), color)
+        };
+        Some(
+            div()
+                .flex_none()
+                .px_1()
+                .rounded_sm()
+                .border_1()
+                .border_color(color)
+                .text_xs()
+                .text_color(color)
+                .child(text),
+        )
     }
 
     fn add_recent(&mut self, path: &Path, cx: &mut Context<Self>) {
@@ -1743,6 +1997,7 @@ impl Workspace {
         self.error = None;
         tab.new_data = false;
         tab.new_matches = false;
+        tab.all_files = false;
         let id = tab.crawler.entity_id();
         if self.mru_cycle.is_none() {
             self.mru.retain(|&m| m != id);
@@ -1929,6 +2184,7 @@ impl Workspace {
             return;
         }
         self.tabs.remove(index);
+        self.update_other_files(cx);
         if self.tabs.is_empty() {
             self.active = 0;
             window.focus(&self.focus, cx);
@@ -2591,12 +2847,14 @@ impl Workspace {
                     div().size(px(6.)).rounded_full().bg(color)
                 }))
                 .child(self.tab_text(tab, cx))
+                .children(self.all_files_count(tab, cx))
                 .when(tooltips, |label| {
                     let path: SharedString = tab.path.display().to_string().into();
                     label.tooltip(move |window, cx| Tooltip::new(path.clone()).build(window, cx))
                 })
                 .context_menu({
                     let tab_menu = self.tab_menu.clone();
+                    let watched = tab.crawler.read(cx).watch_this_file;
                     move |menu, _, cx| {
                         *tab_menu.borrow_mut() = Some(cx.entity().downgrade());
                         menu.menu(tr!("Close this"), Box::new(CloseTab { index }))
@@ -2617,6 +2875,12 @@ impl Workspace {
                             .menu(
                                 tr!("Open containing folder"),
                                 Box::new(OpenTabFolder { index }),
+                            )
+                            .separator()
+                            .menu_with_check(
+                                tr!("Watch this file"),
+                                watched,
+                                Box::new(ToggleWatchFile { index }),
                             )
                             .separator()
                             .menu(tr!("Rename tab"), Box::new(RenameTab { index }))
@@ -2849,6 +3113,12 @@ impl Render for Workspace {
             .on_action(cx.listener(|_, _: &ImportFromKlogg, window, cx| {
                 crate::settings_bundle::import_klogg(window, cx)
             }))
+            .on_action(cx.listener(|_, _: &EditWatchList, window, cx| {
+                crate::watch_list::edit_watch_list(window, cx)
+            }))
+            .on_action(
+                cx.listener(|this, a: &ToggleWatchFile, _, cx| this.toggle_watch_file(a.index, cx)),
+            )
             .on_action(cx.listener(|_, _: &EditPredefinedFilters, window, cx| {
                 crate::saved_searches::edit_filters(window, cx)
             }))
@@ -3064,6 +3334,7 @@ impl Render for Workspace {
                                 })
                             }),
                     )
+                    .children(self.watch_message(cx))
                     .children(self.new_matches_badge(cx))
                     .child(div().flex_none().child(self.position_status(cx)))
                     .children(self.search_count(cx))
@@ -4715,6 +4986,184 @@ mod tests {
     /// New matches of an auto-refreshed search (#30): a red dot on the
     /// background tab, the status bar badge, and while the window is in the
     /// background, a mark in its title.
+    /// Search in all open files (#11): the other tabs run the search, in a
+    /// new results tab if they had one, and show their counts until shown.
+    #[gpui::test]
+    fn search_in_all_open_files(cx: &mut TestAppContext) {
+        let fx = Fixture::new("allfiles");
+        let (ws, cx) = workspace(cx, fx.config());
+        let crawlers: Vec<Entity<Crawler>> = [("a.log", 3), ("b.log", 4), ("c.log", 1)]
+            .into_iter()
+            .map(|(name, lines)| {
+                let path = fx.log(name, lines);
+                ws.update_in(cx, |ws, window, cx| ws.open(path, window, cx));
+                wait_indexed(&ws, cx);
+                ws.read_with(cx, |ws, _| ws.tabs.last().unwrap().crawler.clone())
+            })
+            .collect();
+        let search = |c: &Entity<Crawler>, text: &str, cx: &mut VisualTestContext| {
+            c.update_in(cx, |c, window, cx| {
+                c.set_search_text(text, window, cx);
+                c.start_search(window, cx);
+            });
+            cx.run_until_parked();
+        };
+        let state = |c: &Entity<Crawler>, cx: &mut VisualTestContext| {
+            c.read_with(cx, |c, cx| {
+                let titles: Vec<String> = c.results.iter().map(|r| r.title.clone()).collect();
+                (titles, c.filter.read(cx).matches().len())
+            })
+        };
+        // b.log has searched before; c.log hasn't.
+        search(&crawlers[1], "0", cx);
+        // From a.log, which is shown.
+        ws.update_in(cx, |ws, window, cx| ws.activate(0, window, cx));
+        crawlers[0].update_in(cx, |c, window, cx| {
+            assert!(c.other_files);
+            c.set_search_text("log [12]$", window, cx);
+            c.search_all_files(window, cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            state(&crawlers[0], cx),
+            (vec!["Find \"log [12]$\"".into()], 2)
+        );
+        assert_eq!(
+            state(&crawlers[1], cx),
+            (vec!["Find \"0\"".into(), "Find \"log [12]$\"".into()], 2)
+        );
+        assert_eq!(
+            state(&crawlers[2], cx),
+            (vec!["Find \"log [12]$\"".into()], 0)
+        );
+        ws.read_with(cx, |ws, _| {
+            let marked: Vec<bool> = ws.tabs.iter().map(|t| t.all_files).collect();
+            assert_eq!(marked, [false, true, true]);
+        });
+        // Shown: the count goes.
+        ws.update_in(cx, |ws, window, cx| ws.activate(1, window, cx));
+        assert!(!ws.read_with(cx, |ws, _| ws.tabs[1].all_files));
+        // The option off: each tab's current search is replaced.
+        cx.update(|_, cx| {
+            let mut o = Preferences::get(cx).clone();
+            o.search.all_files_new_tab = false;
+            Preferences::set(o, None, cx);
+        });
+        crawlers[1].update_in(cx, |c, window, cx| {
+            c.set_search_text("log 3", window, cx);
+            c.search_all_files(window, cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(state(&crawlers[0], cx), (vec!["Find \"log 3\"".into()], 0));
+        assert_eq!(state(&crawlers[1], cx).1, 1);
+        assert_eq!(state(&crawlers[2], cx), (vec!["Find \"log 3\"".into()], 0));
+        // One tab left: the command is off.
+        ws.update_in(cx, |ws, window, cx| {
+            ws.close_tab(2, window, cx);
+            ws.close_tab(1, window, cx);
+        });
+        assert!(!crawlers[0].read_with(cx, |c, _| c.other_files));
+    }
+
+    /// The watch list (#30 part 2): only lines added after opening are
+    /// checked; the actions; Watch this file; Reload and rotation.
+    #[gpui::test]
+    fn watch_list_checks_new_lines(cx: &mut TestAppContext) {
+        use kloggr_core::watch_list::{Watch, WatchList};
+        let fx = Fixture::new("watchlist");
+        let a = fx.log("a.log", 0);
+        std::fs::write(&a, "ERROR at open\nok\n").unwrap();
+        let (ws, cx) = workspace(cx, fx.config());
+        cx.update(|_, cx| {
+            crate::watch_list::WatchLists::set(
+                WatchList {
+                    watches: vec![
+                        Watch {
+                            pattern: "ERROR".into(),
+                            stop_follow: true,
+                            ..Watch::default()
+                        },
+                        Watch {
+                            pattern: "ERROR".into(),
+                            files: "*.txt".into(),
+                            ..Watch::default()
+                        },
+                    ],
+                },
+                cx,
+            )
+        });
+        ws.update_in(cx, |ws, window, cx| ws.open(a.clone(), window, cx));
+        wait_indexed(&ws, cx);
+        let crawler = ws.read_with(cx, |ws, _| ws.tabs[0].crawler.clone());
+        crawler.update(cx, |c, cx| c.set_follow(true, cx));
+        let marks = |cx: &mut VisualTestContext| -> Vec<usize> {
+            crawler.read_with(cx, |c, cx| c.filter.read(cx).marks().iter().collect())
+        };
+        let changed = |cx: &mut VisualTestContext| {
+            let tx = crawler.read_with(cx, |c, _| c.watch.changed.clone().unwrap());
+            tx.try_send(()).unwrap();
+            cx.run_until_parked();
+        };
+        let append = |text: &str, cx: &mut VisualTestContext| {
+            use std::io::Write;
+            std::fs::OpenOptions::new()
+                .append(true)
+                .open(&a)
+                .unwrap()
+                .write_all(text.as_bytes())
+                .unwrap();
+            changed(cx);
+        };
+        // Nothing at open.
+        assert!(marks(cx).is_empty());
+        // New lines: marked, follow stops at the first, the tab is marked
+        // (the badge), a notification, and the status bar message. A line
+        // without its line feed yet waits.
+        append("ERROR one\nok\nERROR two\nERROR thr", cx);
+        assert_eq!(marks(cx), [2, 4]);
+        crawler.read_with(cx, |c, cx| {
+            assert!(!c.is_following());
+            assert_eq!(c.main.read(cx).selected_lines(), 1);
+            let new = c.new_matches.unwrap();
+            assert_eq!((new.first, new.count), (2, 2));
+            let (text, line) = c.watch_message.clone().unwrap();
+            assert_eq!((text.as_str(), line), ("Watch \"ERROR\" matched line 3", 2));
+        });
+        let notified = |cx: &mut VisualTestContext| {
+            cx.update(|_, cx| {
+                cx.try_global::<WatchTargets>()
+                    .map(|t| t.0.values().map(|t| (t.line, t.count)).collect::<Vec<_>>())
+                    .unwrap_or_default()
+            })
+        };
+        assert_eq!(notified(cx), [(4, 2)]);
+        append("ee\n", cx);
+        assert_eq!(marks(cx), [2, 4, 5]);
+        // The next notification of the watch replaces it, with the count.
+        assert_eq!(notified(cx), [(5, 3)]);
+        // A click on the message shows the line.
+        crawler.update(cx, |c, cx| c.show_watch_match(cx));
+        assert!(crawler.read_with(cx, |c, _| c.watch_message.is_none()));
+        // Watch this file off: not checked, then or later.
+        ws.update(cx, |ws, cx| ws.toggle_watch_file(0, cx));
+        append("ERROR paused\n", cx);
+        ws.update(cx, |ws, cx| ws.toggle_watch_file(0, cx));
+        append("ok\n", cx);
+        assert_eq!(marks(cx), [2, 4, 5]);
+        // Reload doesn't check the file again.
+        crawler.update(cx, |c, cx| c.reload_file(cx));
+        wait_until(cx, |cx| crawler.read_with(cx, |c, _| c.reindex.is_none()));
+        cx.run_until_parked();
+        assert_eq!(marks(cx), [2, 4, 5]);
+        // Rotated: the new file is checked from its start.
+        std::fs::write(&a, "ok\nERROR new file\n").unwrap();
+        changed(cx);
+        wait_until(cx, |cx| crawler.read_with(cx, |c, _| c.reindex.is_none()));
+        cx.run_until_parked();
+        assert_eq!(marks(cx), [1]);
+    }
+
     #[gpui::test]
     fn new_matches_are_shown(cx: &mut TestAppContext) {
         let fx = Fixture::new("newmatches");

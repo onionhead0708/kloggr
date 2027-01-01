@@ -110,8 +110,8 @@ it, Close to the left and Close to the right can be given keys in
 For very large files, or to start afresh on a log that keeps growing, a tab
 can show only part of its file. The lines are numbered from 1 where the part
 starts. A muted header at the top of both views says what is left out, for
-example `⋯ 9.9 GiB skipped · Show whole file` or `⋯ 2,481 lines hidden ·
-Show whole file`. The header is not a line: it has no number, and it isn't
+example `⋯ 9.9 GiB skipped · Show whole file` or `⋯ 2,481 earlier lines
+not shown · Show whole file`. The header is not a line: it has no number, and it isn't
 searched, selected or copied. The tab's name gets a suffix (`app.log [last
 100 MB]`, `deploy.log [from line 2,482]`), and the status line says what is
 shown.
@@ -173,9 +173,9 @@ characters where they are drawn.
 
 Type a pattern in the search bar and press Enter. From left to right, as in
 klogg, the bar has: the menu of the lines shown below (see Marks), the
-context lines (see below), the option buttons, **Filters**, the search box with its recent searches, **✕**
-(clear the search box; the results stay), **Search** (Stop while a search
-runs) and **Pin**; then kloggr's **Exclude** button, **Follow** and the
+context lines and **Whole records** (see below), the option buttons, **Filters**, the search box with its recent searches, **✕**
+(clear the search box; the results stay), **Search** with its drop-down
+arrow (Stop while a search runs) and **Pin**; then kloggr's **Exclude** button, **Follow** and the
 three separator buttons (see Live files). The buttons are icons; each one's
 tooltip names it. The
 option buttons choose how the pattern is read; a button that is on has a
@@ -200,6 +200,39 @@ text, boolean, Inverse). Enter in either field searches. Turning Exclude off
 hides the field and excludes nothing; its text stays for the next time.
 A results tab remembers its exclusion.
 
+### Search in all open files
+
+The arrow on the right half of the **Search** button opens a menu with
+two more ways to search. **Search in all open files** runs the search in
+the search bar, with its options and exclusion, in every open tab of the
+window. The tab you are in searches as Search does. Each other tab shows
+its match count after its name (*…* while it searches), so you can see
+which files have it; the count goes when you show the tab. By default each
+other tab that has searched before keeps its search and gets a new results
+tab for this one. Turn off **Options > General > Search in all open files
+opens new results tabs** to replace each tab's current search instead. The
+command is greyed while one file is open or the search box is empty, and
+has no shortcut: Ctrl+Shift+F focuses the search box, as in klogg.
+
+### Search within results
+
+The same menu has **Search within results**: it searches the current results tab's matches
+for the text in the search box, and shows what it finds in a new tab, like
+`grep Timeout | grep orders`. For example, search `Timeout`, then type
+`orders` and choose Search within results: the new tab, *Find "orders" in
+"Timeout"*, lists the timeouts that mention orders, with their line numbers
+in the file. A click on one shows it in the main view, as for any result.
+Search within results again from that tab to narrow it further.
+
+The new tab is a snapshot. It doesn't change when the first tab's search
+changes, and auto-refresh doesn't add the lines appended to the file.
+Searching again in it (Enter) replaces its own search and still searches
+within the earlier ones. The session keeps it, with the searches it was
+made from. The command searches the matches only, not the context lines or
+marks, and is greyed while a search runs, when the tab has no matches, or
+when the search box is empty. It has no shortcut; one can be set in
+**Options > Shortcuts**.
+
 ### Context lines
 
 The **↑ Before** and **↓ After** fields after the lines-shown menu show that
@@ -211,6 +244,44 @@ while following a file; the match count and the overview bar count only the
 matches. With **Marks** shown alone there is no context. Empty is 0. The
 fields start from **Options > General > Context lines**, apply to every
 results tab of the file, and are not saved with the file or the session.
+
+### Whole records
+
+Many logs write one event over several lines: a line starting with a date,
+then lines without one, such as a stack trace. Tick **Whole records**, after
+the context fields, and each match shows its whole *record* in the filtered
+view: from the line starting with a date to the next such line.
+
+```
+2026-12-30 11:02:44,120 ERROR [worker-2] Order 4471 failed      ● the match
+java.lang.IllegalStateException: stock is negative for item 88    dimmed
+    at com.example.orders.Stock.take(Stock.java:52)               dimmed
+Caused by: java.sql.SQLException: deadlock detected               dimmed
+2026-12-30 11:02:44,301 INFO  [worker-2] Order 4472 placed       next record
+```
+
+It works both ways: searching `deadlock` shows the same record from its
+first line. The other lines of a record are drawn dimmed, like context lines,
+and the status bar adds how many lines the results show ("1 match found
+(4 lines)"); the match count counts the matching lines only. While following
+a file, new lines that continue the last record are added to it.
+
+- **Options > General > Record start** is the regular expression a record's
+  first line matches. The default, `^\d{4}-\d\d-\d\d[ T]\d\d:\d\d`, is
+  a line starting with a date such as `2026-12-30 11:02` or
+  `2026-12-30T11:02`. For other logs, for example: `^\[\d{4}-\d\d-\d\d`
+  for `[2026-12-30 …]`, `^[A-Z][a-z]{2} [ \d]\d \d\d:` for syslog's
+  `Dec 30 11:02:44`, `^\d\d-\d\d \d\d:\d\d` for Android logcat.
+- **Longest record** (1,000 lines by default) cuts a record there.
+- A line with no record start in the 1,000 lines before it, or past the
+  cut, is shown alone; in a file where no line matches the record start,
+  Whole records changes nothing.
+- The search pattern still matches one line at a time: `Exception.*deadlock`
+  doesn't match across the lines of a record (search either word), and
+  highlighters colour line by line.
+- The box applies to every results tab of the file and starts from
+  **Options > General > Whole records**, off by default; like the context
+  fields, it is not saved with the file.
 
 The search pattern's matches are highlighted in light blue in both views
 (quick find's in yellow); **Options > General > Match highlight colour**
@@ -351,6 +422,7 @@ find box, Ctrl+C, Ctrl+X and Ctrl+V copy, cut and paste its text.
 | Ctrl+Enter, `{`, `}` | insert a separator, previous separator, next separator |
 | `+` / `-` | make the main view bigger or smaller |
 | `w` | text wrap |
+| Ctrl+H | hide the matching lines, or show them all (see View menu; Ctrl+H on macOS too) |
 | Space | switch between the main and filtered views |
 | Ctrl+S | focus the search box |
 | F5 | reload the file |
@@ -414,6 +486,39 @@ is replaced.
 the file still has and running the last search again. **View > Stop** (Esc)
 stops a search; while a file is loading, it closes the tab.
 
+### Watch list
+
+**Tools > Watch List…** keeps patterns that kloggr checks in the lines
+added to the open files, whether they are followed or not, and what to do
+when one matches. Each row has:
+
+| Column | Meaning |
+|---|---|
+| On | The watch is checked |
+| Pattern, Regex, Aa | The text to find: plain text unless Regex is ticked; Aa is case sensitive |
+| Files | Which files it applies to: empty for all, or globs separated by `;`, such as `*payments*.log`. A glob without `/` is matched against the file name, one with `/` against the whole path |
+| Stop follow | Follow stops, with the first matching line selected in the main view |
+| Mark line | The matching lines get a mark (at most 10,000 per file until kloggr restarts) |
+| Mark tab | The red tab dot, the **● N new matches** badge and the title mark, as for new search matches above |
+| Notify | A desktop notification with the file, the watch and the line. The next match of the same watch in the same file replaces it, with "+N more". Clicking it shows the line in its tab |
+
+When a watch matches, the status bar also says *Watch "ERROR" matched line
+9912*; click it to show the line. Only new lines are checked, never a file
+as it is opened, and not again on **View > Reload**. A file that is
+rotated or rewritten is new content: it is checked once from its start
+after it is indexed again. A last line still without its line feed is
+checked when it is complete.
+
+The list is the same for every file and window, saved in `watch.toml` in
+the configuration folder; **Import…** adds the watches of a file written
+by **Export…** that aren't in the list yet. To pause it for one file,
+untick **Watch this file** in the tab's right-click menu; the lines added
+while it is paused are not checked later. The session remembers it.
+
+On macOS, the first notification asks for permission, and notifications
+only appear for the installed app, not `cargo run`. On Linux they need a
+notification service, which the usual desktops have.
+
 ## Selecting and copying
 
 Click and drag to select text, Shift+click to extend, double-click to select
@@ -473,6 +578,41 @@ Turns the overview, line numbers in each view, and text wrap on or off.
 **Freeze Columns** keeps the start of each line in place while scrolling
 horizontally; drag the separator to choose how many columns. Text wrap
 shows long lines over several rows (at most one screen per line).
+
+### Hide matching lines
+
+**View > Hide Matching Lines…** opens a bar above the main view: type a
+pattern, such as `DEBUG|heartbeat`, and press Enter. The main view leaves
+out every line that matches, so the rest of the log reads in order without
+the noise.
+
+```
+ Hide lines matching: [DEBUG|heartbeat   ] Aa .*  ☐ Search hidden lines  [Hide]  1,402 lines hidden  ✕
+ 1202  2026-12-30 10:02:11.120 INFO  [http-7] GET /api/orders 200 12ms
+ ─────────────────────────────────────────────────────── 1 hidden line ──
+ 1204  2026-12-30 10:02:11.502 WARN  [http-9] slow query: 1840ms orders.find
+```
+
+- A thin line, labelled "1 hidden line" or "N hidden lines" at the right,
+  shows where lines are left out, and the line numbers jump.
+- **Ctrl+H** (Ctrl+H on macOS too, where Cmd+H hides the application), or
+  the bar's **Hide** button, shows every line again and hides them again,
+  without searching anew. **✕** shows every line and closes the bar; the
+  pattern stays for Ctrl+H.
+- **Aa** and **.\*** are the pattern's case and regular expression options,
+  as in the search bar.
+- **The search skips hidden lines**: the results list only the lines
+  shown, and the status bar says how many matches it left out, for example
+  "0 matches found (1,402 in hidden lines)". Tick **Search hidden lines** to
+  find them too; opening such a result shows its line in the main view.
+- Quick find, Go to Line and copying work on the lines shown; Go to Line on
+  a hidden line selects the next one shown.
+- While following a file, new lines are checked as they arrive.
+- The pattern, Hide and Search hidden lines are kept per file in the
+  session.
+
+"Hidden" is used only for these lines. The header of a tab showing part of
+a file says "earlier lines not shown" instead (see Showing part of a file).
 
 ## Notes
 
@@ -635,7 +775,8 @@ it. Ctrl+N adds a tab; the text of the current tab has the keyboard focus.
   the next start; see below), check for new
   versions once a week, write a log file (and how detailed), the default search options, match highlighting and
   its colour, search history size, the context lines before and after each
-  match for new files (empty is 0), and quick find options.
+  match for new files (empty is 0), Whole records with its record start and
+  longest record (see Searching), and quick find options.
 - **View**: font (family, chosen from the installed fonts with the
   monospaced ones first; size; bold), text smoothing (the system's
   choice, subpixel or grayscale, for every window), overview bar, line

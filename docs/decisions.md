@@ -26,6 +26,11 @@ changes, and say in the new one which entry it replaces.
 
 <!-- The list below is generated from docs/decisions/: don't edit it by hand. -->
 
+- [20261231-143304](decisions/20261231-143304-hide-matching-lines.md) Hide matching lines
+- [20261231-140914](decisions/20261231-140914-whole-records.md) Whole records
+- [20261231-135040](decisions/20261231-135040-watch-list.md) Watch list
+- [20261231-133809](decisions/20261231-133809-search-in-all-open-files.md) Search in all open files
+- [20261231-132922](decisions/20261231-132922-search-within-results.md) Search within results
 - [20261231-131322](decisions/20261231-131322-export-result-and-the-search-count-in-the-status-bar.md) Export result and the search count in the status bar
 - [20261231-130342](decisions/20261231-130342-new-matches-badge-title-mark-and-attention.md) New matches: a red tab dot, a status bar badge, a title mark and a request for attention
 - [20261231-123404](decisions/20261231-123404-groups-of-predefined-filters.md) Groups of predefined filters
