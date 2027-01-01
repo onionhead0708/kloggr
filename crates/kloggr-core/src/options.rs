@@ -105,6 +105,13 @@ pub struct General {
     /// first shown (issue #63; klogg keeps no searches). Off: the tabs and
     /// their patterns come back, and nothing runs until a search is started.
     pub run_restored_searches: bool,
+    /// While the window is in the background, put a `●` before its title
+    /// when an auto-refreshed search finds new matches (#30; klogg only
+    /// marks the tab).
+    pub new_matches_title_mark: bool,
+    /// ... and ask for attention once (taskbar flash, dock bounce) until
+    /// the window is active again (#30).
+    pub new_matches_attention: bool,
 }
 
 impl Default for General {
@@ -118,6 +125,8 @@ impl Default for General {
             language: None,
             tabs_mru: false,
             run_restored_searches: true,
+            new_matches_title_mark: true,
+            new_matches_attention: true,
         }
     }
 }
@@ -581,6 +590,7 @@ mod tests {
         assert!(o.view.tab_close_buttons && !o.general.tabs_mru);
         // Not in klogg (issue #63).
         assert!(o.general.run_restored_searches);
+        assert!(o.general.new_matches_title_mark && o.general.new_matches_attention);
         assert!(!o.view.mark_lines && o.view.mark_color.is_none());
         assert!(o.view.selection_color.is_none());
         assert!(o.view.view_background.is_none() && o.view.view_foreground.is_none());
