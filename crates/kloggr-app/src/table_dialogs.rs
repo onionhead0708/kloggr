@@ -384,6 +384,9 @@ pub struct FormatsEditor {
     /// The errors and the preview, worked out again only when the formats
     /// or the selection change, not on every redraw.
     computed: Option<Computed>,
+    /// How many times [`Self::compute`] computed, for tests.
+    #[cfg(test)]
+    computes: usize,
 }
 
 struct Computed {
@@ -447,6 +450,8 @@ impl FormatsEditor {
             _subscriptions: subs,
             loading: false,
             computed: None,
+            #[cfg(test)]
+            computes: 0,
         };
         this.select(selected, window, cx);
         this
@@ -854,6 +859,10 @@ impl FormatsEditor {
             .as_ref()
             .is_some_and(|c| c.formats == self.formats && c.selected == self.selected);
         if !fresh {
+            #[cfg(test)]
+            {
+                self.computes += 1;
+            }
             self.computed = Some(Computed {
                 formats: self.formats.clone(),
                 selected: self.selected.clone(),
@@ -1585,10 +1594,268 @@ pub fn open_formats(
     );
 }
 
+// ---------------------------------------------------------------------------
+// Values…
+
+/// Lines Values… reads from the start, and the values it lists at most.
+const VALUES_LINES: usize = 1_000_000;
+const VALUES_MAX: usize = 500;
+
+/// The Values… dialog's content (#53): a column's values, ticked for the
+/// filter `=a|=b`.
+pub struct ValuesEditor {
+    crawler: Entity<Crawler>,
+    column: usize,
+    name: String,
+    /// `None` while counting.
+    values: Option<format::rows::Values>,
+    ticked: Vec<bool>,
+    _count: Option<gpui::Task<()>>,
+    /// Stops the count when the dialog closes first.
+    cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl EventEmitter<Close> for ValuesEditor {}
+
+impl Drop for ValuesEditor {
+    fn drop(&mut self) {
+        self.cancel
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+/// The values a filter text ticks: `=a|=b` (equals any of them).
+fn ticked_values(filter: &str) -> Option<Vec<&str>> {
+    filter
+        .split('|')
+        .map(|a| a.strip_prefix('='))
+        .collect::<Option<Vec<_>>>()
+        .filter(|v| !v.is_empty() && !filter.is_empty())
+}
+
+/// The filter for the values ticked: none when all or none are.
+pub fn values_filter(values: &[(String, usize)], ticked: &[bool]) -> String {
+    let on: Vec<&str> = values
+        .iter()
+        .zip(ticked)
+        .filter(|(_, t)| **t)
+        .map(|(v, _)| v.0.as_str())
+        .collect();
+    if on.is_empty() || on.len() == values.len() {
+        return String::new();
+    }
+    on.iter()
+        .map(|v| format!("={v}"))
+        .collect::<Vec<_>>()
+        .join("|")
+}
+
+impl ValuesEditor {
+    fn new(crawler: Entity<Crawler>, column: usize, cx: &mut Context<Self>) -> Self {
+        let c = crawler.read(cx);
+        let name = c.column_name(column, cx);
+        let log = c.log_arc();
+        let parser = c
+            .main_view()
+            .read(cx)
+            .table()
+            .map(|t| std::sync::Arc::new(t.parser().clone()));
+        let (tx, rx) = async_channel::bounded(1);
+        let cancel = std::sync::Arc::<std::sync::atomic::AtomicBool>::default();
+        if let (Some(log), Some(parser)) = (log, parser) {
+            let cancel = cancel.clone();
+            crate::background::spawn_blocking(
+                "kloggr-values",
+                move || {
+                    if let Ok(v) = format::rows::column_values(
+                        &log,
+                        &parser,
+                        column,
+                        VALUES_LINES,
+                        VALUES_MAX,
+                        &cancel,
+                    ) {
+                        tx.send_blocking(v).ok();
+                    }
+                },
+                cx,
+            );
+        }
+        let count = cx.spawn(async move |this, cx| {
+            if let Ok(values) = rx.recv().await {
+                this.update(cx, |this, cx| {
+                    let filter = this.crawler.read(cx).table_filter(this.column, cx);
+                    let ticked = ticked_values(&filter);
+                    this.ticked = values
+                        .values
+                        .iter()
+                        .map(|(v, _)| ticked.as_ref().is_none_or(|t| t.contains(&v.as_str())))
+                        .collect();
+                    this.values = Some(values);
+                    cx.notify();
+                })
+                .ok();
+            }
+        });
+        Self {
+            crawler,
+            column,
+            name,
+            values: None,
+            ticked: Vec::new(),
+            _count: Some(count),
+            cancel,
+        }
+    }
+
+    pub fn ok(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(values) = &self.values else {
+            return false;
+        };
+        let text = values_filter(&values.values, &self.ticked);
+        let column = self.column;
+        self.crawler.update(cx, |c, cx| {
+            c.set_table_filter(column, &text, cx);
+            c.push_filter_texts(cx);
+        });
+        cx.emit(Close);
+        true
+    }
+}
+
+impl Render for ValuesEditor {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let (border, muted) = (cx.theme().border, cx.theme().muted_foreground);
+        let body = match &self.values {
+            None => div()
+                .text_sm()
+                .text_color(muted)
+                .child(tr!("Counting the values…"))
+                .into_any_element(),
+            Some(values) => {
+                let rows = values.values.iter().enumerate().map(|(i, (v, n))| {
+                    h_flex()
+                        .gap_2()
+                        .py_0p5()
+                        .child(
+                            Checkbox::new(SharedString::from(format!("value-{i}")))
+                                .checked(self.ticked.get(i).copied().unwrap_or(false))
+                                // A value with a | can't be in the filter.
+                                .disabled(v.contains('|'))
+                                .on_click(cx.listener(move |this, on: &bool, _, cx| {
+                                    if let Some(t) = this.ticked.get_mut(i) {
+                                        *t = *on;
+                                    }
+                                    cx.notify();
+                                })),
+                        )
+                        .child(div().flex_1().text_sm().truncate().child(if v.is_empty() {
+                            tr!("(empty)").to_string()
+                        } else {
+                            v.clone()
+                        }))
+                        .child(
+                            div()
+                                .text_sm()
+                                .text_color(muted)
+                                .child(crate::table_rows::group(*n)),
+                        )
+                });
+                v_flex()
+                    .gap_1()
+                    .child(
+                        v_flex()
+                            .id("values-rows")
+                            .border_1()
+                            .border_color(border)
+                            .rounded_md()
+                            .p_2()
+                            .max_h(px(360.))
+                            .overflow_y_scroll()
+                            .children(rows),
+                    )
+                    .when(!values.complete, |d| {
+                        d.child(div().text_sm().text_color(muted).child(tr!(
+                            "The {count} most common values in the first {lines} lines.",
+                            count = values.values.len(),
+                            lines = crate::table_rows::group(values.lines)
+                        )))
+                    })
+                    .into_any_element()
+            }
+        };
+        let any = self.ticked.iter().any(|t| *t);
+        v_flex()
+            .gap_2()
+            .child(div().text_sm().text_color(muted).child(tr!(
+                "Rows whose {column} is one of:",
+                column = self.name.clone()
+            )))
+            .child(body)
+            .child(
+                h_flex()
+                    .gap_2()
+                    .child(
+                        Button::new("values-all")
+                            .label(if any { tr!("None") } else { tr!("All") })
+                            .small()
+                            .disabled(self.values.is_none())
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.ticked.iter_mut().for_each(|t| *t = !any);
+                                cx.notify();
+                            })),
+                    )
+                    .child(div().flex_1())
+                    .children(crate::dialogs::ordered(vec![
+                        (
+                            Role::Cancel,
+                            Button::new("values-cancel")
+                                .label(tr!("Cancel"))
+                                .small()
+                                .on_click(cx.listener(|_, _, _, cx| cx.emit(Close))),
+                        ),
+                        (
+                            Role::Ok,
+                            Button::new("values-ok")
+                                .label(tr!("OK"))
+                                .small()
+                                .primary()
+                                .disabled(self.values.is_none())
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.ok(cx);
+                                })),
+                        ),
+                    ])),
+            )
+    }
+}
+
+/// The header's Values…: tick the values to keep.
+pub fn open_values(crawler: Entity<Crawler>, column: usize, window: &mut Window, cx: &mut App) {
+    if crawler.read(cx).main_view().read(cx).table().is_none() {
+        return;
+    }
+    let editor = cx.new(|cx| ValuesEditor::new(crawler, column, cx));
+    window
+        .subscribe(&editor, cx, |_, _: &Close, window, cx| {
+            window.close_dialog(cx)
+        })
+        .detach();
+    let title = editor.read(cx).name.clone();
+    crate::dialogs::open_editor(
+        tr!("Values of {column}", column = title),
+        420.,
+        editor,
+        |e, _, cx| e.update(cx, |e, cx| e.ok(cx)),
+        window,
+        cx,
+    );
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui::TestAppContext;
+    use gpui::{TestAppContext, VisualTestContext};
 
     const LOGBACK: &str = "2027-01-02 09:58:00.158 [main] INFO  c.e.Api - started\n";
 
@@ -1687,6 +1954,31 @@ mod tests {
             .find(|f| f.id == "builtin:logback-log4j")
             .unwrap();
         assert_eq!(saved.formats[0].pattern, original.pattern);
+    }
+
+    /// The errors and the preview are computed again after an edit, not at
+    /// each render.
+    #[gpui::test]
+    fn renders_without_edits_compute_once(cx: &mut TestAppContext) {
+        let (editor, cx) = open(Some("builtin:logback-log4j".into()), cx);
+        let computes = |cx: &mut VisualTestContext| editor.read_with(cx, |e, _| e.computes);
+        cx.run_until_parked();
+        let first = computes(cx);
+        assert!(first >= 1);
+        for _ in 0..3 {
+            cx.update(|window, _| window.refresh());
+            cx.run_until_parked();
+        }
+        assert_eq!(computes(cx), first, "redraws reuse it");
+        cx.update(|window, cx| {
+            editor.update(cx, |e, cx| {
+                e.duplicate(window, cx);
+                e.name.update(cx, |s, cx| s.set_value("Mine", window, cx));
+                e.edited(window, cx);
+            })
+        });
+        cx.run_until_parked();
+        assert!(computes(cx) > first, "an edit computes again");
     }
 
     /// OK saves the formats only: a column layout changed in a tab while

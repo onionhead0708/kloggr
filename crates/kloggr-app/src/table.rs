@@ -132,12 +132,13 @@ impl TableFormats {
 
 /// The lines used to pick a format and to fit the columns: the file's
 /// first lines and some from its middle, as shown.
-/// Each line's start only ([`table::line_head`]): a file of 10 MB lines
-/// costs 400 × 64 KiB at most.
-fn sample(log: &LogFile) -> Vec<Vec<u8>> {
+/// Each line's start only, read as such ([`LogFile::text_line_head`]): a
+/// file of 10 MB lines costs 400 × 64 KiB at most, ANSI sequences
+/// included.
+pub fn sample(log: &LogFile) -> Vec<Vec<u8>> {
     format::detect_sample(log.line_count())
         .filter_map(|n| {
-            log.text_line(n)
+            log.text_line_head(n, table::PARSE_LIMIT)
                 .map(|l| table::line_head(log.encoding(), &l).to_vec())
         })
         .collect()
@@ -148,7 +149,7 @@ fn sample(log: &LogFile) -> Vec<Vec<u8>> {
 pub fn preview_lines(log: &LogFile) -> Vec<String> {
     (0..log.line_count().min(format::DETECT_LINES))
         .filter_map(|n| {
-            log.text_line(n).map(|l| {
+            log.text_line_head(n, table::PARSE_LIMIT).map(|l| {
                 log.encoding()
                     .decode(table::line_head(log.encoding(), &l))
                     .into_owned()
@@ -159,17 +160,32 @@ pub fn preview_lines(log: &LogFile) -> Vec<String> {
 
 /// The format for `log`: the one with id `id`, else (Auto, or a format
 /// that is gone) the one matching its name, else the detected one.
-pub fn choose(parsers: &[Parser], log: &LogFile, id: Option<&str>) -> Option<usize> {
+/// `lines` is the file's [`sample`].
+pub fn choose(
+    parsers: &[Parser],
+    log: &LogFile,
+    id: Option<&str>,
+    lines: &[Vec<u8>],
+) -> Option<usize> {
     if let Some(i) = id.and_then(|id| parsers.iter().position(|p| p.format().id == id)) {
         return Some(i);
     }
-    let lines = sample(log);
     let decoded: Vec<String> = lines
         .iter()
         .map(|l| log.encoding().decode(l).into_owned())
         .collect();
     let found = format::for_file(parsers, log.path(), decoded.iter().map(|l| l.as_bytes()))?;
     parsers.iter().position(|p| std::ptr::eq(p, found))
+}
+
+/// Table mode's rows in another order than the file's (#53).
+#[derive(Clone, Debug)]
+pub enum RowOrder {
+    /// Sorted by a column: the rows kept, in order.
+    Sorted(Arc<kloggr_core::format::rows::SortedRows>),
+    /// Newest first: the file's rows backwards. The continuation lines,
+    /// when a pass found them, else each line is split to know.
+    Reversed(Option<Arc<kloggr_core::search::LineSet>>),
 }
 
 /// The format and columns of a view in table mode.
@@ -189,12 +205,14 @@ pub struct TableState {
 
 impl TableState {
     /// Table mode with `parsers[index]` on `log`, in `layout` (or the
-    /// format's own).
+    /// format's own), fitting the columns to `lines`, the file's
+    /// [`sample`].
     pub fn new(
         parsers: Arc<[Parser]>,
         index: usize,
         layout: Option<&Layout>,
         log: &LogFile,
+        lines: &[Vec<u8>],
     ) -> Self {
         let parser = &parsers[index];
         let applied = Layout::apply(layout, parser);
@@ -203,17 +221,18 @@ impl TableState {
             .iter()
             .map(|c| {
                 (
-                    text_columns(&c.name).clamp(MIN_WIDTH, MAX_AUTO_WIDTH),
+                    // Room for the sort and filter marks after the name.
+                    (text_columns(&c.name) + 3).clamp(MIN_WIDTH, MAX_AUTO_WIDTH),
                     false,
                 )
             })
             .collect();
         let mut fitted: Vec<usize> = widths.iter().map(|w| w.0).collect();
         let (mut scratch, mut fields) = (parser.scratch(), Vec::new());
-        for line in sample(log) {
+        for line in lines {
             table::measure(
                 log.encoding(),
-                &line,
+                line,
                 parser,
                 &mut scratch,
                 &mut fields,
@@ -277,6 +296,16 @@ impl TableState {
     /// belong to the row above), else in the last one.
     pub fn spanning(&self) -> bool {
         self.format().continuation == Continuation::RowAbove
+    }
+
+    /// Whether line `line` splits: it starts a row, unless its format
+    /// gives lines that don't split rows of their own.
+    pub fn splits(&self, log: &LogFile, line: usize) -> bool {
+        if !self.parser().joins_continuations() {
+            return true;
+        }
+        log.text_line_head(line, table::PARSE_LIMIT)
+            .is_some_and(|l| self.parser().is_match(log.encoding().decode(&l).as_bytes()))
     }
 
     /// Line `bytes` (as shown) as a row.
@@ -374,7 +403,7 @@ impl TableState {
             return;
         };
         let mut fitted = vec![0; parser.columns().len()];
-        fitted[field] = text_columns(&name).clamp(MIN_WIDTH, MAX_AUTO_WIDTH);
+        fitted[field] = (text_columns(&name) + 3).clamp(MIN_WIDTH, MAX_AUTO_WIDTH);
         for line in sample(log) {
             table::measure(
                 log.encoding(),
@@ -465,9 +494,45 @@ impl TableState {
                 .eq(self.order.iter().copied())
     }
 
-    /// The header text for `columns`.
-    pub fn header(&self, columns: &[TableColumn]) -> String {
-        table::header_text(&self.names(), columns)
+    /// The header text with the sort's ↑ or ↓ and a filter's ⏷ after the
+    /// names, the names cut so that the marks show (#53).
+    pub fn header_marked(
+        &self,
+        columns: &[TableColumn],
+        marks: &crate::log_view::TableMarks,
+    ) -> String {
+        let names = self.names();
+        let marked: Vec<String> = names
+            .iter()
+            .enumerate()
+            .map(|(k, name)| {
+                let mut mark = String::new();
+                match marks.sort {
+                    Some((c, false)) if c == k => mark.push('↑'),
+                    Some((c, true)) if c == k => mark.push('↓'),
+                    _ => {}
+                }
+                if marks.newest && marks.time == Some(k) {
+                    mark.push('↓');
+                }
+                if marks.filtered.contains(&k) {
+                    mark.push('⏷');
+                }
+                if mark.is_empty() {
+                    return (*name).to_owned();
+                }
+                let width = columns
+                    .iter()
+                    .find(|c| c.field == k)
+                    .map_or(usize::MAX, |c| c.width);
+                let room = width.saturating_sub(text_columns(&mark) + 1);
+                let mut cut: String = (*name).to_owned();
+                while text_columns(&cut) > room && cut.pop().is_some() {}
+                format!("{cut} {mark}")
+            })
+            .collect();
+        let refs: Vec<&str> = marked.iter().map(String::as_str).collect();
+        table::header_text(&refs, columns)
     }
 }
 
@@ -490,8 +555,8 @@ mod tests {
         let log = LogFile::open(&path).unwrap();
         let (parsers, _) = Formats::default().parsers();
         let parsers: Arc<[Parser]> = parsers.into();
-        let i = choose(&parsers, &log, None).unwrap();
-        (TableState::new(parsers, i, None, &log), path)
+        let i = choose(&parsers, &log, None, &sample(&log)).unwrap();
+        (TableState::new(parsers, i, None, &log, &sample(&log)), path)
     }
 
     fn shown(t: &TableState) -> Vec<&str> {
@@ -516,8 +581,8 @@ mod tests {
         let (parsers, _) = Formats::default().parsers();
         let parsers: Arc<[Parser]> = parsers.into();
         let start = std::time::Instant::now();
-        let i = choose(&parsers, &log, None).unwrap();
-        let t = TableState::new(parsers, i, None, &log);
+        let i = choose(&parsers, &log, None, &sample(&log)).unwrap();
+        let t = TableState::new(parsers, i, None, &log, &sample(&log));
         let lines = preview_lines(&log);
         assert!(start.elapsed() < std::time::Duration::from_secs(1));
         assert_eq!(t.format().id, "builtin:logback-log4j");
@@ -545,7 +610,13 @@ mod tests {
         assert_eq!(layout.columns[3].width, Some(9));
 
         let log = LogFile::open(&path).unwrap();
-        let again = TableState::new(t.parsers.clone(), t.index, Some(&layout), &log);
+        let again = TableState::new(
+            t.parsers.clone(),
+            t.index,
+            Some(&layout),
+            &log,
+            &sample(&log),
+        );
         assert_eq!(shown(&again), shown(&t));
         assert_eq!(again.manual_width(2), Some(9));
 

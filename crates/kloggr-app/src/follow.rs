@@ -291,10 +291,16 @@ impl Crawler {
                 // Table mode with no format found yet (an empty file that is
                 // followed, a session restored while it grows): the new
                 // lines may have one (#53).
-                if self.is_table_mode() && self.main.read(cx).table().is_none() {
+                // Throttled: while the first lines fill, then each time the
+                // file doubled.
+                if self.is_table_mode()
+                    && self.main.read(cx).table().is_none()
+                    && self.rows.detect_again(log.line_count())
+                {
                     self.apply_table(cx);
                 }
                 self.refresh_search(cx);
+                self.table_grew(cx);
                 self.update_notes(cx);
                 self.check_watches(cx);
             }
@@ -481,6 +487,8 @@ impl Crawler {
     /// stopped: the caller closes the tab, as klogg does.
     pub(crate) fn stop(&mut self, cx: &mut Context<Self>) -> bool {
         self.stop_search();
+        // Table mode's pass (#53): the table keeps the rows it had.
+        self.stop_rows(cx);
         for view in [&self.main, &self.filtered] {
             view.update(cx, |v, _| v.cancel_save());
         }

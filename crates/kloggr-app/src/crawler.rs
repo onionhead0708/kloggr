@@ -517,9 +517,9 @@ pub struct Crawler {
     /// file grows.
     pub(crate) searched: Option<(usize, usize)>,
     /// Lines and bytes of the file snapshot the running search covers.
-    search_covers: (usize, usize),
+    pub(crate) search_covers: (usize, usize),
     /// The running search only adds the lines appended to the file.
-    updating: bool,
+    pub(crate) updating: bool,
     /// Matches an auto-refresh found since the user last looked (#30): the
     /// status bar's "● N new matches".
     pub(crate) new_matches: Option<NewMatches>,
@@ -546,6 +546,10 @@ pub struct Crawler {
     notes_split: Entity<ResizableState>,
     cancel: Arc<AtomicBool>,
     _search: Option<Task<()>>,
+    /// Table mode (#53): the rows the search, the filters and the sort
+    /// give, and the pass finding them.
+    pub(crate) rows: crate::table_rows::TableRowsState,
+    pub(crate) _rows: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -677,6 +681,8 @@ impl Crawler {
                 if this.log.is_some() && follow::watch_settings(cx) != this.watch.settings {
                     this.start_watching(cx);
                 }
+                // Options > View > Sort up to (#53).
+                this.sort_limit_changed(cx);
             }),
             cx.on_focus_in(&main_focus, window, |this, _, _| this.target = Target::Main),
             cx.subscribe_in(
@@ -773,6 +779,8 @@ impl Crawler {
             highlighter_sets: None,
             cancel: Arc::default(),
             _search: None,
+            rows: Default::default(),
+            _rows: None,
             _subscriptions: subscriptions,
         }
     }
@@ -859,15 +867,8 @@ impl Crawler {
         }
         self.table = on.then(Default::default);
         self.apply_table(cx);
-        // No search in table mode until it filters the rows (PR 3): the
-        // search stops and its highlights go, and comes back after.
-        if on {
-            let pattern = self.last_pattern.take();
-            self.clear_search(cx);
-            self.last_pattern = pattern;
-        } else if let Some(pattern) = self.last_pattern.clone() {
-            self.run(pattern, cx);
-        }
+        // The search stays: in table mode it filters the rows (#53, the
+        // owner's choice A), and the results view has it again after.
         cx.emit(CrawlerEvent::SessionChanged);
         cx.emit(CrawlerEvent::Status);
     }
@@ -899,18 +900,33 @@ impl Crawler {
         let state = match (&self.table, &self.log) {
             (Some(t), Some(log)) => {
                 let parsers = crate::table::TableFormats::parsers(cx);
-                crate::table::choose(&parsers, log, t.format.as_deref()).map(|i| {
+                // Sampled once, to choose the format and fit its columns.
+                let lines = crate::table::sample(log);
+                crate::table::choose(&parsers, log, t.format.as_deref(), &lines).map(|i| {
                     let id = parsers[i].format().id.clone();
                     let layout = crate::table::TableFormats::layout(cx, &id);
-                    let mut state =
-                        crate::table::TableState::new(parsers.clone(), i, layout.as_ref(), log);
+                    let mut state = crate::table::TableState::new(
+                        parsers.clone(),
+                        i,
+                        layout.as_ref(),
+                        log,
+                        &lines,
+                    );
                     state.chosen = t.format.as_deref() == Some(id.as_str());
                     state
                 })
             }
             _ => None,
         };
+        let found = state.is_some();
         self.main.update(cx, |v, cx| v.set_table(state, cx));
+        self.rows.no_format_at = match (&self.table, &self.log) {
+            (Some(_), Some(log)) if !found => log.line_count(),
+            _ => 0,
+        };
+        // The rows for the format (the filters and sort name its columns).
+        self.push_filter_texts(cx);
+        self.apply_rows(cx);
         cx.notify();
     }
 
@@ -948,6 +964,38 @@ impl Crawler {
                 })
             }
             TableRequest::ResetColumns => self.reset_table_layout(cx),
+            TableRequest::Sort(column) => self.table_header_clicked(column, cx),
+            TableRequest::SortBy(column, descending) => {
+                let name = self.column_name(column, cx);
+                self.set_table_sort(
+                    Some(kloggr_core::settings::SavedSort {
+                        column: Some(name),
+                        descending,
+                    }),
+                    cx,
+                );
+            }
+            TableRequest::FileOrder => self.set_table_sort(None, cx),
+            TableRequest::NewestFirst => self.set_table_sort(
+                Some(kloggr_core::settings::SavedSort {
+                    column: None,
+                    descending: true,
+                }),
+                cx,
+            ),
+            TableRequest::Values(column) => window.defer(cx, move |window, cx| {
+                crate::table_dialogs::open_values(this, column, window, cx)
+            }),
+            TableRequest::Fold => {
+                let fold = !self.table_fold();
+                self.set_table_fold(fold, cx);
+            }
+            TableRequest::FilterRow => self.toggle_filter_row(cx),
+            TableRequest::Filter(column) => {
+                let text = self.main.read(cx).filter_text(column, cx);
+                self.set_table_filter(column, &text, cx);
+            }
+            TableRequest::ClearFilters => self.clear_table_filters(cx),
         }
     }
 
@@ -1188,6 +1236,11 @@ impl Crawler {
         self.log.as_deref()
     }
 
+    /// The file, to read on a worker.
+    pub(crate) fn log_arc(&self) -> Option<Arc<LogFile>> {
+        self.log.clone()
+    }
+
     pub fn main_view(&self) -> &Entity<LogView> {
         &self.main
     }
@@ -1258,16 +1311,13 @@ impl Crawler {
     /// `replaceCurrentSearch`).
     pub fn start_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.close_suggestions(cx);
-        // Table mode (#53): Search is greyed until it filters the rows.
-        if self.is_table_mode() {
-            return;
-        }
         let text = self.input.read(cx).value().to_string();
         if text.is_empty() {
             self.clear_search(cx);
             return;
         }
-        if std::mem::take(&mut self.keep_results) && self.log.is_some() {
+        // Table mode (#53): no results tabs.
+        if std::mem::take(&mut self.keep_results) && self.log.is_some() && !self.is_table_mode() {
             self.new_results(window, cx);
         }
         let without = self.exclusion(cx);
@@ -1279,7 +1329,7 @@ impl Crawler {
         self.run(self.options.pattern(&text).without(without), cx);
         // Options > Search: the arrow keys then go through the results
         // (klogg issue #171; klogg keeps the focus in the search box).
-        if Preferences::get(cx).search.focus_results {
+        if Preferences::get(cx).search.focus_results && !self.is_table_mode() {
             let focus = self.filtered.focus_handle(cx);
             window.focus(&focus, cx);
         }
@@ -1344,6 +1394,10 @@ impl Crawler {
         self.filtered.update(cx, |v, cx| v.reset(cx));
         self.set_search_highlight(None, cx);
         self.info = SearchInfo::default();
+        // Table mode (#53): the rows the search left out come back.
+        if self.is_table_mode() {
+            self.apply_rows(cx);
+        }
         cx.notify();
     }
 
@@ -1508,13 +1562,6 @@ impl Crawler {
         cx: &mut Context<Self>,
     ) {
         self.stop_search();
-        // Table mode: kept for when it is turned off (see `set_table_mode`).
-        if self.is_table_mode() {
-            self.set_search_highlight(None, cx);
-            self.last_pattern = Some(pattern);
-            cx.notify();
-            return;
-        }
         self.updating = update.is_some();
         let from = update.unwrap_or(0);
         if !self.updating {
@@ -1699,6 +1746,9 @@ impl Crawler {
                     let line = self.current_line;
                     self.filtered.update(cx, |v, cx| v.show_line(line, cx));
                 }
+                // Table mode (#53): the matches filter the rows.
+                let updated = self.updating;
+                self.table_search_done(updated, cx);
                 // The file may have grown during the search.
                 self.refresh_search(cx);
             }
@@ -2359,6 +2409,10 @@ impl Crawler {
         self.input
             .update(cx, |input, cx| input.set_value("", window, cx));
         self.close_suggestions(cx);
+        // Table mode (#53): clearing the box shows every row again.
+        if self.is_table_mode() && self.last_pattern.is_some() {
+            self.clear_search(cx);
+        }
         let focus = self.input.focus_handle(cx);
         window.focus(&focus, cx);
         cx.notify();
@@ -2388,11 +2442,10 @@ impl Crawler {
             Button::new("search")
                 .icon(KloggrIcon::Search)
                 .map(|b| {
-                    // Table mode (#53, the owner): greyed until the search
-                    // filters the rows, with the column filters.
+                    // Table mode (#53): the search keeps the rows with a
+                    // match.
                     if table_mode {
-                        b.tooltip(tr!("Search in table mode comes with the filters"))
-                            .disabled(true)
+                        b.tooltip(tr!("Show the rows with a match (Enter)"))
                     } else {
                         b.tooltip(tr!("Search (Enter)"))
                     }
@@ -2887,6 +2940,7 @@ impl Crawler {
                     .child(search),
             )
             .children(self.render_exclude_row(cx))
+            .children(self.render_rows_note(cx))
     }
 
     /// Columns ▾: shows or hides column `field` (#53).
@@ -5533,12 +5587,12 @@ java.lang.IllegalStateException: boom
         assert!(cx.debug_bounds("table-strip").is_none());
     }
 
-    /// Until the search filters the rows (PR 3), table mode has no search
-    /// (the owner): the bar is in the strip above the table with Search
-    /// greyed, nothing runs or is highlighted, there are no results, and
-    /// the last search comes back with the lines.
+    /// Table mode (#53, the owner's choice A): the search keeps the rows
+    /// with a match in any of their lines; the search bar is in the strip,
+    /// without the results' controls; turning table mode off gives the
+    /// results view its matches.
     #[gpui::test]
-    fn no_search_in_table_mode(cx: &mut TestAppContext) {
+    fn the_search_filters_rows_in_table_mode(cx: &mut TestAppContext) {
         let log = TempLog::with_text("table-search", LOGBACK);
         let (crawler, cx) = crawler(cx, &log);
         cx.update(|_, cx| crate::table::TableFormats::init(None, cx));
@@ -5549,13 +5603,16 @@ java.lang.IllegalStateException: boom
         let highlighted = |crawler: &Entity<Crawler>, cx: &mut VisualTestContext| {
             crawler.read_with(cx, |c, cx| c.main.read(cx).has_search_highlight())
         };
-        assert!(highlighted(&crawler, cx));
+        let shown = |crawler: &Entity<Crawler>, cx: &mut VisualTestContext| {
+            crawler.read_with(cx, |c, cx| c.main.read(cx).shown_lines(cx))
+        };
         let below = cx.debug_bounds("search-split").unwrap();
         assert!(cx.debug_bounds("table-strip").is_none());
 
         crawler.update(cx, |c, cx| c.set_table_mode(true, cx));
         cx.run_until_parked();
-        assert!(!highlighted(&crawler, cx));
+        assert!(highlighted(&crawler, cx));
+        assert_eq!(shown(&crawler, cx), [0, 4], "the rows with \"main\"");
         // The search bar is in the strip, above the table.
         let strip = cx.debug_bounds("table-strip").unwrap();
         let split = cx.debug_bounds("search-split").unwrap();
@@ -5564,25 +5621,26 @@ java.lang.IllegalStateException: boom
         // Keep results is hidden, and its shortcut does nothing.
         cx.dispatch_action(ToggleKeepResults);
         assert!(!crawler.read_with(cx, |c, _| c.keep_results));
-        // No "2 matches found", and no results to export.
-        assert_eq!(matches(&crawler, cx), Vec::<usize>::new());
-        assert_eq!(info(&crawler, cx).text, "");
-        // Enter, or a search started anyway (auto-refresh), doesn't run.
-        let before = info(&crawler, cx);
-        search(&crawler, cx, "ERROR", SearchOptions::default());
-        crawler.update_in(cx, |c, window, cx| {
-            c.run(c.options.pattern("ERROR"), cx);
-            c.search_within_results(window, cx);
-        });
+        // A match on a stack trace line keeps its whole row.
+        search(&crawler, cx, "boom", SearchOptions::default());
+        assert_eq!(shown(&crawler, cx), [1, 2, 3]);
+        // Search within results, which makes results, does nothing.
+        crawler.update_in(cx, |c, window, cx| c.search_within_results(window, cx));
         cx.run_until_parked();
-        assert!(!crawler.read_with(cx, |c, _| c.is_searching()));
-        assert!(!highlighted(&crawler, cx));
-        assert_eq!(info(&crawler, cx).text, before.text);
+        assert_eq!(shown(&crawler, cx), [1, 2, 3]);
+        // No match: no rows. Clearing the box gives them all back.
+        search(&crawler, cx, "nothing here", SearchOptions::default());
+        assert_eq!(shown(&crawler, cx), Vec::<usize>::new());
+        crawler.update_in(cx, |c, window, cx| c.clear_search_text(window, cx));
+        cx.run_until_parked();
+        assert_eq!(shown(&crawler, cx), [0, 1, 2, 3, 4]);
 
-        // Off again: the last search (the one started in table mode) runs.
+        // Off again: every line, and the results view has the matches.
+        search(&crawler, cx, "ERROR", SearchOptions::default());
         crawler.update(cx, |c, cx| c.set_table_mode(false, cx));
         cx.run_until_parked();
         assert_eq!(matches(&crawler, cx), [1]);
+        assert_eq!(shown(&crawler, cx), [0, 1, 2, 3, 4]);
         assert!(highlighted(&crawler, cx));
         assert!(cx.debug_bounds("table-strip").is_none());
     }
@@ -5828,6 +5886,583 @@ java.lang.IllegalStateException: boom
         );
     }
 
+    /// Table mode (#53): a column filter, the sort by each header click,
+    /// newest first and fold, in the session; a growing file's new rows
+    /// are filtered and slot into the sort.
+    #[gpui::test]
+    fn filters_sort_and_fold(cx: &mut TestAppContext) {
+        let log = TempLog::with_text("table-rows", LOGBACK);
+        let (crawler, cx) = crawler(cx, &log);
+        cx.update(|_, cx| crate::table::TableFormats::init(None, cx));
+        crawler.update(cx, |c, cx| c.set_table_mode(true, cx));
+        cx.run_until_parked();
+        let shown = |cx: &mut VisualTestContext| {
+            crawler.read_with(cx, |c, cx| c.main.read(cx).shown_lines(cx))
+        };
+        let column = |name: &str, cx: &mut VisualTestContext| {
+            crawler.read_with(cx, |c, cx| {
+                let main = c.main.read(cx);
+                let t = main.table().unwrap();
+                t.parser()
+                    .columns()
+                    .iter()
+                    .position(|c| c.name == name)
+                    .unwrap()
+            })
+        };
+        let (level, time) = (column("level", cx), column("time", cx));
+        let click = |k: usize, cx: &mut VisualTestContext| {
+            crawler.update(cx, |c, cx| c.table_header_clicked(k, cx));
+            cx.run_until_parked();
+        };
+
+        crawler.update(cx, |c, cx| c.set_table_filter(level, "ERROR|WARN", cx));
+        cx.run_until_parked();
+        assert_eq!(shown(cx), [1, 2, 3, 4], "a row with its stack trace");
+        // A bad filter: its error, and no filter.
+        crawler.update(cx, |c, cx| c.set_table_filter(level, "/(/", cx));
+        cx.run_until_parked();
+        assert_eq!(shown(cx), [0, 1, 2, 3, 4]);
+        assert_eq!(crawler.read_with(cx, |c, _| c.rows.errors.len()), 1);
+        crawler.update(cx, |c, cx| c.set_table_filter(level, "", cx));
+        cx.run_until_parked();
+
+        // Level ascending (ERROR, INFO, WARN), descending, then file order.
+        click(level, cx);
+        assert_eq!(shown(cx), [1, 2, 3, 0, 4]);
+        // `]` and `[` go by the rows shown (#216 review): marks on lines 4
+        // and 1 are rows 4 and 0.
+        let main = crawler.read_with(cx, |c, _| c.main_view().clone());
+        crawler.update(cx, |c, cx| {
+            c.toggle_marks_for_test(4, cx);
+            c.toggle_marks_for_test(1, cx);
+        });
+        main.update(cx, |v, cx| v.set_selection_for_test(Selection::Line(3), cx));
+        cx.simulate_keystrokes("]");
+        assert_eq!(selection(&main, cx), Selection::Line(4));
+        cx.simulate_keystrokes("] [");
+        assert_eq!(selection(&main, cx), Selection::Line(0));
+        cx.simulate_keystrokes("[");
+        assert_eq!(selection(&main, cx), Selection::Line(0), "none before");
+        crawler.update(cx, |c, cx| {
+            c.toggle_marks_for_test(4, cx);
+            c.toggle_marks_for_test(1, cx);
+        });
+        click(level, cx);
+        assert_eq!(shown(cx), [4, 0, 1, 2, 3]);
+        click(level, cx);
+        assert_eq!(shown(cx), [0, 1, 2, 3, 4]);
+        // The time column: newest first, then oldest first again.
+        click(time, cx);
+        assert!(crawler.read_with(cx, |c, _| c.table_newest_first()));
+        assert_eq!(shown(cx), [4, 1, 2, 3, 0]);
+        // Folded: first lines only, newest first too.
+        crawler.update(cx, |c, cx| c.set_table_fold(true, cx));
+        cx.run_until_parked();
+        assert_eq!(shown(cx), [4, 1, 0]);
+        click(time, cx);
+        assert_eq!(shown(cx), [0, 1, 4]);
+
+        // Kept in the session with the filter, and restored.
+        crawler.update(cx, |c, cx| {
+            c.set_table_fold(false, cx);
+            c.set_table_filter(level, "ERROR|INFO", cx);
+            c.table_header_clicked(level, cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(shown(cx), [1, 2, 3, 0]);
+        let saved = crawler.read_with(cx, |c, _| c.table.clone().unwrap());
+        assert_eq!(saved.filters.len(), 1);
+        assert_eq!(
+            saved.sort.as_ref().and_then(|s| s.column.as_deref()),
+            Some("level")
+        );
+        crawler.update(cx, |c, cx| c.set_table_mode(false, cx));
+        cx.run_until_parked();
+        assert_eq!(shown(cx), [0, 1, 2, 3, 4]);
+        crawler.update(cx, |c, cx| {
+            c.table = Some(saved.clone());
+            c.apply_table(cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(shown(cx), [1, 2, 3, 0]);
+
+        // New rows are filtered and slot into the sort.
+        append(
+            &log,
+            "2027-01-02 09:58:02.000 [main] ERROR c.e.Api - again\n2027-01-02 09:58:03.000 [main] WARN  c.e.Api - no\n",
+        );
+        file_changed(&crawler, cx);
+        cx.run_until_parked();
+        assert_eq!(shown(cx), [1, 2, 3, 5, 0]);
+        // A line still being written isn't a row yet (#216 review): once
+        // it ends, it is filtered and sorted as a whole.
+        append(&log, "2027-01-02 09:58:04.000 [main] ER");
+        file_changed(&crawler, cx);
+        cx.run_until_parked();
+        assert_eq!(shown(cx), [1, 2, 3, 5, 0]);
+        append(&log, "ROR c.e.Api - late\n");
+        file_changed(&crawler, cx);
+        cx.run_until_parked();
+        assert_eq!(shown(cx), [1, 2, 3, 5, 7, 0]);
+    }
+
+    /// #216 review, must-fix 3: rows resolved on a worker (RowMap) are
+    /// the view's in every order; Save to file writes the rows' lines in
+    /// the file's order, newest first and sorted, whole or selected, and
+    /// with several ranges selected under hidden lines (#52).
+    #[gpui::test]
+    fn rows_map_to_lines_off_the_ui_thread(cx: &mut TestAppContext) {
+        use kloggr_core::Selection;
+        let log = TempLog::with_text("table-save", LOGBACK);
+        let (crawler, cx) = crawler(cx, &log);
+        cx.update(|_, cx| crate::table::TableFormats::init(None, cx));
+        crawler.update(cx, |c, cx| c.set_table_mode(true, cx));
+        cx.run_until_parked();
+        let main = crawler.read_with(cx, |c, _| c.main.clone());
+        let agree = |what: &str, cx: &mut VisualTestContext| {
+            let (view, map) = main.read_with(cx, |v, cx| v.lines_both_ways(cx));
+            assert_eq!(view, map, "{what}");
+        };
+        let out = log.0.with_extension("saved");
+        let save = |selected: bool, cx: &mut VisualTestContext| {
+            main.update_in(cx, |v, window, cx| {
+                v.save_for_test(selected, out.clone(), window, cx)
+            });
+            cx.run_until_parked();
+            let text = std::fs::read_to_string(&out).unwrap();
+            let all: Vec<&str> = LOGBACK.lines().collect();
+            text.lines()
+                .map(|l| all.iter().position(|a| *a == l).unwrap())
+                .collect::<Vec<_>>()
+        };
+        let (level, time) = crawler.read_with(cx, |c, cx| {
+            let t = c.main.read(cx);
+            let cols = t.table().unwrap().parser().columns();
+            let at = |n: &str| cols.iter().position(|c| c.name == n).unwrap();
+            (at("level"), at("time"))
+        });
+        agree("file order", cx);
+        // Newest first: rows 4, 1, 2, 3, 0.
+        crawler.update(cx, |c, cx| c.table_header_clicked(time, cx));
+        cx.run_until_parked();
+        agree("newest first", cx);
+        assert_eq!(save(false, cx), [0, 1, 2, 3, 4], "the file's order");
+        main.update(cx, |v, cx| {
+            v.set_selection_for_test(Selection::range(0, 1), cx)
+        });
+        assert_eq!(save(true, cx), [1, 4]);
+        // Sorted by level, descending: 4, 0, 1, 2, 3.
+        crawler.update(cx, |c, cx| {
+            c.table_header_clicked(time, cx);
+            c.table_header_clicked(level, cx);
+            c.table_header_clicked(level, cx);
+        });
+        cx.run_until_parked();
+        agree("sorted", cx);
+        assert_eq!(save(false, cx), [0, 1, 2, 3, 4]);
+        main.update(cx, |v, cx| {
+            v.set_selection_for_test(Selection::range(0, 1), cx)
+        });
+        assert_eq!(save(true, cx), [0, 4]);
+        // File order with rows left out (line 0's) and several ranges
+        // selected: rows 0 and 3 are lines 1 and 4.
+        crawler.update(cx, |c, cx| {
+            c.table_header_clicked(level, cx);
+            c.set_table_filter(level, "ERROR|WARN", cx);
+        });
+        cx.run_until_parked();
+        agree("filtered", cx);
+        main.update(cx, |v, cx| {
+            let s = Selection::range(0, 0).toggled(3);
+            v.set_selection_for_test(s, cx)
+        });
+        assert_eq!(save(true, cx), [1, 4]);
+        std::fs::remove_file(out).ok();
+    }
+
+    /// #216 review: Stop during a pass puts back the filters, the sort and
+    /// the query of the rows shown, so the next growth reads them on for
+    /// the same filters.
+    #[gpui::test]
+    fn stop_keeps_the_rows_and_their_filters(cx: &mut TestAppContext) {
+        let log = TempLog::with_text("table-stop", LOGBACK);
+        let (crawler, cx) = crawler(cx, &log);
+        cx.update(|_, cx| crate::table::TableFormats::init(None, cx));
+        crawler.update(cx, |c, cx| c.set_table_mode(true, cx));
+        cx.run_until_parked();
+        let level = crawler.read_with(cx, |c, cx| {
+            let t = c.main.read(cx);
+            let cols = t.table().unwrap().parser().columns();
+            cols.iter().position(|c| c.name == "level").unwrap()
+        });
+        let shown = |cx: &mut VisualTestContext| {
+            crawler.read_with(cx, |c, cx| c.main.read(cx).shown_lines(cx))
+        };
+        crawler.update(cx, |c, cx| c.set_table_filter(level, "ERROR", cx));
+        cx.run_until_parked();
+        assert_eq!(shown(cx), [1, 2, 3]);
+        // Another filter, stopped before its pass ran.
+        crawler.update(cx, |c, cx| {
+            c.set_table_filter(level, "WARN", cx);
+            assert!(c.stop_rows(cx));
+        });
+        cx.run_until_parked();
+        assert_eq!(shown(cx), [1, 2, 3]);
+        let filters = crawler.read_with(cx, |c, _| c.table.clone().unwrap().filters);
+        assert_eq!(filters.len(), 1);
+        assert_eq!(filters[0].text, "ERROR");
+        let texts = crawler.read_with(cx, |c, cx| {
+            let main = c.main.read(cx);
+            main.pending_filter_texts()
+                .map(<[_]>::to_vec)
+                .unwrap_or_else(|| vec![(level, main.filter_text(level, cx))])
+        });
+        assert_eq!(texts, [(level, "ERROR".to_string())], "the box too");
+        // The next growth reads on with ERROR.
+        append(
+            &log,
+            "2027-01-02 09:58:02.000 [main] WARN  c.e.Api - w\n2027-01-02 09:58:03.000 [main] ERROR c.e.Api - e\n",
+        );
+        file_changed(&crawler, cx);
+        cx.run_until_parked();
+        assert_eq!(shown(cx), [1, 2, 3, 6]);
+    }
+
+    /// #216 review: a pass reads the rows only as far as the search
+    /// covered. With auto-refresh, a new row with a match shows once the
+    /// search has read it; without it, the new rows wait for the next
+    /// search, as the results do in lines mode.
+    #[gpui::test]
+    fn new_rows_wait_for_the_search(cx: &mut TestAppContext) {
+        let log = TempLog::with_text("table-search-grow", LOGBACK);
+        let (crawler, cx) = crawler(cx, &log);
+        cx.update(|_, cx| crate::table::TableFormats::init(None, cx));
+        crawler.update(cx, |c, cx| c.set_table_mode(true, cx));
+        cx.run_until_parked();
+        let shown = |cx: &mut VisualTestContext| {
+            crawler.read_with(cx, |c, cx| c.main.read(cx).shown_lines(cx))
+        };
+        let on = SearchOptions {
+            auto_refresh: true,
+            ..SearchOptions::default()
+        };
+        search(&crawler, cx, "boom|again", on);
+        assert_eq!(shown(cx), [1, 2, 3]);
+        append(
+            &log,
+            "2027-01-02 09:58:02.000 [main] ERROR c.e.Api - again\n",
+        );
+        file_changed(&crawler, cx);
+        cx.run_until_parked();
+        assert_eq!(shown(cx), [1, 2, 3, 5]);
+        // Auto-refresh off: the new row waits for the next search.
+        crawler.update(cx, |c, _| c.options.auto_refresh = false);
+        append(
+            &log,
+            "2027-01-02 09:58:03.000 [main] INFO  c.e.Api - again\n2027-01-02 09:58:04.000 [main] INFO  c.e.Api - other\n",
+        );
+        file_changed(&crawler, cx);
+        cx.run_until_parked();
+        assert_eq!(shown(cx), [1, 2, 3, 5]);
+        // Auto-refresh on again: the next growth's search reads the lines
+        // since, and line 6's row shows (it wasn't left out while unread).
+        crawler.update(cx, |c, _| c.options.auto_refresh = true);
+        append(
+            &log,
+            "2027-01-02 09:58:05.000 [main] INFO  c.e.Api - last\n",
+        );
+        file_changed(&crawler, cx);
+        cx.run_until_parked();
+        assert_eq!(shown(cx), [1, 2, 3, 5, 6]);
+    }
+
+    /// Table mode (#53): text typed in a column's filter box filters the
+    /// rows after a pause; a click on a column's name sorts by it and the
+    /// header shows it; the strip says how many rows are shown.
+    #[gpui::test]
+    fn filter_row_and_header_clicks(cx: &mut TestAppContext) {
+        use gpui::{Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, point};
+        let log = TempLog::with_text("table-ui", LOGBACK);
+        let (crawler, cx) = crawler(cx, &log);
+        cx.update(|_, cx| crate::table::TableFormats::init(None, cx));
+        crawler.update(cx, |c, cx| c.set_table_mode(true, cx));
+        cx.run_until_parked();
+        let main = crawler.read_with(cx, |c, _| c.main.clone());
+        let level = crawler.read_with(cx, |c, cx| {
+            let main = c.main.read(cx);
+            let t = main.table().unwrap();
+            t.parser()
+                .columns()
+                .iter()
+                .position(|c| c.name == "level")
+                .unwrap()
+        });
+        let shown = |cx: &mut VisualTestContext| main.read_with(cx, |v, cx| v.shown_lines(cx));
+        // The boxes are placed under the columns in the next frame, which
+        // the first one asks for.
+        cx.run_until_parked();
+        let filter = cx
+            .debug_bounds(Box::leak(format!("table-filter-{level}").into_boxed_str()))
+            .expect("a filter box under the level column");
+        let (cols, header_y) = main.read_with(cx, |v, _| v.header_for_test());
+        let col = cols.iter().find(|c| c.0 == level).unwrap();
+        assert!(filter.left() >= col.1 - px(1.) && filter.top() > header_y);
+        assert!(
+            cx.debug_bounds("table-rows-note").is_some(),
+            "the fold toggle"
+        );
+
+        cx.simulate_click(filter.center(), Modifiers::none());
+        cx.simulate_input("ERROR|WARN");
+        // Not yet: after a pause in the typing.
+        assert_eq!(shown(cx), [0, 1, 2, 3, 4]);
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(400));
+        cx.run_until_parked();
+        assert_eq!(shown(cx), [1, 2, 3, 4]);
+        let text = crawler.read_with(cx, |c, cx| c.table_filter(level, cx));
+        assert_eq!(text, "ERROR|WARN");
+        let marks = main.read_with(cx, |v, _| v.table_marks().clone());
+        assert_eq!(marks.filtered, [level]);
+
+        // A click on "level" (no drag) sorts by it: ↑ in the header.
+        let x = col.1 + px(2.);
+        let click = |cx: &mut VisualTestContext| {
+            cx.simulate_event(MouseDownEvent {
+                button: MouseButton::Left,
+                position: point(x, header_y),
+                modifiers: Modifiers::none(),
+                click_count: 1,
+                first_mouse: false,
+            });
+            cx.simulate_event(MouseUpEvent {
+                button: MouseButton::Left,
+                position: point(x, header_y),
+                modifiers: Modifiers::none(),
+                click_count: 1,
+            });
+            cx.run_until_parked();
+        };
+        click(cx);
+        assert_eq!(shown(cx), [1, 2, 3, 4]);
+        assert_eq!(
+            crawler.read_with(cx, |c, cx| c.table_sort(cx)),
+            Some((level, false))
+        );
+        click(cx);
+        assert_eq!(shown(cx), [4, 1, 2, 3], "WARN before ERROR");
+        let header = main.read_with(cx, |v, _| {
+            let t = v.table().unwrap();
+            t.header_marked(&t.columns(), v.table_marks())
+        });
+        assert!(header.contains("level ↓⏷"), "{header}");
+
+        // Clear Filters empties the box too.
+        crawler.update(cx, |c, cx| c.clear_table_filters(cx));
+        cx.run_until_parked();
+        assert_eq!(main.read_with(cx, |v, cx| v.filter_text(level, cx)), "");
+        assert_eq!(shown(cx), [4, 0, 1, 2, 3]);
+    }
+
+    /// The level column's layout width set to `width` in the formats.
+    fn set_level_width(width: u16, cx: &mut VisualTestContext) {
+        cx.update(|_, cx| {
+            let id = "builtin:logback-log4j".to_owned();
+            let mut layout = crate::table::TableFormats::layout(cx, &id).unwrap_or_else(|| {
+                kloggr_core::format::Layout {
+                    format: id.clone(),
+                    columns: Vec::new(),
+                }
+            });
+            layout.columns.retain(|c| c.name != "level");
+            layout.columns.push(kloggr_core::format::LayoutColumn {
+                name: "level".into(),
+                width: Some(width),
+                ..Default::default()
+            });
+            crate::table::TableFormats::update(cx, |f| f.set_layout(layout));
+        });
+        cx.run_until_parked();
+    }
+
+    /// #215 review: a tab showing lines keeps its sideways scroll when
+    /// another tab's table layout really changes; a formats update that
+    /// changes nothing doesn't tell anyone; a rebuilt table keeps the
+    /// widths its columns grew to.
+    #[gpui::test]
+    fn table_layout_changes_and_other_tabs(cx: &mut TestAppContext) {
+        let log = TempLog::with_text("table-two", LOGBACK);
+        let (table_tab, cx) = crawler(cx, &log);
+        cx.update(|_, cx| crate::table::TableFormats::init(None, cx));
+        let file = Arc::new(LogFile::open(&log.0).unwrap());
+        let lines_tab = cx.update(|window, cx| {
+            let c = cx.new(|cx| Crawler::new(window, cx));
+            c.update(cx, |c, cx| c.set_log(Some(file), cx));
+            c
+        });
+        table_tab.update(cx, |c, cx| c.set_table_mode(true, cx));
+        cx.run_until_parked();
+        let lines_main = lines_tab.read_with(cx, |c, _| c.main.clone());
+        lines_main.update(cx, |v, _| v.set_left_for_test(5));
+
+        // Nothing changed: no one is told.
+        let told = Rc::new(RefCell::new(0));
+        let _watch = cx.update(|_, cx| {
+            let told = told.clone();
+            cx.observe_global::<crate::table::TableFormats>(move |_| *told.borrow_mut() += 1)
+        });
+        cx.update(|_, cx| crate::table::TableFormats::update(cx, |_| {}));
+        cx.run_until_parked();
+        assert_eq!(*told.borrow(), 0);
+
+        // The logger column grew to a wider value drawn since.
+        let table_main = table_tab.read_with(cx, |c, _| c.main.clone());
+        let logger = |cx: &mut VisualTestContext| {
+            table_main.read_with(cx, |v, _| {
+                let t = v.table().unwrap();
+                t.width(t.names().iter().position(|n| *n == "logger").unwrap())
+            })
+        };
+        let before = logger(cx);
+        let wide = b"2027-01-02 09:58:00.158 [main] INFO  c.e.AMuchLongerLoggerName - x";
+        table_tab.update(cx, |c, cx| {
+            let log = c.log.clone().unwrap();
+            c.main.update(cx, |v, cx| {
+                v.update_table(|t| assert!(t.grow(&log, wide)), cx)
+            });
+        });
+        let grown = logger(cx);
+        assert!(grown > before);
+
+        // A real change: this tab rebuilt, the other one untouched.
+        set_level_width(12, cx);
+        assert_eq!(*told.borrow(), 1);
+        assert_eq!(logger(cx), grown, "kept the width it grew to");
+        assert_eq!(lines_main.read_with(cx, |v, _| v.viewport().left()), 5);
+        assert!(lines_main.read_with(cx, |v, _| v.table().is_none()));
+    }
+
+    /// #215 review: in table mode, showing a search match scrolls to its
+    /// cell, and End and Right of Screen scroll by the table's width.
+    #[gpui::test]
+    fn table_mode_scrolls_by_the_table(cx: &mut TestAppContext) {
+        let wide = format!(
+            "{LOGBACK}2027-01-02 09:58:02.000 [main] INFO  c.e.Api - {}needle\n",
+            "wide ".repeat(100)
+        );
+        let log = TempLog::with_text("table-scroll-match", &wide);
+        let (crawler, cx) = crawler(cx, &log);
+        cx.update(|_, cx| crate::table::TableFormats::init(None, cx));
+        crawler.update(cx, |c, cx| c.set_table_mode(true, cx));
+        cx.run_until_parked();
+        let main = crawler.read_with(cx, |c, _| c.main.clone());
+        let left = |cx: &mut VisualTestContext| main.read_with(cx, |v, _| v.viewport().left());
+        search(&crawler, cx, "needle", SearchOptions::default());
+        main.update(cx, |v, cx| {
+            v.set_left_for_test(0);
+            v.show_line_match(5, cx);
+        });
+        cx.run_until_parked();
+        // "needle" starts 500 characters into the message cell, whose
+        // start in the table is the columns' widths before it.
+        let (start, cols) = main.read_with(cx, |v, _| {
+            let t = v.table().unwrap();
+            let c = t.columns();
+            let starts = kloggr_core::format::table::column_starts(&c);
+            (*starts.last().unwrap(), v.viewport().cols())
+        });
+        let needle = start + 500;
+        let at = left(cx);
+        assert!(
+            at > 0 && at <= needle && needle < at + cols,
+            "{at} {needle} {cols}"
+        );
+
+        // End on the wide row: its end in the table at the right edge.
+        main.update(cx, |v, cx| {
+            v.set_left_for_test(0);
+            v.select_and_reveal(5, cx);
+        });
+        cx.dispatch_action(crate::log_view::EndOfLine);
+        cx.run_until_parked();
+        let end = start + 500 + "needle".len();
+        assert_eq!(left(cx), end.saturating_sub(cols));
+        main.update(cx, |v, _| v.set_left_for_test(0));
+        cx.dispatch_action(crate::log_view::RightOfScreen);
+        cx.run_until_parked();
+        assert_eq!(left(cx), end.saturating_sub(cols));
+    }
+
+    /// #215 review: a press on a header column's edge, let go without a
+    /// drag, changes nothing: no layout saved, no sort.
+    #[gpui::test]
+    fn a_header_edge_press_changes_nothing(cx: &mut TestAppContext) {
+        use gpui::{MouseButton, MouseDownEvent, MouseUpEvent, point};
+        let log = TempLog::with_text("table-edge", LOGBACK);
+        let (crawler, cx) = crawler(cx, &log);
+        cx.update(|_, cx| crate::table::TableFormats::init(None, cx));
+        crawler.update(cx, |c, cx| c.set_table_mode(true, cx));
+        cx.run_until_parked();
+        let main = crawler.read_with(cx, |c, _| c.main.clone());
+        let events = Rc::new(RefCell::new(Vec::new()));
+        let _sub = cx.update(|_, cx| {
+            let events = events.clone();
+            cx.subscribe(&main, move |_, e: &LogViewEvent, _| {
+                if matches!(e, LogViewEvent::TableChanged | LogViewEvent::Table(_)) {
+                    events.borrow_mut().push(format!("{e:?}"));
+                }
+            })
+        });
+        let (cols, y) = main.read_with(cx, |v, _| v.header_for_test());
+        let edge = point(cols[0].2, y);
+        cx.simulate_event(MouseDownEvent {
+            button: MouseButton::Left,
+            position: edge,
+            modifiers: Modifiers::none(),
+            click_count: 1,
+            first_mouse: false,
+        });
+        cx.simulate_event(MouseUpEvent {
+            button: MouseButton::Left,
+            position: edge,
+            modifiers: Modifiers::none(),
+            click_count: 1,
+        });
+        cx.run_until_parked();
+        assert!(events.borrow().is_empty(), "{:?}", events.borrow());
+        assert_eq!(crawler.read_with(cx, |c, cx| c.table_sort(cx)), None);
+    }
+
+    /// A followed file with no format is looked at again while its first
+    /// lines fill, then when it doubled.
+    #[test]
+    fn format_detection_is_throttled() {
+        let mut rows = crate::table_rows::TableRowsState::default();
+        rows.no_format_at = 150;
+        assert!(!rows.detect_again(150));
+        assert!(rows.detect_again(180), "the first lines still fill");
+        let mut rows = crate::table_rows::TableRowsState::default();
+        rows.no_format_at = 1000;
+        assert!(!rows.detect_again(1500));
+        assert!(rows.detect_again(2000));
+    }
+
+    /// Values…: the values ticked make an "equals any of" filter, none
+    /// when all (or none) are.
+    #[test]
+    fn values_make_a_filter() {
+        use crate::table_dialogs::values_filter;
+        let values = vec![
+            ("ERROR".to_string(), 3),
+            ("INFO".into(), 2),
+            ("WARN".into(), 1),
+        ];
+        assert_eq!(values_filter(&values, &[true, false, true]), "=ERROR|=WARN");
+        assert_eq!(values_filter(&values, &[true, true, true]), "");
+        assert_eq!(values_filter(&values, &[false, false, false]), "");
+    }
+
     /// Table mode: Ctrl+Shift+T (Cmd+Shift+T on macOS), as typed; no
     /// results view or results tabs, and the search bar's results controls
     /// gone; a click gives the line's column, not the table's.
@@ -5853,10 +6488,10 @@ java.lang.IllegalStateException: boom
         // A click on the first character of the message cell: the line's
         // column of that character.
         let main = crawler.read_with(cx, |c, _| c.main.clone());
-        let (cols, y) = main.read_with(cx, |v, _| v.header_for_test());
+        let (cols, _) = main.read_with(cx, |v, _| v.header_for_test());
         let char_w = main.read_with(cx, |v, _| v.char_width_for_test());
         let message = cols.last().unwrap().1 + char_w * 0.5;
-        let row_y = y + char_w * 4.;
+        let row_y = main.read_with(cx, |v, _| v.row_y_for_test(1));
         for event in [true, false] {
             if event {
                 cx.simulate_event(MouseDownEvent {

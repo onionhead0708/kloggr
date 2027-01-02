@@ -150,6 +150,36 @@ pub struct SavedTable {
     /// name, else detected).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub format: Option<String>,
+    /// The sort: a column, or newest first; `None`: the file's order.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sort: Option<SavedSort>,
+    /// The column filters, by column name.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub filters: Vec<SavedFilter>,
+    /// Stack trace lines folded under their row.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub fold: bool,
+    /// The filter row is hidden (it shows by default).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub hide_filter_row: bool,
+}
+
+/// Table mode's sort kept per file (#53).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SavedSort {
+    /// The column's name; `None`: newest first.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub column: Option<String>,
+    pub descending: bool,
+}
+
+/// A column filter kept per file (#53).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SavedFilter {
+    pub column: String,
+    pub text: String,
 }
 
 /// The main view's hide pattern (#10), kept per file.
