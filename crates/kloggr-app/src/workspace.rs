@@ -3076,6 +3076,15 @@ impl Workspace {
         })
     }
 
+    /// The status line's tooltip: the whole line, which a narrow window
+    /// cuts (the encoding at its end, #187), then the path.
+    fn status_tooltip(&self, cx: &App) -> Option<SharedString> {
+        // Same cases as the path alone (a URL's state is in the line).
+        self.status_path(cx)?;
+        let path = self.tabs.get(self.active)?.path.display().to_string();
+        Some(format!("{}\n{path}", self.status_text(cx)).into())
+    }
+
     /// How long ago the current file changed, while under a day (klogg
     /// issue #34).
     fn file_age(&self, cx: &App) -> Option<String> {
@@ -3870,9 +3879,9 @@ impl Render for Workspace {
                             .min_w_0()
                             .truncate()
                             .child(self.status_text(cx))
-                            .when_some(self.status_path(cx), |status, path| {
+                            .when_some(self.status_tooltip(cx), |status, tip| {
                                 status.tooltip(move |window, cx| {
-                                    Tooltip::new(path.clone()).build(window, cx)
+                                    Tooltip::new(tip.clone()).build(window, cx)
                                 })
                             }),
                     )
@@ -6111,6 +6120,9 @@ mod tests {
             })
         };
         assert!(ws.read_with(cx, |ws, _| ws.status().contains("detected as UTF-8")));
+        // The tooltip has the whole line, which a narrow window cuts (#187).
+        let tip = ws.read_with(cx, |ws, cx| ws.status_tooltip(cx)).unwrap();
+        assert!(tip.contains("detected as UTF-8\n"), "{tip}");
         crawler.update(cx, |c, cx| c.toggle_marks_for_test(1, cx));
 
         // A single-byte encoding: decoded again, the marks stay.
