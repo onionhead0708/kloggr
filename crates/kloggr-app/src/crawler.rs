@@ -6,6 +6,8 @@
 //! observe: the filtered view shows its rows, the main view its bullets.
 //! Selecting a line in the filtered view shows it in the main view.
 
+use std::cell::Cell;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -403,6 +405,9 @@ pub struct AllFilesSearch {
 impl gpui::EventEmitter<CrawlerEvent> for Crawler {}
 
 pub struct Crawler {
+    /// The search box's width at the last paint: the recent searches
+    /// menu is as wide (#199).
+    search_box_width: Rc<Cell<Pixels>>,
     pub(crate) log: Option<Arc<LogFile>>,
     pub(crate) filter: Entity<FilteredLines>,
     pub(crate) main: Entity<LogView>,
@@ -540,6 +545,11 @@ pub struct Crawler {
     _subscriptions: Vec<Subscription>,
 }
 
+/// The recent searches menu's width before the search box is painted.
+const HISTORY_MENU_WIDTH: f32 = 480.;
+/// The narrowest the recent searches menu gets, however narrow the box.
+const HISTORY_MENU_MIN_WIDTH: f32 = 240.;
+
 impl Crawler {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let filter = cx.new(|_| FilteredLines::new());
@@ -571,8 +581,9 @@ impl Crawler {
                 s
             })
         };
-        let context_before = context_input(defaults.0, tr!("Before"), cx);
-        let context_after = context_input(defaults.1, tr!("After"), cx);
+        // The arrows say which is which; "0" is what empty means.
+        let context_before = context_input(defaults.0, "0".into(), cx);
+        let context_after = context_input(defaults.1, "0".into(), cx);
         let qf = QuickFind::new(window, cx);
         let go_to = GoToLine::new(window, cx);
         let main_focus = main.focus_handle(cx);
@@ -684,6 +695,7 @@ impl Crawler {
             ),
         ];
         Self {
+            search_box_width: Rc::new(Cell::new(px(HISTORY_MENU_WIDTH))),
             log: None,
             filter,
             main,
@@ -1822,28 +1834,69 @@ impl Crawler {
     }
 
     /// The search history (klogg: the search combo box's list), with
-    /// klogg's "Clear search history" and "Edit search history".
-    fn history_button(&self, _: &mut Context<Self>) -> impl IntoElement {
-        Button::new("history")
+    /// The recent searches drop-down, with klogg's "Clear search history"
+    /// and "Edit search history": a ▾ joined to the search box's right end,
+    /// after its ×, with the borders as thin dividers, like the split
+    /// Search button; its menu hangs from the ▾'s right edge and is as wide
+    /// as the whole control, like a combo box's list
+    /// (#195, #199).
+    fn history_button(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let width = self.search_box_width.clone();
+        let border = if self.info.error {
+            cx.theme().danger
+        } else {
+            cx.theme().input
+        };
+        let button = Button::new("history")
             .icon(IconName::ChevronDown)
             .tooltip(tr!("Recent searches"))
             .small()
-            // Like the Filters button next to it.
             .outline()
-            .dropdown_menu(|menu, _, cx| {
+            .rounded_l_none()
+            .border_l_0()
+            .border_color(border)
+            .dropdown_menu_with_anchor(gpui::Anchor::TopRight, move |menu, _, cx| {
+                // Less the menu's own border; readable when a narrow window
+                // squeezes the box (it grows to the left, from the ▾).
+                let width = (width.get() - px(2.)).max(px(HISTORY_MENU_MIN_WIDTH));
                 let history = SavedSearches::get(cx).history;
                 let mut menu = menu.max_h(px(420.));
                 if history.is_empty() {
                     menu = menu.label(tr!("No recent searches"));
                 }
-                for text in history {
-                    let label: String = text.chars().take(80).collect();
-                    menu = menu.menu(label, Box::new(UseSearch { text }));
+                // At most the menu's width: a long search ends with "…",
+                // and its tooltip has all of it (#199).
+                menu = menu.min_w(width).max_w(width);
+                for (i, text) in history.into_iter().enumerate() {
+                    let label: gpui::SharedString =
+                        text.chars().take(1000).collect::<String>().into();
+                    // Cut (or nearly): the tooltip has it all.
+                    let long = px(7.) * label.chars().count() as f32 > width - px(48.);
+                    menu = menu.menu_element(Box::new(UseSearch { text }), move |_, _| {
+                        let full = label.clone();
+                        div()
+                            .id(("history-entry", i))
+                            // The menu's rows don't shrink to its width:
+                            // cap the entry itself (less the menu's and the
+                            // row's padding), or `truncate` does nothing.
+                            .max_w(width - px(24.))
+                            .truncate()
+                            .child(label.clone())
+                            .when(long, |d| {
+                                d.tooltip(move |window, cx| {
+                                    Tooltip::new(full.clone()).build(window, cx)
+                                })
+                            })
+                    });
                 }
                 menu.separator()
                     .menu(tr!("Clear Search History"), Box::new(ClearSearchHistory))
                     .menu(tr!("Edit Search History…"), Box::new(EditSearchHistory))
-            })
+            });
+        div()
+            .debug_selector(|| "history-button".into())
+            .flex_none()
+            .child(button)
     }
 
     /// klogg's predefined filters drop-down: check filters to search for
@@ -1953,7 +2006,11 @@ impl Crawler {
     fn context_event(&mut self, event: &InputEvent, window: &mut Window, cx: &mut Context<Self>) {
         match event {
             InputEvent::PressEnter { .. } => self.start_search(window, cx),
-            InputEvent::Change => self.context_edited(cx),
+            InputEvent::Change => {
+                self.context_edited(cx);
+                // A bad value changes nothing but its border.
+                cx.notify();
+            }
             _ => {}
         }
     }
@@ -2112,24 +2169,27 @@ impl Crawler {
     }
 
     /// The context fields, after the visibility drop-down: lines before and
-    /// after each match.
+    /// after each match. Each is a narrow box with its arrow inside, and
+    /// the tooltip on both (#195); a value that isn't a line count gets a
+    /// red border (the last good one stays in use).
     fn context_fields(&self, cx: &gpui::App) -> impl IntoElement {
-        let muted = cx.theme().muted_foreground;
-        // An arrow before each field says which it is once a number hides
-        // the placeholder.
+        let (muted, danger) = (cx.theme().muted_foreground, cx.theme().danger);
         let field = |id: &'static str,
                      arrow: &'static str,
                      input: &Entity<InputState>,
                      tip: gpui::SharedString| {
+            let bad = kloggr_core::options::parse_context_lines(&input.read(cx).value()).is_none();
             div()
                 .id(id)
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap_0p5()
+                .w(px(60.))
                 .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
-                .child(div().text_sm().text_color(muted).child(arrow))
-                .child(div().w(px(64.)).child(Input::new(input).small()))
+                .when(bad, |d| d.debug_selector(move || format!("{id}-error")))
+                .child(
+                    Input::new(input)
+                        .small()
+                        .prefix(div().text_sm().text_color(muted).child(arrow))
+                        .when(bad, |i| i.border_color(danger).focus_bordered(false)),
+                )
         };
         div()
             .flex()
@@ -2200,7 +2260,8 @@ impl Crawler {
                 .button(action_button)
                 .primary()
                 .small()
-                .dropdown_menu(move |menu, _, _| {
+                // Its right edge at the ▾'s, the split button's right half.
+                .dropdown_menu_with_anchor(gpui::Anchor::TopRight, move |menu, _, _| {
                     menu.action_context(focus.clone())
                         .menu_with_disabled(
                             tr!("Search in All Open Files"),
@@ -2233,11 +2294,21 @@ impl Crawler {
                 )
             });
         let empty = self.search_text(cx).is_empty();
+        // Joined to the box, before its ▾ (#199); disabled, not hidden,
+        // when the box is empty, so the control keeps its width.
+        let joined_border = if self.info.error {
+            cx.theme().danger
+        } else {
+            cx.theme().input
+        };
         let clear = Button::new("clear-search")
             .icon(Lucide::X)
             .tooltip(tr!("Clear the search text"))
             .small()
-            .ghost()
+            .outline()
+            .rounded_none()
+            .border_l_0()
+            .border_color(joined_border)
             .disabled(empty)
             .on_click(cx.listener(|this, _, window, cx| this.clear_search_text(window, cx)));
         div()
@@ -2366,17 +2437,31 @@ impl Crawler {
                     )
                     // A pattern that doesn't parse: red, the message is in
                     // the status bar (#147).
+                    .flex()
                     .child(
-                        Input::new(&self.input)
-                            .small()
-                            .when(self.info.error, |input| {
-                                input.border_color(cx.theme().danger).focus_bordered(false)
-                            }),
+                        div().flex_1().min_w_0().child(
+                            Input::new(&self.input)
+                                .small()
+                                .rounded_r_none()
+                                .when(self.info.error, |input| {
+                                    input.border_color(cx.theme().danger).focus_bordered(false)
+                                }),
+                        ),
                     )
+                    .child(div().debug_selector(|| "clear-search".into()).child(clear))
+                    .child(self.history_button(cx))
+                    .debug_selector(|| "search-box".into())
+                    .child({
+                        let width = self.search_box_width.clone();
+                        gpui::canvas(
+                            move |bounds, _, _| width.set(bounds.size.width),
+                            |_, _, _, _| {},
+                        )
+                        .absolute()
+                        .size_full()
+                    })
                     .children(self.render_suggestions(cx)),
             )
-            .child(self.history_button(cx))
-            .child(clear)
             .child(action_button)
             .child(
                 option(
@@ -3646,6 +3731,22 @@ mod tests {
         assert!(info(&crawler, cx).error);
     }
 
+    /// The search box, its × and its ▾ are one control, as high as the
+    /// box, the ▾ at its end (#199).
+    #[gpui::test]
+    fn history_button_ends_the_box(cx: &mut TestAppContext) {
+        let log = TempLog::new("history-button", 5);
+        let (_crawler, cx) = crawler(cx, &log);
+        let bx = cx.debug_bounds("search-box").expect("drawn");
+        let button = cx.debug_bounds("history-button").expect("drawn");
+        assert_eq!(button.right(), bx.right(), "{bx:?} {button:?}");
+        assert_eq!(button.top(), bx.top(), "{bx:?} {button:?}");
+        assert_eq!(button.bottom(), bx.bottom(), "{bx:?} {button:?}");
+        let clear = cx.debug_bounds("clear-search").expect("drawn");
+        assert_eq!(clear.right(), button.left(), "{clear:?} {button:?}");
+        assert_eq!(clear.size.height, bx.size.height, "{clear:?} {bx:?}");
+    }
+
     /// Lines before and after each match from the search bar (#14): shown
     /// at once, also in the next results tab; the count stays the matches'.
     #[gpui::test]
@@ -3679,6 +3780,21 @@ mod tests {
         // Not a number: that field keeps its last value; empty is 0.
         set(cx, "x", "");
         assert_eq!(rows(cx), [4, 5, 11, 12]);
+        // It shows with a red border (#195).
+        let errors = |cx: &mut VisualTestContext| {
+            crawler.update(cx, |_, cx| cx.notify());
+            cx.run_until_parked();
+            (
+                cx.debug_bounds("context-before-error").is_some(),
+                cx.debug_bounds("context-after-error").is_some(),
+            )
+        };
+        assert_eq!(errors(cx), (true, false));
+        set(cx, "99", "1001");
+        assert_eq!(errors(cx), (false, true));
+        set(cx, "x", "");
+        set(cx, "1", "");
+        assert_eq!(errors(cx), (false, false));
         // A new search, and the next results tab, keep them.
         assert_eq!(
             search(&crawler, cx, "^line 9 ", SearchOptions::default()),

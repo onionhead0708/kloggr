@@ -181,6 +181,37 @@ check new shortcuts in the real app too (see `docs/decisions/20261110-070215-col
   (alpha first, as in Qt), not CSS `#RRGGBBAA`.
 - **Options dialog**: the View tab has two columns (appearance, then tabs/marks); the left
   one is `flex_none` so the radio groups don't wrap. Keep new labels short.
+- **gpui-component menus and inputs** (0.8.0, #199, #187):
+  - `PopupMenu` draws shortcut keys with `Kbd::format`, which uppercases single letters
+    ("M" for `m`); it can't be changed from outside.
+  - Custom rows (`menu_element`) don't shrink to `max_w`. Give the element its own
+    `max_w(..)` before `.truncate()`, or the text runs past the border.
+  - `dropdown_menu_with_anchor(Anchor::TopRight, ..)` right-aligns a menu to its button.
+    To size a menu from another element, record that element's width with an absolute
+    `canvas` child into an `Rc<Cell<Pixels>>` and read it in the menu builder.
+  - An `Input`'s suffix sits inside the padding (small: 8 px right, 2 px top and bottom),
+    and a negative margin there moves it unpredictably. For a flush button, join it
+    outside instead: `Input .rounded_r_none()` plus `Button .outline().rounded_l_none()
+    .border_l_0().border_color(theme.input)`.
+  - A `deferred` absolute popup with no height limit can stretch down over the window.
+    Wrap it in `anchored().anchor(Anchor::TopRight)` inside an absolute `top_full().right_0()`
+    box: it is then as high as its contents.
+- **Layout checks**: `debug_selector` on the pieces, plus `cx.debug_bounds` asserts on
+  their edges (the ▾ at the box's end, the same height). Such a test catches a collapsed
+  button that a screenshot crop can hide; a crop that is too narrow once hid that a menu
+  entry ran past its menu. Look at the whole menu before saying it fits.
+- **Roaring** (`RoaringTreemap`, 0.12): `rank` costs grow with the number of
+  containers. Walk with `iter().advance_to(..)` / `advance_back_to(..)` and the
+  double-ended iterator instead, and on growth rebuild from the first changed line
+  (`FilteredLines::set_hidden_from`, #196) rather than from 0.
+- **Network tests without races** (#197): a test server that can `hold` its answer lets
+  the test change the file while a check is out, instead of relying on timing.
+- **macOS-only strings in tests**: key names differ on macOS ("⌘D" for Ctrl+D). Compare
+  with `shortcuts::display(..)`, not a literal. To check the macOS text here, make
+  `display` call `display_on(key, true)` for one test run, then undo it (#193).
+- **Catalog conflicts** when merging branches: keep both sides' keys, drop the keys the
+  template no longer has, then regenerate the template; `built_in_catalogs_are_complete`
+  checks that the zh catalogs have exactly the template's keys.
 - **cargo**: `cargo test --workspace` stops at the first crate that fails, so run the
   other crates (`--exclude kloggr-app`) too when one test fails. Clippy's
   `single_range_in_vec_init` rejects `[0..3]` in asserts: write `vec![0..3]`.
