@@ -1832,7 +1832,8 @@ impl Crawler {
             .tooltip(tr!("Recent searches"))
             .xsmall()
             .ghost()
-            .dropdown_menu(|menu, _, cx| {
+            // Its right edge at the ▾'s, at the end of the box (#199).
+            .dropdown_menu_with_anchor(gpui::Anchor::TopRight, |menu, _, cx| {
                 let history = SavedSearches::get(cx).history;
                 let mut menu = menu.max_h(px(420.));
                 if history.is_empty() {
@@ -2209,7 +2210,8 @@ impl Crawler {
                 .button(action_button)
                 .primary()
                 .small()
-                .dropdown_menu(move |menu, _, _| {
+                // Its right edge at the ▾'s, the split button's right half.
+                .dropdown_menu_with_anchor(gpui::Anchor::TopRight, move |menu, _, _| {
                     menu.action_context(focus.clone())
                         .menu_with_disabled(
                             tr!("Search in all open files"),
