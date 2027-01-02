@@ -3682,6 +3682,7 @@ dependencies = [
  "gpui-pre-platform",
  "image",
  "kloggr-core",
+ "regex",
  "sys-locale",
  "tracing",
  "tracing-subscriber",
