@@ -58,7 +58,7 @@ impl HiddenLines {
     }
 
     /// Shown lines before `line`.
-    fn shown_before(&self, line: usize) -> usize {
+    pub fn shown_before(&self, line: usize) -> usize {
         line - self.hidden.rank(line)
     }
 

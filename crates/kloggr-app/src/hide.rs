@@ -274,11 +274,25 @@ impl Crawler {
     fn push_hidden(&mut self, cx: &mut Context<Self>) {
         let lines = self.hide.lines.clone();
         self.main.update(cx, |v, cx| v.set_hidden(lines, cx));
+        self.push_hidden_to_results(cx);
         cx.notify();
+    }
+
+    /// The results' context lines leave out the hidden lines, unless
+    /// Search hidden lines (#194).
+    fn push_hidden_to_results(&mut self, cx: &mut Context<Self>) {
+        let lines = self
+            .hide
+            .lines
+            .clone()
+            .filter(|_| !self.hide.saved.search_hidden);
+        self.filter.update(cx, |f, _| f.set_hidden(lines));
+        self.filtered.update(cx, |_, cx| cx.notify());
     }
 
     /// What the search skips changed: it runs again.
     fn hidden_changed(&mut self, cx: &mut Context<Self>) {
+        self.push_hidden_to_results(cx);
         let skipped = self.hide.skipped();
         let same = match (&skipped, &self.searched_skipping) {
             (None, None) => true,

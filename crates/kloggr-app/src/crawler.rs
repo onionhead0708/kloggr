@@ -3719,6 +3719,43 @@ mod tests {
         assert_eq!(rows(cx), [0, 1, 2, 3]);
     }
 
+    /// #194: context lines are the lines shown in the main view.
+    #[gpui::test]
+    fn context_leaves_out_hidden_lines(cx: &mut TestAppContext) {
+        let log = TempLog::new("context-hidden", 1);
+        std::fs::write(&log.0, "a\nDEBUG x\nb\nERROR\nDEBUG y\nc\nd\ne\n").unwrap();
+        let (crawler, cx) = crawler(cx, &log);
+        let rows = |cx: &mut VisualTestContext| -> Vec<usize> {
+            crawler.read_with(cx, |c, cx| c.filter().read(cx).rows().iter().collect())
+        };
+        crawler.update(cx, |c, cx| {
+            c.context = (2, 2);
+            c.apply_context(cx);
+        });
+        assert_eq!(search(&crawler, cx, "ERROR", SearchOptions::default()), [3]);
+        assert_eq!(rows(cx), [1, 2, 3, 4, 5]);
+        crawler.update_in(cx, |c, window, cx| {
+            c.show_hide_bar(window, cx);
+            c.hide.saved.text = "DEBUG".into();
+            c.hide.saved.regex = false;
+            c.set_hide_on(true, cx);
+        });
+        cx.run_until_parked();
+        // Two shown lines on each side.
+        assert_eq!(rows(cx), [0, 2, 3, 5, 6]);
+        // Search hidden lines: every line counts.
+        crawler.update(cx, |c, cx| c.change_hide(|s| s.search_hidden = true, cx));
+        cx.run_until_parked();
+        assert_eq!(rows(cx), [1, 2, 3, 4, 5]);
+        // Shown again: every line counts too.
+        crawler.update(cx, |c, cx| c.change_hide(|s| s.search_hidden = false, cx));
+        cx.run_until_parked();
+        assert_eq!(rows(cx), [0, 2, 3, 5, 6]);
+        cx.dispatch_action(crate::hide::ToggleHiddenLines);
+        cx.run_until_parked();
+        assert_eq!(rows(cx), [1, 2, 3, 4, 5]);
+    }
+
     /// Hide matching lines (#10): the main view leaves them out, the
     /// search skips them unless Search hidden lines, Ctrl+H shows them
     /// all, new lines are checked, and the session keeps the pattern.

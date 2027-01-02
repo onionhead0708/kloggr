@@ -145,6 +145,11 @@ impl LineSet {
         LineSet(&self.0 | &other.0)
     }
 
+    /// Adds the lines of `other`.
+    pub fn union_with(&mut self, other: &LineSet) {
+        self.0 |= &other.0;
+    }
+
     /// Bytes used by the bitmap, roughly.
     pub fn serialized_size(&self) -> usize {
         self.0.serialized_size()

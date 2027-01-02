@@ -2,7 +2,9 @@
 //! (context, like `grep -B/-A`; not in klogg) and marks (klogg:
 //! `LogFilteredData`, `Marks`).
 
-use super::LineSet;
+use std::sync::Arc;
+
+use super::{HiddenLines, LineSet};
 
 /// Which lines the filtered view shows (klogg: `LogFilteredData::Visibility`,
 /// in the order of klogg's visibility box and its 1/2/3 shortcuts).
@@ -72,6 +74,9 @@ pub struct FilteredLines {
     /// With context or whole records: `with_context ∪ marks`; else empty.
     all: LineSet,
     visibility: Visibility,
+    /// Lines hidden in the main view (#10): context lines leave them out
+    /// and count only shown lines (#194).
+    hidden: Option<Arc<HiddenLines>>,
     /// Bumped on every change of matches or marks, to let views cache what
     /// they compute from them.
     generation: u64,
@@ -192,7 +197,9 @@ impl FilteredLines {
         if !self.has_context() {
             return;
         }
-        if line_count < old {
+        // With hidden lines the context after a match can reach further
+        // back than `after` lines: rebuilt (new hidden lines rebuild it too).
+        if line_count < old || self.hidden.is_some() {
             self.rebuild_context();
             return;
         }
@@ -208,15 +215,64 @@ impl FilteredLines {
         }
     }
 
+    /// Leaves the lines of `hidden` out of the context lines (#194): the
+    /// lines before and after a match are the shown ones, as in the main
+    /// view. `None` (nothing hidden, or Search hidden lines) counts every
+    /// line.
+    pub fn set_hidden(&mut self, hidden: Option<Arc<HiddenLines>>) {
+        let same = match (&hidden, &self.hidden) {
+            (None, None) => true,
+            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+            _ => false,
+        };
+        if same {
+            return;
+        }
+        self.hidden = hidden;
+        if self.has_context() {
+            self.rebuild_context();
+        }
+    }
+
     fn context_of(&self, line: usize) -> std::ops::RangeInclusive<usize> {
         let last = self.line_count.saturating_sub(1).max(line);
         line.saturating_sub(self.before)..=(line + self.after).min(last)
     }
 
-    fn add_context_of(&mut self, line: usize) {
+    /// Adds the context lines of the match on `line` to `out`.
+    fn context_into(&self, line: usize, out: &mut LineSet) {
+        let hidden = self
+            .hidden
+            .as_ref()
+            .filter(|h| line < h.line_count() && h.hidden_count() > 0);
         let range = self.context_of(line);
-        self.with_context.insert_range(range.clone());
-        self.all.insert_range(range);
+        let Some(h) = hidden.filter(|h| {
+            // Nothing hidden in the window: the plain range (cheap).
+            h.lines().rank(*range.end() + 1) != h.lines().rank(*range.start())
+        }) else {
+            out.insert_range(range);
+            return;
+        };
+        // Rows of the main view: `row` is the first shown line from `line`.
+        let row = h.shown_before(line);
+        let own = usize::from(!h.is_hidden(line));
+        out.insert(line);
+        let shown = (row.saturating_sub(self.before)..row).chain(row + own..row + own + self.after);
+        for r in shown {
+            match h.line_at(r) {
+                Some(l) if l < self.line_count.max(line + 1) => {
+                    out.insert(l);
+                }
+                _ => break,
+            }
+        }
+    }
+
+    fn add_context_of(&mut self, line: usize) {
+        let mut lines = LineSet::new();
+        self.context_into(line, &mut lines);
+        self.with_context.union_with(&lines);
+        self.all.union_with(&lines);
     }
 
     fn rebuild_context(&mut self) {
@@ -227,11 +283,12 @@ impl FilteredLines {
             return;
         }
         let matches = std::mem::take(&mut self.matches);
+        let mut with_context = LineSet::new();
         for m in matches.iter() {
-            let range = self.context_of(m);
-            self.with_context.insert_range(range);
+            self.context_into(m, &mut with_context);
         }
         self.matches = matches;
+        self.with_context = with_context;
         self.with_context = self.with_context.union(&self.records);
         self.all = self.with_context.union(&self.marks);
     }
@@ -549,6 +606,41 @@ mod tests {
         f.set_context(0, 0, 20);
         assert_eq!(rows(&f), [1]);
         assert!(!f.kind(2).context);
+    }
+
+    /// #194: context lines are the shown ones, as in the main view.
+    #[test]
+    fn context_leaves_out_hidden_lines() {
+        let hidden = |lines: &[usize], count| {
+            Some(Arc::new(HiddenLines::new(
+                lines.iter().copied().collect(),
+                count,
+            )))
+        };
+        let mut f = FilteredLines::new();
+        f.add_matches(&[5]);
+        f.set_context(2, 2, 20);
+        assert_eq!(rows(&f), [3, 4, 5, 6, 7]);
+        // 4 and 6 hidden: two shown lines on each side.
+        f.set_hidden(hidden(&[4, 6], 20));
+        assert_eq!(rows(&f), [2, 3, 5, 7, 8]);
+        assert_eq!(f.shown_with_matches(), 5);
+        // A match on a hidden line (Search hidden lines, then hidden).
+        f.add_matches(&[12]);
+        f.set_hidden(hidden(&[4, 6, 11, 12, 13], 20));
+        assert_eq!(rows(&f), [2, 3, 5, 7, 8, 9, 10, 12, 14, 15]);
+        // Clamped at the start and the end.
+        f.clear_matches();
+        f.add_matches(&[1, 18]);
+        f.set_hidden(hidden(&[0, 19], 20));
+        assert_eq!(rows(&f), [1, 2, 3, 16, 17, 18]);
+        // Growth: the context after the last match reaches the new lines.
+        f.set_line_count(22);
+        f.set_hidden(hidden(&[0, 19, 20], 22));
+        assert_eq!(rows(&f), [1, 2, 3, 16, 17, 18, 21]);
+        // Nothing hidden: every line counts again.
+        f.set_hidden(None);
+        assert_eq!(rows(&f), [0, 1, 2, 3, 16, 17, 18, 19, 20]);
     }
 
     #[test]

@@ -749,7 +749,8 @@ the noise.
   find them too; opening such a result shows its line in the main view.
   With **Whole records**, a record leaves out its hidden lines too, in the
   results and in the "(N lines)" count; with Search hidden lines ticked,
-  records are shown whole.
+  records are shown whole. Context lines are the lines shown too: After 3
+  shows the three shown lines after each match, skipping the hidden ones.
 - Quick find, Go to Line and copying work on the lines shown; Go to Line on
   a hidden line selects the next one shown.
 - While following a file, new lines are checked as they arrive.
