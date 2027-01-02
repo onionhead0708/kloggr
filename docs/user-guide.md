@@ -351,7 +351,7 @@ while following a file; the match count and the overview bar count only the
 matches. With **Marks** shown alone there is no context. Lines hidden
 from the main view (**Hide matching lines**, below) don't count: After 3
 shows the next three shown lines. Empty is 0; a value that isn't a number
-from 0 to 1,000 gets a red border and the last good one stays in use. The
+from 0 to 99 gets a red border and the last good one stays in use. The
 fields start from **Options > General > Context lines**, apply to every
 results tab of the file, and are not saved with the file or the session.
 

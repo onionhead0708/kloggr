@@ -545,6 +545,8 @@ pub struct Crawler {
     _subscriptions: Vec<Subscription>,
 }
 
+/// A context lines box: its arrow and two digits.
+const CONTEXT_BOX_WIDTH: f32 = 52.;
 /// The recent searches menu's width before the search box is painted.
 const HISTORY_MENU_WIDTH: f32 = 480.;
 /// The narrowest the recent searches menu gets, however narrow the box.
@@ -2181,12 +2183,15 @@ impl Crawler {
             let bad = kloggr_core::options::parse_context_lines(&input.read(cx).value()).is_none();
             div()
                 .id(id)
-                .w(px(60.))
+                // The arrow and two digits (0 to 99), snugly (#195).
+                .w(px(CONTEXT_BOX_WIDTH))
                 .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
                 .when(bad, |d| d.debug_selector(move || format!("{id}-error")))
                 .child(
                     Input::new(input)
                         .small()
+                        // Half the usual side padding, for the two digits.
+                        .px(px(4.))
                         .prefix(div().text_sm().text_color(muted).child(arrow))
                         .when(bad, |i| i.border_color(danger).focus_bordered(false)),
                 )
@@ -3790,7 +3795,7 @@ mod tests {
             )
         };
         assert_eq!(errors(cx), (true, false));
-        set(cx, "99", "1001");
+        set(cx, "99", "100");
         assert_eq!(errors(cx), (false, true));
         set(cx, "x", "");
         set(cx, "1", "");
