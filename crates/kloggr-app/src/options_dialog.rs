@@ -1893,7 +1893,7 @@ mod tests {
             e.set_key("logview.mark", 1, Some("ctrl-d".into()), cx);
             assert_eq!(e.duplicates(), ["ctrl-d"]);
             assert!(!e.apply(window, cx));
-            assert!(e.error.as_ref().unwrap().contains("Ctrl+D"));
+            assert!(e.error.as_ref().unwrap().contains(&crate::shortcuts::display("ctrl-d")));
             e.set_key("logview.mark", 1, None, cx);
             // Clearing the primary key moves the secondary one up.
             e.set_key("qf.find_next", 0, None, cx);
