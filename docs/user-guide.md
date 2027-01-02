@@ -280,8 +280,8 @@ characters where they are drawn.
 
 Type a pattern in the search bar and press Enter. From left to right, as in
 klogg, the bar has: the menu of the lines shown below (see Marks), the
-context lines and **Whole records** (see below), the option buttons, **Filters**, the search box with its recent searches (the ▾ at its end), **✕**
-(clear the search box; the results stay), **Search** with its drop-down
+context lines and **Whole records** (see below), the option buttons, **Filters**, the search box joined to its **✕** (clear the search box; the results
+stay) and its **▾** (recent searches, in a list as wide as the box), **Search** with its drop-down
 arrow (Stop while a search runs) and **Pin**; then kloggr's **Exclude** button, **Follow** and the
 three separator buttons (see Live files). The buttons are icons; each one's
 tooltip names it. The

@@ -6,6 +6,8 @@
 //! observe: the filtered view shows its rows, the main view its bullets.
 //! Selecting a line in the filtered view shows it in the main view.
 
+use std::cell::Cell;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -403,6 +405,9 @@ pub struct AllFilesSearch {
 impl gpui::EventEmitter<CrawlerEvent> for Crawler {}
 
 pub struct Crawler {
+    /// The search box's width at the last paint: the recent searches
+    /// menu is as wide (#199).
+    search_box_width: Rc<Cell<Pixels>>,
     pub(crate) log: Option<Arc<LogFile>>,
     pub(crate) filter: Entity<FilteredLines>,
     pub(crate) main: Entity<LogView>,
@@ -539,6 +544,11 @@ pub struct Crawler {
     _search: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
+
+/// The recent searches menu's width before the search box is painted.
+const HISTORY_MENU_WIDTH: f32 = 480.;
+/// The narrowest the recent searches menu gets, however narrow the box.
+const HISTORY_MENU_MIN_WIDTH: f32 = 240.;
 
 impl Crawler {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
@@ -685,6 +695,7 @@ impl Crawler {
             ),
         ];
         Self {
+            search_box_width: Rc::new(Cell::new(px(HISTORY_MENU_WIDTH))),
             log: None,
             filter,
             main,
@@ -1823,30 +1834,69 @@ impl Crawler {
     }
 
     /// The search history (klogg: the search combo box's list), with
-    /// klogg's "Clear search history" and "Edit search history".
-    /// The recent searches drop-down, inside the search box at its end, so
-    /// the two read as one control (#195).
-    fn history_button(&self, _: &mut Context<Self>) -> impl IntoElement + use<> {
-        Button::new("history")
+    /// The recent searches drop-down, with klogg's "Clear search history"
+    /// and "Edit search history": a ▾ joined to the search box's right end,
+    /// after its ×, with the borders as thin dividers, like the split
+    /// Search button; its menu hangs from the ▾'s right edge and is as wide
+    /// as the whole control, like a combo box's list
+    /// (#195, #199).
+    fn history_button(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let width = self.search_box_width.clone();
+        let border = if self.info.error {
+            cx.theme().danger
+        } else {
+            cx.theme().input
+        };
+        let button = Button::new("history")
             .icon(IconName::ChevronDown)
             .tooltip(tr!("Recent searches"))
-            .xsmall()
-            .ghost()
-            // Its right edge at the ▾'s, at the end of the box (#199).
-            .dropdown_menu_with_anchor(gpui::Anchor::TopRight, |menu, _, cx| {
+            .small()
+            .outline()
+            .rounded_l_none()
+            .border_l_0()
+            .border_color(border)
+            .dropdown_menu_with_anchor(gpui::Anchor::TopRight, move |menu, _, cx| {
+                // Less the menu's own border; readable when a narrow window
+                // squeezes the box (it grows to the left, from the ▾).
+                let width = (width.get() - px(2.)).max(px(HISTORY_MENU_MIN_WIDTH));
                 let history = SavedSearches::get(cx).history;
                 let mut menu = menu.max_h(px(420.));
                 if history.is_empty() {
                     menu = menu.label(tr!("No recent searches"));
                 }
-                for text in history {
-                    let label: String = text.chars().take(80).collect();
-                    menu = menu.menu(label, Box::new(UseSearch { text }));
+                // At most the menu's width: a long search ends with "…",
+                // and its tooltip has all of it (#199).
+                menu = menu.min_w(width).max_w(width);
+                for (i, text) in history.into_iter().enumerate() {
+                    let label: gpui::SharedString =
+                        text.chars().take(1000).collect::<String>().into();
+                    // Cut (or nearly): the tooltip has it all.
+                    let long = px(7.) * label.chars().count() as f32 > width - px(48.);
+                    menu = menu.menu_element(Box::new(UseSearch { text }), move |_, _| {
+                        let full = label.clone();
+                        div()
+                            .id(("history-entry", i))
+                            // The menu's rows don't shrink to its width:
+                            // cap the entry itself (less the menu's and the
+                            // row's padding), or `truncate` does nothing.
+                            .max_w(width - px(24.))
+                            .truncate()
+                            .child(label.clone())
+                            .when(long, |d| {
+                                d.tooltip(move |window, cx| {
+                                    Tooltip::new(full.clone()).build(window, cx)
+                                })
+                            })
+                    });
                 }
                 menu.separator()
                     .menu(tr!("Clear search history"), Box::new(ClearSearchHistory))
                     .menu(tr!("Edit search history…"), Box::new(EditSearchHistory))
-            })
+            });
+        div()
+            .debug_selector(|| "history-button".into())
+            .flex_none()
+            .child(button)
     }
 
     /// klogg's predefined filters drop-down: check filters to search for
@@ -2244,11 +2294,21 @@ impl Crawler {
                 )
             });
         let empty = self.search_text(cx).is_empty();
+        // Joined to the box, before its ▾ (#199); disabled, not hidden,
+        // when the box is empty, so the control keeps its width.
+        let joined_border = if self.info.error {
+            cx.theme().danger
+        } else {
+            cx.theme().input
+        };
         let clear = Button::new("clear-search")
             .icon(Lucide::X)
             .tooltip(tr!("Clear the search text"))
             .small()
-            .ghost()
+            .outline()
+            .rounded_none()
+            .border_l_0()
+            .border_color(joined_border)
             .disabled(empty)
             .on_click(cx.listener(|this, _, window, cx| this.clear_search_text(window, cx)));
         div()
@@ -2377,17 +2437,31 @@ impl Crawler {
                     )
                     // A pattern that doesn't parse: red, the message is in
                     // the status bar (#147).
+                    .flex()
                     .child(
-                        Input::new(&self.input)
-                            .small()
-                            .suffix(self.history_button(cx))
-                            .when(self.info.error, |input| {
-                                input.border_color(cx.theme().danger).focus_bordered(false)
-                            }),
+                        div().flex_1().min_w_0().child(
+                            Input::new(&self.input)
+                                .small()
+                                .rounded_r_none()
+                                .when(self.info.error, |input| {
+                                    input.border_color(cx.theme().danger).focus_bordered(false)
+                                }),
+                        ),
                     )
+                    .child(div().debug_selector(|| "clear-search".into()).child(clear))
+                    .child(self.history_button(cx))
+                    .debug_selector(|| "search-box".into())
+                    .child({
+                        let width = self.search_box_width.clone();
+                        gpui::canvas(
+                            move |bounds, _, _| width.set(bounds.size.width),
+                            |_, _, _, _| {},
+                        )
+                        .absolute()
+                        .size_full()
+                    })
                     .children(self.render_suggestions(cx)),
             )
-            .child(clear)
             .child(action_button)
             .child(
                 option(
@@ -3655,6 +3729,22 @@ mod tests {
         set_exclude(cx, "(");
         assert!(search(&crawler, cx, "ERROR", SearchOptions::default()).is_empty());
         assert!(info(&crawler, cx).error);
+    }
+
+    /// The search box, its × and its ▾ are one control, as high as the
+    /// box, the ▾ at its end (#199).
+    #[gpui::test]
+    fn history_button_ends_the_box(cx: &mut TestAppContext) {
+        let log = TempLog::new("history-button", 5);
+        let (_crawler, cx) = crawler(cx, &log);
+        let bx = cx.debug_bounds("search-box").expect("drawn");
+        let button = cx.debug_bounds("history-button").expect("drawn");
+        assert_eq!(button.right(), bx.right(), "{bx:?} {button:?}");
+        assert_eq!(button.top(), bx.top(), "{bx:?} {button:?}");
+        assert_eq!(button.bottom(), bx.bottom(), "{bx:?} {button:?}");
+        let clear = cx.debug_bounds("clear-search").expect("drawn");
+        assert_eq!(clear.right(), button.left(), "{clear:?} {button:?}");
+        assert_eq!(clear.size.height, bx.size.height, "{clear:?} {bx:?}");
     }
 
     /// Lines before and after each match from the search bar (#14): shown
