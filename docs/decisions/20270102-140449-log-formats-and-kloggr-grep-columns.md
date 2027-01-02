@@ -4,6 +4,7 @@
 
 **kloggr:** (#53, PR 1 of the table mode)
 - A **log format** splits a line into columns. It has a name, file patterns (as highlighter sets have), and one splitter: a regular expression whose named groups are the columns, a separator (`|`, `;`, a tab), or runs of spaces, the last two with a column count whose last column keeps the rest of the line.
+- A format has at most **64 columns** (log formats have 5 to 12 fields; a wider table is unreadable). A regular expression's group names must be unique, and its compiled size stays under the regex crate's 10 MB limit (about 1,000 groups), which is reached only beyond the cap.
 - Each column is Text, Number (its leading number: `12ms` is 12) or Time. Times are read in the usual layouts (ISO 8601 / RFC 3339, syslog, logcat, access logs, a time of day, epoch s/ms/µs), or in a given Java/logback layout such as `dd/MMM/yyyy:HH:mm:ss Z`. A time without a zone is taken as written, one without a year goes in 1970: keys then order the lines of a file, which is their use.
 - Lines that don't split belong to the row above (stack traces), or are rows of their own (the access log).
 - **Built-in formats:** logback / log4j, Python logging (two layouts), Android logcat, HTTP access log, syslog / journalctl, ISO 8601. Noisy id columns are hidden by default: logback's `thread`, logcat's `pid` and `tid`, and the access log's `ident`.

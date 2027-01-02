@@ -139,6 +139,10 @@ impl Format {
     }
 }
 
+/// The most columns a format may have: log formats have 5 to 12 fields,
+/// and a table is unreadable long before this.
+pub const MAX_COLUMNS: usize = 64;
+
 /// A format that can't be used.
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 pub enum FormatError {
@@ -154,6 +158,8 @@ pub enum FormatError {
     EmptySeparator(String),
     #[error("format {0:?}: give max_columns or the columns")]
     NoColumns(String),
+    #[error("format {name:?}: it has {count} columns; a format has at most {MAX_COLUMNS}")]
+    TooManyColumns { name: String, count: usize },
     #[error("format {name:?}: {source}")]
     Layout {
         name: String,
@@ -245,12 +251,21 @@ impl Parser {
                 .filter_map(|(g, n)| n.map(|n| (g, n)))
                 .map(|(g, n)| (g, spec(n)))
                 .unzip();
+            if groups.len() > MAX_COLUMNS {
+                return Err(FormatError::TooManyColumns {
+                    name,
+                    count: groups.len(),
+                });
+            }
             if groups.is_empty() {
                 return Err(FormatError::NoGroups(name));
             }
             (Split::Regex { re, groups }, specs)
         } else {
             let count = format.max_columns.unwrap_or(0).max(format.columns.len());
+            if count > MAX_COLUMNS {
+                return Err(FormatError::TooManyColumns { name, count });
+            }
             if count == 0 {
                 return Err(FormatError::NoColumns(name));
             }
@@ -1084,6 +1099,55 @@ mod tests {
                 ..Format::default()
             }),
             FormatError::NoColumns("f".into())
+        );
+        let groups = |n: usize| -> String { (0..n).map(|k| format!("(?P<c{k}>\\S+) ")).collect() };
+        assert!(
+            Parser::new(Format {
+                name: "f".into(),
+                pattern: Some(groups(MAX_COLUMNS)),
+                ..Format::default()
+            })
+            .is_ok()
+        );
+        assert_eq!(
+            named(Format {
+                pattern: Some(groups(MAX_COLUMNS + 1)),
+                ..Format::default()
+            }),
+            FormatError::TooManyColumns {
+                name: "f".into(),
+                count: MAX_COLUMNS + 1
+            }
+        );
+        assert!(
+            Parser::new(Format {
+                name: "f".into(),
+                whitespace: true,
+                max_columns: Some(MAX_COLUMNS),
+                ..Format::default()
+            })
+            .is_ok()
+        );
+        assert_eq!(
+            named(Format {
+                separator: Some("|".into()),
+                max_columns: Some(1000),
+                ..Format::default()
+            }),
+            FormatError::TooManyColumns {
+                name: "f".into(),
+                count: 1000
+            }
+        );
+        assert!(
+            matches!(
+                named(Format {
+                    pattern: Some("(?P<a>x)(?P<a>y)".into()),
+                    ..Format::default()
+                }),
+                FormatError::Pattern { .. }
+            ),
+            "duplicate names"
         );
         let bad_layout = Format {
             pattern: Some("(?P<t>.*)".into()),
