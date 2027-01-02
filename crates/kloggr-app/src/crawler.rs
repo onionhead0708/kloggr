@@ -5989,6 +5989,80 @@ java.lang.IllegalStateException: boom
         assert_eq!(shown(cx), [1, 2, 3, 5, 7, 0]);
     }
 
+    /// #216 review, must-fix 3: rows resolved on a worker (RowMap) are
+    /// the view's in every order; Save to file writes the rows' lines in
+    /// the file's order, newest first and sorted, whole or selected, and
+    /// with several ranges selected under hidden lines (#52).
+    #[gpui::test]
+    fn rows_map_to_lines_off_the_ui_thread(cx: &mut TestAppContext) {
+        use kloggr_core::Selection;
+        let log = TempLog::with_text("table-save", LOGBACK);
+        let (crawler, cx) = crawler(cx, &log);
+        cx.update(|_, cx| crate::table::TableFormats::init(None, cx));
+        crawler.update(cx, |c, cx| c.set_table_mode(true, cx));
+        cx.run_until_parked();
+        let main = crawler.read_with(cx, |c, _| c.main.clone());
+        let agree = |what: &str, cx: &mut VisualTestContext| {
+            let (view, map) = main.read_with(cx, |v, cx| v.lines_both_ways(cx));
+            assert_eq!(view, map, "{what}");
+        };
+        let out = log.0.with_extension("saved");
+        let save = |selected: bool, cx: &mut VisualTestContext| {
+            main.update_in(cx, |v, window, cx| {
+                v.save_for_test(selected, out.clone(), window, cx)
+            });
+            cx.run_until_parked();
+            let text = std::fs::read_to_string(&out).unwrap();
+            let all: Vec<&str> = LOGBACK.lines().collect();
+            text.lines()
+                .map(|l| all.iter().position(|a| *a == l).unwrap())
+                .collect::<Vec<_>>()
+        };
+        let (level, time) = crawler.read_with(cx, |c, cx| {
+            let t = c.main.read(cx);
+            let cols = t.table().unwrap().parser().columns();
+            let at = |n: &str| cols.iter().position(|c| c.name == n).unwrap();
+            (at("level"), at("time"))
+        });
+        agree("file order", cx);
+        // Newest first: rows 4, 1, 2, 3, 0.
+        crawler.update(cx, |c, cx| c.table_header_clicked(time, cx));
+        cx.run_until_parked();
+        agree("newest first", cx);
+        assert_eq!(save(false, cx), [0, 1, 2, 3, 4], "the file's order");
+        main.update(cx, |v, cx| {
+            v.set_selection_for_test(Selection::range(0, 1), cx)
+        });
+        assert_eq!(save(true, cx), [1, 4]);
+        // Sorted by level, descending: 4, 0, 1, 2, 3.
+        crawler.update(cx, |c, cx| {
+            c.table_header_clicked(time, cx);
+            c.table_header_clicked(level, cx);
+            c.table_header_clicked(level, cx);
+        });
+        cx.run_until_parked();
+        agree("sorted", cx);
+        assert_eq!(save(false, cx), [0, 1, 2, 3, 4]);
+        main.update(cx, |v, cx| {
+            v.set_selection_for_test(Selection::range(0, 1), cx)
+        });
+        assert_eq!(save(true, cx), [0, 4]);
+        // File order with rows left out (line 0's) and several ranges
+        // selected: rows 0 and 3 are lines 1 and 4.
+        crawler.update(cx, |c, cx| {
+            c.table_header_clicked(level, cx);
+            c.set_table_filter(level, "ERROR|WARN", cx);
+        });
+        cx.run_until_parked();
+        agree("filtered", cx);
+        main.update(cx, |v, cx| {
+            let s = Selection::range(0, 0).toggled(3);
+            v.set_selection_for_test(s, cx)
+        });
+        assert_eq!(save(true, cx), [1, 4]);
+        std::fs::remove_file(out).ok();
+    }
+
     /// #216 review: a pass reads the rows only as far as the search
     /// covered. With auto-refresh, a new row with a match shows once the
     /// search has read it; without it, the new rows wait for the next
