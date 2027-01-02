@@ -2425,6 +2425,10 @@ impl Workspace {
     fn export_button(&self, cx: &App) -> Option<impl IntoElement + use<>> {
         let crawler = self.crawler().filter(|_| self.error.is_none())?;
         let c = crawler.read(cx);
+        // Table mode has no results (#53); its own export comes with PR 4.
+        if c.is_table_mode() {
+            return None;
+        }
         let view = c.filtered.clone();
         let empty = c.filter.read(cx).row_count() == 0;
         Some(
@@ -4983,9 +4987,11 @@ mod tests {
         cx.dispatch_action(crate::table::ToggleTableMode);
         cx.run_until_parked();
         assert_eq!(item(&ws, cx), Some((true, false)), "checked");
+        assert!(cx.debug_bounds("export-result").is_none(), "no results");
         cx.dispatch_action(crate::table::ToggleTableMode);
         cx.run_until_parked();
         assert_eq!(item(&ws, cx), Some((false, false)));
+        assert!(cx.debug_bounds("export-result").is_some());
     }
 
     #[gpui::test]

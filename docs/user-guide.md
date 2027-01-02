@@ -783,7 +783,7 @@ from a format's file patterns), and the strip above the table says which:
    1205     at c.e.db.Pool.take(Pool.java:88)
 ```
 
-![Table mode: the sample log in time, level and message columns, with "timeout" highlighted in a cell and a stack trace across the columns](screenshots/table-mode.png)
+![Table mode: the sample log in time, level and message columns, with quick find's "timeout" highlighted in a cell and a stack trace across the columns](screenshots/table-mode.png)
 
 - **Lines that don't split**, such as a stack trace, belong to the row
   above and are drawn whole, across the columns.
@@ -799,9 +799,12 @@ from a format's file patterns), and the strip above the table says which:
 - The columns, their order and widths are kept per format, for every file
   in that format. Table mode and the format chosen are kept per file in the
   session.
-- The results view isn't shown in table mode: a search highlights its
-  matches in the cells. Quick find, marks, highlighters and notes work on
-  the table as on the lines. Selecting and copying give the original lines,
+- Table mode has no results view or Export result, and its search bar is
+  off for now: a
+  search there will filter the rows, with filters on the columns, in a
+  coming version. Your search is kept and runs again when you turn table
+  mode off. Quick find (Ctrl+F), marks, highlighters and notes work on the
+  table as on the lines. Selecting and copying give the original lines,
   in the file's order.
 - Frozen columns keep the first table column in place; text wrap is off in
   table mode.

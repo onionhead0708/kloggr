@@ -859,6 +859,15 @@ impl Crawler {
         }
         self.table = on.then(Default::default);
         self.apply_table(cx);
+        // No search in table mode until it filters the rows (PR 3): the
+        // search stops and its highlights go, and comes back after.
+        if on {
+            let pattern = self.last_pattern.take();
+            self.clear_search(cx);
+            self.last_pattern = pattern;
+        } else if let Some(pattern) = self.last_pattern.clone() {
+            self.run(pattern, cx);
+        }
         cx.emit(CrawlerEvent::SessionChanged);
         cx.emit(CrawlerEvent::Status);
     }
@@ -1477,6 +1486,13 @@ impl Crawler {
         cx: &mut Context<Self>,
     ) {
         self.stop_search();
+        // Table mode: kept for when it is turned off (see `set_table_mode`).
+        if self.is_table_mode() {
+            self.set_search_highlight(None, cx);
+            self.last_pattern = Some(pattern);
+            cx.notify();
+            return;
+        }
         self.updating = update.is_some();
         let from = update.unwrap_or(0);
         if !self.updating {
@@ -2326,9 +2342,35 @@ impl Crawler {
         cx.notify();
     }
 
+    /// Table mode's search bar (#53): off until the search filters the rows
+    /// with the column filters (PR 3), rather than half working.
+    fn render_table_search_off(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        div()
+            .id("table-search-off")
+            .debug_selector(|| "table-search-off".into())
+            .flex_none()
+            .h(px(30.))
+            .px_2()
+            .flex()
+            .items_center()
+            .gap_2()
+            .border_t_1()
+            .border_color(theme.border)
+            .bg(theme.muted)
+            .text_sm()
+            .text_color(theme.muted_foreground)
+            .child(Icon::new(Lucide::Search).small())
+            .child(tr!("Search is off in table mode"))
+            .tooltip(|window, cx| {
+                Tooltip::new(tr!("Search in table mode comes with the column filters. \
+                     Quick find works on the table."))
+                .build(window, cx)
+            })
+    }
+
     fn render_search_bar(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let o = self.options;
-        let table_mode = self.is_table_mode();
         let visibility = self.visibility(cx);
         let filtered_focus = self.filtered.focus_handle(cx);
         let pressed = icons::Pressed::of(cx);
@@ -2430,43 +2472,39 @@ impl Crawler {
             // klogg's order: what is shown, the options, the filters, the
             // pattern, clear, search and keep results; then kloggr's Exclude
             // and Follow (in klogg's toolbar).
-            .when(!table_mode, |bar| {
-                bar.child(
-                    Button::new("visibility")
-                        .label(crate::i18n::tr(visibility.label()))
-                        .tooltip(tr!("Lines shown below (v / shift-v)"))
-                        .small()
-                        .outline()
-                        // As wide as the longest label, so the buttons after it
-                        // don't move when it changes (klogg's combo box).
-                        .w(visibility_width)
-                        .dropdown_caret(true)
-                        .dropdown_menu(move |menu, _, _| {
-                            // Actions go to the filtered view, the pane they change;
-                            // the menu shows their 1/2/3 shortcuts.
-                            let item = |menu: PopupMenu, v: Visibility, action: Box<dyn Action>| {
-                                menu.menu_with_check(
-                                    crate::i18n::tr(v.label()),
-                                    v == visibility,
-                                    action,
-                                )
-                            };
-                            let menu = menu.action_context(filtered_focus.clone());
-                            let menu = item(
-                                menu,
-                                Visibility::MarksAndMatches,
-                                Box::new(ShowMarksAndMatches),
-                            );
-                            let menu = item(menu, Visibility::Marks, Box::new(ShowMarks));
-                            item(menu, Visibility::Matches, Box::new(ShowMatches))
-                        }),
-                )
-            })
+            .child(
+                Button::new("visibility")
+                    .label(crate::i18n::tr(visibility.label()))
+                    .tooltip(tr!("Lines shown below (v / shift-v)"))
+                    .small()
+                    .outline()
+                    // As wide as the longest label, so the buttons after it
+                    // don't move when it changes (klogg's combo box).
+                    .w(visibility_width)
+                    .dropdown_caret(true)
+                    .dropdown_menu(move |menu, _, _| {
+                        // Actions go to the filtered view, the pane they change;
+                        // the menu shows their 1/2/3 shortcuts.
+                        let item = |menu: PopupMenu, v: Visibility, action: Box<dyn Action>| {
+                            menu.menu_with_check(
+                                crate::i18n::tr(v.label()),
+                                v == visibility,
+                                action,
+                            )
+                        };
+                        let menu = menu.action_context(filtered_focus.clone());
+                        let menu = item(
+                            menu,
+                            Visibility::MarksAndMatches,
+                            Box::new(ShowMarksAndMatches),
+                        );
+                        let menu = item(menu, Visibility::Marks, Box::new(ShowMarks));
+                        item(menu, Visibility::Matches, Box::new(ShowMatches))
+                    }),
+            )
             // Table mode (#53): no results view, so none of its choices.
-            .when(!table_mode, |bar| {
-                bar.child(self.context_fields(cx))
-                    .child(self.records_toggle(pressed, cx))
-            })
+            .child(self.context_fields(cx))
+            .child(self.records_toggle(pressed, cx))
             .child(
                 option(
                     "match-case",
@@ -2575,24 +2613,22 @@ impl Crawler {
                     .children(self.render_suggestions(cx)),
             )
             .child(action_button)
-            .when(!table_mode, |bar| {
-                bar.child(
-                    option(
-                        "keep-results",
-                        Lucide::Pin.into(),
-                        crate::shortcuts::with_keys(
-                            tr!("Keep these results and show the next search in a new tab"),
-                            "crawler.enable_keep_results",
-                            cx,
-                        ),
-                        self.keep_results,
-                    )
-                    .on_click(cx.listener(|this, on: &bool, _, cx| {
-                        this.keep_results = *on;
-                        cx.notify();
-                    })),
+            .child(
+                option(
+                    "keep-results",
+                    Lucide::Pin.into(),
+                    crate::shortcuts::with_keys(
+                        tr!("Keep these results and show the next search in a new tab"),
+                        "crawler.enable_keep_results",
+                        cx,
+                    ),
+                    self.keep_results,
                 )
-            })
+                .on_click(cx.listener(|this, on: &bool, _, cx| {
+                    this.keep_results = *on;
+                    cx.notify();
+                })),
+            )
             .child(
                 option(
                     "show-exclude",
@@ -2621,51 +2657,49 @@ impl Crawler {
                 .on_click(cx.listener(|this, on: &bool, _, cx| this.set_follow(*on, cx))),
             )
             // kloggr: separators (#48), not in table mode (#53).
-            .when(!table_mode, |bar| {
-                bar.child(
-                    Button::new("insert-separator")
-                        .icon(Lucide::BetweenHorizontalEnd)
-                        .tooltip(crate::shortcuts::with_keys(
-                            tr!("Add a separator under the last line"),
-                            "crawler.insert_separator",
-                            cx,
-                        ))
-                        .small()
-                        .ghost()
-                        .disabled(self.log.is_none())
-                        .on_click(cx.listener(|this, _, _, cx| this.insert_separator(cx))),
-                )
-                .child(
-                    Button::new("previous-separator")
-                        .icon(KloggrIcon::SeparatorPrevious)
-                        .tooltip(crate::shortcuts::with_keys(
-                            tr!("Previous separator"),
-                            "logview.prev_separator",
-                            cx,
-                        ))
-                        .small()
-                        .ghost()
-                        .disabled(self.separators.is_empty())
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.main.update(cx, |v, cx| v.jump_to_separator(false, cx))
-                        })),
-                )
-                .child(
-                    Button::new("next-separator")
-                        .icon(KloggrIcon::SeparatorNext)
-                        .tooltip(crate::shortcuts::with_keys(
-                            tr!("Next separator"),
-                            "logview.next_separator",
-                            cx,
-                        ))
-                        .small()
-                        .ghost()
-                        .disabled(self.separators.is_empty())
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.main.update(cx, |v, cx| v.jump_to_separator(true, cx))
-                        })),
-                )
-            })
+            .child(
+                Button::new("insert-separator")
+                    .icon(Lucide::BetweenHorizontalEnd)
+                    .tooltip(crate::shortcuts::with_keys(
+                        tr!("Add a separator under the last line"),
+                        "crawler.insert_separator",
+                        cx,
+                    ))
+                    .small()
+                    .ghost()
+                    .disabled(self.log.is_none())
+                    .on_click(cx.listener(|this, _, _, cx| this.insert_separator(cx))),
+            )
+            .child(
+                Button::new("previous-separator")
+                    .icon(KloggrIcon::SeparatorPrevious)
+                    .tooltip(crate::shortcuts::with_keys(
+                        tr!("Previous separator"),
+                        "logview.prev_separator",
+                        cx,
+                    ))
+                    .small()
+                    .ghost()
+                    .disabled(self.separators.is_empty())
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.main.update(cx, |v, cx| v.jump_to_separator(false, cx))
+                    })),
+            )
+            .child(
+                Button::new("next-separator")
+                    .icon(KloggrIcon::SeparatorNext)
+                    .tooltip(crate::shortcuts::with_keys(
+                        tr!("Next separator"),
+                        "logview.next_separator",
+                        cx,
+                    ))
+                    .small()
+                    .ghost()
+                    .disabled(self.separators.is_empty())
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.main.update(cx, |v, cx| v.jump_to_separator(true, cx))
+                    })),
+            )
     }
 }
 
@@ -3184,14 +3218,7 @@ impl Render for Crawler {
                         .child(self.render_table_strip(cx))
                         .children(hide_bar)
                         .child(div().flex_1().min_h_0().child(self.main.clone()))
-                        .child(
-                            div()
-                                .flex_none()
-                                .border_t_1()
-                                .border_color(border)
-                                .child(self.render_search_bar(window, cx))
-                                .children(self.render_exclude_row(cx)),
-                        )
+                        .child(self.render_table_search_off(cx))
                         .into_any_element()
                 } else {
                     v_resizable("crawler-split")
@@ -5467,6 +5494,46 @@ java.lang.IllegalStateException: boom
         cx.run_until_parked();
         crawler.read_with(cx, |c, cx| assert!(c.main.read(cx).table().is_none()));
         assert!(cx.debug_bounds("table-strip").is_none());
+    }
+
+    /// Until the search filters the rows (PR 3), table mode has no search:
+    /// the bar is off, nothing runs or is highlighted, no results view, and
+    /// the last search comes back with the lines.
+    #[gpui::test]
+    fn no_search_in_table_mode(cx: &mut TestAppContext) {
+        let log = TempLog::with_text("table-search", LOGBACK);
+        let (crawler, cx) = crawler(cx, &log);
+        cx.update(|_, cx| crate::table::TableFormats::init(None, cx));
+        assert_eq!(
+            search(&crawler, cx, "main", SearchOptions::default()),
+            [0, 4]
+        );
+        let highlighted = |crawler: &Entity<Crawler>, cx: &mut VisualTestContext| {
+            crawler.read_with(cx, |c, cx| c.main.read(cx).has_search_highlight())
+        };
+        assert!(highlighted(&crawler, cx));
+        assert!(cx.debug_bounds("table-search-off").is_none());
+
+        crawler.update(cx, |c, cx| c.set_table_mode(true, cx));
+        cx.run_until_parked();
+        assert!(!highlighted(&crawler, cx));
+        assert!(cx.debug_bounds("table-search-off").is_some());
+        // No "2 matches found", and no results to export.
+        assert_eq!(matches(&crawler, cx), Vec::<usize>::new());
+        assert_eq!(info(&crawler, cx).text, "");
+        // A search started anyway (a shortcut, auto-refresh) doesn't run.
+        let before = info(&crawler, cx);
+        search(&crawler, cx, "ERROR", SearchOptions::default());
+        assert!(!crawler.read_with(cx, |c, _| c.is_searching()));
+        assert!(!highlighted(&crawler, cx));
+        assert_eq!(info(&crawler, cx).text, before.text);
+
+        // Off again: the last search (the one started in table mode) runs.
+        crawler.update(cx, |c, cx| c.set_table_mode(false, cx));
+        cx.run_until_parked();
+        assert_eq!(matches(&crawler, cx), [1]);
+        assert!(highlighted(&crawler, cx));
+        assert!(cx.debug_bounds("table-search-off").is_none());
     }
 
     /// The session keeps table mode and the chosen format; a hidden column

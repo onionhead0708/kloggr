@@ -98,13 +98,22 @@ sleep 1.5
 shot highlighters.png 900x580+152+76
 xdotool key Escape
 
-# Table mode (#53): the sample log split into columns, a search's matches
-# highlighted in the cells; then the Table Formats dialog on its format.
+# Table mode (#53): the sample log split into columns, around a stack
+# trace, with quick find's matches highlighted in the cells; then the Table
+# Formats dialog on its format.
 xdotool mousemove 600 200 click 1
 xdotool key ctrl+shift+t
 sleep 1.5
-search 'timeout'
-xdotool mousemove 600 200 click 1
+xdotool key ctrl+l
+sleep 0.5
+xdotool type 960
+xdotool key Return
+sleep 1
+xdotool key ctrl+f
+sleep 0.5
+xdotool key ctrl+a
+xdotool type --delay 20 timeout
+xdotool key Return
 sleep 1
 shot table-mode.png
 xdotool key ctrl+alt+f
