@@ -373,6 +373,18 @@ pub fn columns(line: &str) -> usize {
     n
 }
 
+/// The columns of `line`, counting no further than `limit`: the result is
+/// `columns(line).min(limit)` at most a character wider, without measuring
+/// the rest of a long line.
+pub fn columns_up_to(line: &str, limit: usize) -> usize {
+    let mut n = 0;
+    for_each_char(line.chars(), |_, w| {
+        n += w;
+        n < limit
+    });
+    n
+}
+
 /// Maps sorted, non-overlapping byte ranges of `line` (e.g. regex matches)
 /// to display column ranges, in one pass. Range ends must be char
 /// boundaries.

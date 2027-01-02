@@ -547,6 +547,14 @@ fn block_with_right(modifiers: &gpui::Modifiers) -> bool {
 
 const BLOCK_WITH_MIDDLE: bool = cfg!(any(target_os = "macos", target_os = "windows"));
 
+/// See [`LogView::position`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct ViewPosition {
+    line: Option<usize>,
+    top: f64,
+    left: usize,
+}
+
 pub struct LogView {
     focus: FocusHandle,
     log: Option<Arc<LogFile>>,
@@ -625,6 +633,10 @@ pub struct LogView {
     dragged: bool,
     /// The note under the mouse outside notes mode, shown as a tooltip.
     note_tip: Option<(SharedString, Point<Pixels>)>,
+    /// A position to show at the next layout, once the view has its size:
+    /// the current file line and the scroll (a tab moved to another window,
+    /// #185).
+    pending_position: Option<ViewPosition>,
     /// Digits typed before a command (klogg: `digitsBuffer_`).
     digits: DigitsBuffer,
     /// Frozen columns (klogg: `frozenColumnsEnabled_`, `frozenColumn_`).
@@ -675,6 +687,7 @@ impl LogView {
             notes_mode: false,
             dragged: false,
             note_tip: None,
+            pending_position: None,
             digits: DigitsBuffer::new(),
             freeze: FrozenView::default(),
             overview: None,
@@ -1139,18 +1152,21 @@ impl LogView {
                     .index()
                     .line_span(line)
                     .is_some_and(|s| s.len() <= MAX_HIGHLIGHT_LINE);
-                let count = if short {
-                    let expanded = text::expand(&log.line_text(line).unwrap_or_default());
-                    text::slice_columns(&expanded, start..end + 1)
+                let (column, count) = if short {
+                    let raw = log.line_text(line).unwrap_or_default();
+                    let expanded = text::expand(&raw);
+                    let count = text::slice_columns(&expanded, start..end + 1)
                         .chars()
-                        .count()
+                        .count();
+                    // A drag past the line's end: its end, as for a click (#184).
+                    (start.min(text::columns_up_to(&raw, start)), count)
                 } else {
-                    end - start + 1
+                    (start, end - start + 1)
                 };
                 tr!(
                     "Line {line}, column {column}, {count} selected",
                     line = line + 1,
-                    column = start + 1,
+                    column = column + 1,
                     count = count
                 )
                 .to_string()
@@ -1168,6 +1184,24 @@ impl LogView {
         self.select(Selection::Line(row), cx);
         self.viewport.reveal_line(row);
         self.check_follow(cx);
+        cx.notify();
+    }
+
+    /// The current line and the scroll, for [`set_position`](Self::set_position).
+    pub(crate) fn position(&self, cx: &App) -> ViewPosition {
+        ViewPosition {
+            line: match self.selection {
+                Selection::None => None,
+                _ => self.line_of(self.cursor, cx),
+            },
+            top: self.viewport.top(),
+            left: self.viewport.left(),
+        }
+    }
+
+    /// Shows `position` at the next layout.
+    pub(crate) fn set_position(&mut self, position: ViewPosition, cx: &mut Context<Self>) {
+        self.pending_position = Some(position);
         cx.notify();
     }
 
@@ -2051,6 +2085,30 @@ impl LogView {
         self.rows_width(self.viewport.visible_lines(), cx)
     }
 
+    /// `pos` with its column moved back to the end of its line when the
+    /// click was past it, for the status line's "column" (#184): the
+    /// column after the last character at most, as in a text editor.
+    /// Lines longer than [`MAX_HIGHLIGHT_LINE`] bytes aren't measured: a
+    /// click must not decode hundreds of MB.
+    fn within_line(&self, pos: Position, cx: &App) -> Position {
+        let columns = self
+            .line_of(pos.line, cx)
+            .zip(self.log.as_ref())
+            .filter(|(line, log)| {
+                log.line(*line)
+                    .is_some_and(|b| b.len() <= MAX_HIGHLIGHT_LINE)
+            })
+            .and_then(|(line, log)| log.line_text(line))
+            .map(|text| kloggr_core::text::columns_up_to(&text, pos.col));
+        match columns {
+            Some(n) => Position {
+                col: pos.col.min(n),
+                ..pos
+            },
+            None => pos,
+        }
+    }
+
     fn position_at(&self, at: Point<Pixels>, layout: &Layout, cx: &App) -> Option<Position> {
         let last = self.row_count(cx).checked_sub(1)?;
         if self.wrapping && !self.wrap_rows.is_empty() {
@@ -2147,7 +2205,7 @@ impl LogView {
                     at,
                     menu: false,
                 });
-                self.clicked = Some(pos);
+                self.clicked = Some(self.within_line(pos, cx));
                 self.select(selection, cx);
             } else if event.modifiers.secondary() {
                 // Ctrl+click (Cmd+click on macOS, where Ctrl+click is the
@@ -2183,7 +2241,7 @@ impl LogView {
                 let (drag, selection) = Drag::start(pos);
                 self.dragged = false;
                 self.grab = Some(MouseGrab::Text(drag));
-                self.clicked = Some(pos);
+                self.clicked = Some(self.within_line(pos, cx));
                 self.select(selection, cx);
             }
         }
@@ -3245,6 +3303,16 @@ impl Element for LogElement {
                 view.viewport.set_left(0);
             }
             view.viewport.set_size(line_count, view_rows, cols);
+            if line_count > 0
+                && let Some(p) = view.pending_position.take()
+            {
+                if let Some(line) = p.line {
+                    view.cursor = view.row_of(line, cx).min(line_count - 1);
+                    view.selection = Selection::Line(view.cursor);
+                }
+                view.viewport.set_top(p.top);
+                view.viewport.set_left(p.left);
+            }
             if view.following {
                 view.viewport.set_top(f64::MAX);
             }
@@ -4356,6 +4424,9 @@ mod tests {
         // A click: its line and column (1-based).
         cx.simulate_click(cell(&l, 1., 3.), Modifiers::none());
         assert_eq!(status(cx).as_deref(), Some("Line 2, column 4"));
+        // Past the end of "second": after its last character (#184).
+        cx.simulate_click(cell(&l, 1., 40.), Modifiers::none());
+        assert_eq!(status(cx).as_deref(), Some("Line 2, column 7"));
         // Moved by the keyboard: the column isn't known.
         cx.simulate_keystrokes("down");
         assert_eq!(status(cx).as_deref(), Some("Line 3"));
