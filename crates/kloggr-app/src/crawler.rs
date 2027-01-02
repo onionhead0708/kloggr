@@ -6001,8 +6001,8 @@ java.lang.IllegalStateException: boom
                 .unwrap()
         });
         let shown = |cx: &mut VisualTestContext| main.read_with(cx, |v, cx| v.shown_lines(cx));
-        // Drawn again so that the boxes are placed under the columns.
-        cx.update(|window, _| window.refresh());
+        // The boxes are placed under the columns in the next frame, which
+        // the first one asks for.
         cx.run_until_parked();
         let filter = cx
             .debug_bounds(Box::leak(format!("table-filter-{level}").into_boxed_str()))
@@ -6028,7 +6028,7 @@ java.lang.IllegalStateException: boom
         let marks = main.read_with(cx, |v, _| v.table_marks().clone());
         assert_eq!(marks.filtered, [level]);
 
-        // A click on "level" (no drag) sorts by it: ▲ in the header.
+        // A click on "level" (no drag) sorts by it: ↑ in the header.
         let x = col.1 + px(2.);
         let click = |cx: &mut VisualTestContext| {
             cx.simulate_event(MouseDownEvent {
@@ -6058,7 +6058,7 @@ java.lang.IllegalStateException: boom
             let t = v.table().unwrap();
             t.header_marked(&t.columns(), v.table_marks())
         });
-        assert!(header.contains("level ▼⏷"), "{header}");
+        assert!(header.contains("level ↓⏷"), "{header}");
 
         // Clear Filters empties the box too.
         crawler.update(cx, |c, cx| c.clear_table_filters(cx));

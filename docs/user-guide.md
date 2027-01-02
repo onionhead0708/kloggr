@@ -848,7 +848,7 @@ has a red border, with the reason in its tooltip, and is left out.
   filters · Clear Filters".
 
 **Click a column's name** to sort by it: ascending, then descending, then
-back to the file's order. The header shows ▲ or ▼, and ⏷ on a filtered
+back to the file's order. The header shows ↑ or ↓, and ⏷ on a filtered
 column. Empty cells and values that can't be read as the column's type go
 last either way; rows with the same value keep the file's order; text
 sorts by its bytes, with capitals first.

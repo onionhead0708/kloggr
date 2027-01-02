@@ -4591,7 +4591,10 @@ impl Element for LogElement {
                 if view.marks.filter_row
                     && (before != view.header_cols || view.header_origin != origin)
                 {
-                    cx.notify();
+                    // A notify while drawing is lost with the frame: notify
+                    // once it is drawn.
+                    let id = cx.entity_id();
+                    cx.defer(move |cx| cx.notify(id));
                 }
                 view.header_origin = origin;
                 let drop = match view.grab {

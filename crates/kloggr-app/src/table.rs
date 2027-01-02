@@ -494,7 +494,7 @@ impl TableState {
                 .eq(self.order.iter().copied())
     }
 
-    /// The header text with the sort's ▲ or ▼ and a filter's ⏷ after the
+    /// The header text with the sort's ↑ or ↓ and a filter's ⏷ after the
     /// names, the names cut so that the marks show (#53).
     pub fn header_marked(
         &self,
@@ -508,12 +508,12 @@ impl TableState {
             .map(|(k, name)| {
                 let mut mark = String::new();
                 match marks.sort {
-                    Some((c, false)) if c == k => mark.push('▲'),
-                    Some((c, true)) if c == k => mark.push('▼'),
+                    Some((c, false)) if c == k => mark.push('↑'),
+                    Some((c, true)) if c == k => mark.push('↓'),
                     _ => {}
                 }
                 if marks.newest && marks.time == Some(k) {
-                    mark.push('▼');
+                    mark.push('↓');
                 }
                 if marks.filtered.contains(&k) {
                     mark.push('⏷');
