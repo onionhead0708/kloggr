@@ -358,6 +358,24 @@ check new shortcuts in the real app too (see `docs/decisions/20261110-070215-col
     by moving the tag. Repository admins bypass both.
   - Open a PR with `gh api repos/OWNER/REPO/pulls -f title=… -f head=… -f base=master
     -F body=@file.md`; close as not planned with `-f state=closed -f state_reason=not_planned`.
+- **Which key a menu shows**: GPUI menus show the binding bound *last* for an action
+  (`Keymap::bindings_for_action(..).last()`), while kloggr's tooltip helpers show the
+  first key. `Shortcut::menu_shows_first()` binds a shortcut's keys in reverse so both
+  show the first (Reload's F5, #207).
+- **Third-party licences** (#206): `scripts/third-party-licenses.sh` (cargo-about 0.9.3;
+  `cargo install` needs `--features cli`, CI uses `taiki-e/install-action` with
+  `cargo-about@0.9.3`). Its output depends on the targets: CI lists all four. Use
+  triple braces (`{{{text}}}`) in `about.hbs`, or quotes come out as `&quot;`. Keep the
+  default `--threshold` (0.8): 0.9 lists the same crates but drops licence texts with
+  their own copyright lines (ring's ISC notices); `about.toml` has no threshold key.
+- **Disk**: the benches' generated files (`target/bench-data/`, 1 and 10 GiB of each
+  kind) take about 35 GB of the session's disk allowance: delete them once the numbers
+  are recorded, or later builds fail with "No space left on device".
+- **Checking packages on Windows and macOS**: start the Release workflow by hand on a
+  branch (`gh api -X POST repos/OWNER/REPO/actions/workflows/release.yml/dispatches -f
+  ref=BRANCH`): it builds all packages without publishing. Its artifacts can't be
+  downloaded here (the blob host is blocked): check the job logs
+  (`.../actions/jobs/ID/logs`) and put checks in the workflow (the per-user msi test).
 - **CI**: the `other (macos-15)` job sometimes never gets a runner (queued 15 min, then
   cancelled with 0 steps; it happens on master too, since batch 1). That isn't the PR's
   failure: re-run it once (`gh api -X POST .../actions/runs/RUN/rerun-failed-jobs`), and if
