@@ -111,9 +111,12 @@ impl<W: Write> RowWriter<W> {
 }
 
 /// Whether a spreadsheet could read `field` as a formula: it starts with
-/// `=`, `+`, `-`, `@`, a tab or a carriage return, and isn't a number.
+/// `=`, `+`, `-`, `@`, a tab or a carriage return, and isn't a number. A
+/// lone `-` or `+` (an access log's empty field) is no formula.
 pub fn needs_guard(field: &str) -> bool {
-    field.starts_with(['=', '+', '-', '@', '\t', '\r']) && !is_number(field)
+    field.starts_with(['=', '+', '-', '@', '\t', '\r'])
+        && !matches!(field, "-" | "+")
+        && !is_number(field)
 }
 
 #[cfg(test)]
@@ -171,7 +174,7 @@ mod tests {
         for f in ["=1+1", "+cmd", "-x", "@SUM(A1)", "\tx"] {
             assert!(needs_guard(f), "{f}");
         }
-        for f in ["-5", "+3.25", "plain", "", "a=b"] {
+        for f in ["-5", "+3.25", "plain", "", "a=b", "-", "+"] {
             assert!(!needs_guard(f), "{f}");
         }
         let out = write(
