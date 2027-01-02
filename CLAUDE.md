@@ -43,7 +43,7 @@ stays GPLv3. Keep klogg's copyright notices where code is translated closely.
 | `ui/predefinedfilters*`, `savedsearches` | `kloggr-core::searches`, app `saved_searches` (done) | |
 | `ui/scratchpad`, `tabbedscratchpad` | `kloggr-core::scratch`, app `scratchpad` (done) | base64, serde_json, quick-xml, crc32fast |
 | Qt translations (`translations/*.ts`, `installLanguage`) | `kloggr-core::i18n`, app `i18n` (`tr!`, `msg!`, `locales/template.toml`) | sys-locale |
-| (none: klogg has no log formats, klogg#510) | `kloggr-core::format` (formats, presets, detection, time keys, CSV/TSV; #53 PR 1; `format::table` rows, PR 2), `kloggr-grep --csv`, app `table`, `table_dialogs` (table mode, PR 2) | regex |
+| (none: klogg has no log formats, klogg#510) | `kloggr-core::format` (formats, presets, detection, time keys, CSV/TSV; #53 PR 1; `format::table` rows, PR 2; `format::rows`, `filter`, PR 3; `format::export`, PR 4), `kloggr-grep --csv`, app `table`, `table_dialogs` (table mode, PR 2), `table_rows` (PR 3), `table_export` (PR 4) | regex |
 | `versioncheck/`, `logging/`, `crash_handler/` | `kloggr-core::{crash, version_check}` (done), app `crash_report`, `update_check` | ureq (rustls), tracing, panic hook |
 
 ## Architecture

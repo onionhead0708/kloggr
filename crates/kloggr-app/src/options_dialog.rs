@@ -1061,7 +1061,14 @@ impl OptionsEditor {
                     .child(div().text_sm().child(tr!("Sort up to")))
                     .child(div().w(px(96.)).child(Input::new(&self.sort_limit).small()))
                     .child(div().text_sm().child(tr!("rows, else the top ones"))),
-            );
+            )
+            .child(self.check(
+                "table-formula-guard",
+                tr!("Keep formulas from running in exports"),
+                o.view.table_formula_guard,
+                |o, v| o.view.table_formula_guard = v,
+                cx,
+            ));
         let appearance = v_flex()
             .gap_2()
             .child(row(

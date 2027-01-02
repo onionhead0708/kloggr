@@ -806,7 +806,8 @@ next to the search bar:
 - The columns, their order and widths are kept per format, for every file
   in that format. Table mode and the format chosen are kept per file in the
   session.
-- Table mode has no results view or Export result. The search bar moves
+- Table mode has no results view: **Export result ▾** in the status line
+  exports the table instead (below). The search bar moves
   into the strip, and a search **keeps the rows** with a match in any of
   their lines (a stack trace line too), together with the column filters
   below. Clearing the search box (its ×) shows every row again. Quick find
@@ -818,6 +819,11 @@ next to the search bar:
   numbers do; **Frozen Columns** keeps whichever column is first. Text wrap
   is off in table mode.
 - A format chosen for a file that was deleted since goes back to Auto.
+
+kloggr comes with formats for logback and log4j, Python's logging, Android
+logcat, HTTP access logs, syslog and journalctl, and lines starting with
+an ISO 8601 time. `kloggr-grep --csv` and `--tsv` print the same columns
+from the command line.
 
 ### Filters and sorting
 
@@ -879,10 +885,39 @@ sorts by its bytes, with capitals first.
 
 The filters, the sort and the fold are kept per file in the session.
 
-kloggr comes with formats for logback and log4j, Python's logging, Android
-logcat, HTTP access logs, syslog and journalctl, and lines starting with
-an ISO 8601 time. `kloggr-grep --csv` and `--tsv` print the same columns
-from the command line.
+### Exporting the table
+
+**Export result ▾** at the end of the status line writes the table as CSV
+or TSV, for a spreadsheet:
+
+- **Export Table as CSV…** and **Export Table as TSV…** ask for a file;
+  **Copy Table as TSV** puts the table on the clipboard, ready to paste
+  into a spreadsheet.
+- **Export Selected Rows as CSV…**, **Export Selected Rows as TSV…** and
+  **Copy Selected Rows as TSV** do the same for the rows selected (also
+  several ranges, picked with Ctrl+click), in the table's order. The menu
+  counts them up to 1,000 rows ("1,000+ rows" past that).
+- With no format for the file, the items are greyed.
+
+What is written is what the table shows: a header line with the columns
+shown, in their order, then the rows the search and the filters keep, in
+the table's order (sorted, newest first or the file's). A row's stack
+trace lines go into its message column with line breaks, folded or not.
+Hidden lines are left out.
+
+- **CSV** follows RFC 4180 (quotes around cells with commas, quotes or
+  line breaks) and starts with a UTF-8 byte order mark, so that Excel
+  reads the text right. **TSV** writes tabs, line breaks, carriage returns
+  and backslashes in a cell as `\t`, `\n`, `\r` and `\\`, so each row
+  stays on one line.
+- A log's text is untrusted: a cell starting with `=`, `+`, `-`, `@`, a
+  tab or a carriage return could run as a formula in a spreadsheet.
+  kloggr writes `'` before such cells, unless they are numbers. **Tools > Options > View > Keep formulas
+  from running in exports** turns this off.
+- The export runs in the background, with its progress in the status line
+  ("saving" or "copying"; **View > Stop** ends it, leaving the file as it
+  was). A copy of more than 64 MiB asks first, and more than 1 GiB isn't
+  copied: export to a file instead.
 
 ### Table formats
 

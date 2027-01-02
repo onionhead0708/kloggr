@@ -35,6 +35,7 @@ mod shortcuts;
 mod switcher;
 mod table;
 mod table_dialogs;
+mod table_export;
 mod table_rows;
 mod update_check;
 mod watch_list;

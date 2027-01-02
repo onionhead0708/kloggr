@@ -2422,12 +2422,12 @@ impl Workspace {
 
     /// Export result ▾ at the end of the status bar (#147): the results
     /// view's rows, or its selected lines, to the clipboard or a file.
-    fn export_button(&self, cx: &App) -> Option<impl IntoElement + use<>> {
+    fn export_button(&self, cx: &App) -> Option<gpui::AnyElement> {
         let crawler = self.crawler().filter(|_| self.error.is_none())?;
         let c = crawler.read(cx);
-        // Table mode has no results (#53); its own export comes with PR 4.
+        // Table mode has no results view: the table's own export (#53).
         if c.is_table_mode() {
-            return None;
+            return Some(Self::table_export_button(crawler.clone()).into_any_element());
         }
         let view = c.filtered.clone();
         let empty = c.filter.read(cx).row_count() == 0;
@@ -2478,8 +2478,89 @@ impl Workspace {
                         )
                         .disabled(lines == 0),
                     )
-                }),
+                })
+                .into_any_element(),
         )
+    }
+
+    /// Table mode's Export result ▾ (#53): the table, or its selected
+    /// rows, as CSV or TSV, to a file or the clipboard.
+    fn table_export_button(crawler: Entity<Crawler>) -> impl IntoElement {
+        use crate::table_export::Target;
+        use kloggr_core::format::delimited::Delimited;
+        Button::new("export-result")
+            .label(tr!("Export result"))
+            .xsmall()
+            .ghost()
+            .dropdown_caret(true)
+            .debug_selector(|| "export-table".into())
+            .dropdown_menu_with_anchor(gpui::Anchor::BottomRight, move |menu, _, cx| {
+                use crate::table_export::Selected;
+                let (rows, exportable) = {
+                    let c = crawler.read(cx);
+                    (c.selected_table_rows(cx), c.table_exportable(cx))
+                };
+                let count = match rows {
+                    None => String::new(),
+                    Some(Selected::Rows(1)) => tr!(" (1 row)").to_string(),
+                    Some(Selected::Rows(n)) => {
+                        tr!(" ({count} rows)", count = crate::table_rows::group(n)).to_string()
+                    }
+                    Some(Selected::Many) => tr!(
+                        " ({count}+ rows)",
+                        count = crate::table_rows::group(crate::table_export::COUNTED_ROWS)
+                    )
+                    .to_string(),
+                };
+                let item = |label: String, target: fn() -> Target, selected: bool| {
+                    let crawler = crawler.clone();
+                    PopupMenuItem::new(label)
+                        .on_click(move |_, window, cx| {
+                            crawler.update(cx, |c, cx| match target() {
+                                Target::File(_, kind) => {
+                                    c.export_table_file(kind, selected, window, cx)
+                                }
+                                Target::Clipboard => {
+                                    c.export_table_to(Target::Clipboard, selected, window, cx)
+                                }
+                            })
+                        })
+                        .disabled(!exportable || (selected && rows.is_none()))
+                };
+                let csv = || Target::File(PathBuf::new(), Delimited::Csv);
+                let tsv = || Target::File(PathBuf::new(), Delimited::Tsv);
+                // No format matches the file (#217 review): say why the
+                // items are greyed.
+                menu.when(!exportable, |m| {
+                    m.item(
+                        PopupMenuItem::new(tr!("No table format matches this file")).disabled(true),
+                    )
+                    .separator()
+                })
+                .item(item(tr!("Export Table as CSV…").to_string(), csv, false))
+                .item(item(tr!("Export Table as TSV…").to_string(), tsv, false))
+                .item(item(
+                    tr!("Copy Table as TSV").to_string(),
+                    || Target::Clipboard,
+                    false,
+                ))
+                .separator()
+                .item(item(
+                    format!("{}{count}…", tr!("Export Selected Rows as CSV")),
+                    csv,
+                    true,
+                ))
+                .item(item(
+                    format!("{}{count}…", tr!("Export Selected Rows as TSV")),
+                    tsv,
+                    true,
+                ))
+                .item(item(
+                    format!("{}{count}", tr!("Copy Selected Rows as TSV")),
+                    || Target::Clipboard,
+                    true,
+                ))
+            })
     }
 
     /// The status bar's "● 3 new matches" (#30): shows the first one.
@@ -3958,6 +4039,9 @@ fn status_of(path: &Path, crawler: &Crawler) -> String {
     if let Some(p) = crawler.saving {
         return tr!("{file} — saving {percent}%", file = shown, percent = p).to_string();
     }
+    if let Some(p) = crawler.copying {
+        return tr!("{file} — copying {percent}%", file = shown, percent = p).to_string();
+    }
     match (crawler.reindex_percent(), &crawler.log) {
         (Some(p), _) => tr!("{file} — indexing {percent}%", file = shown, percent = p).to_string(),
         (None, Some(log)) => {
@@ -5022,11 +5106,68 @@ mod tests {
         cx.dispatch_action(crate::table::ToggleTableMode);
         cx.run_until_parked();
         assert_eq!(item(&ws, cx), Some((true, false)), "checked");
+        // No results: Export result ▾ gives the table's export.
         assert!(cx.debug_bounds("export-result").is_none(), "no results");
+        assert!(cx.debug_bounds("export-table").is_some());
         cx.dispatch_action(crate::table::ToggleTableMode);
         cx.run_until_parked();
         assert_eq!(item(&ws, cx), Some((false, false)));
         assert!(cx.debug_bounds("export-result").is_some());
+        assert!(cx.debug_bounds("export-table").is_none());
+    }
+
+    /// #217 review: Copy Table asks past the question's size (checked on
+    /// the text built) and refuses past the most; the clipboard is left
+    /// alone until it is answered.
+    #[gpui::test]
+    fn table_copy_limits(cx: &mut TestAppContext) {
+        use crate::table_export::Target;
+        let fx = Fixture::new("table-copy");
+        let path = fx.dir.join("app.log");
+        std::fs::write(
+            &path,
+            "2027-01-02 09:58:00.158 [main] INFO  c.e.Api - started\n\
+             2027-01-02 09:58:01.000 [main] WARN  c.e.Api - slow\n",
+        )
+        .unwrap();
+        let (ws, cx) = workspace(cx, fx.config());
+        cx.update(|_, cx| crate::table::TableFormats::init(None, cx));
+        ws.update_in(cx, |ws, window, cx| ws.open(path.clone(), window, cx));
+        wait_indexed(&ws, cx);
+        cx.dispatch_action(crate::table::ToggleTableMode);
+        cx.run_until_parked();
+        let crawler = ws.read_with(cx, |ws, _| ws.crawler().unwrap().clone());
+        let main = crawler.read_with(cx, |c, _| c.main_view().clone());
+        let dialog_open =
+            |cx: &mut VisualTestContext| cx.update(|window, cx| window.has_active_dialog(cx));
+        let clipboard =
+            |cx: &mut VisualTestContext| cx.update(|_, cx| cx.read_from_clipboard()?.text());
+        let copy = |cx: &mut VisualTestContext| {
+            crawler.update_in(cx, |c, window, cx| {
+                c.export_table_to(Target::Clipboard, false, window, cx)
+            });
+            cx.run_until_parked();
+        };
+        cx.update(|_, cx| cx.write_to_clipboard(gpui::ClipboardItem::new_string("old".into())));
+        // Asks: nothing copied until Copy.
+        main.update(cx, |v, _| v.set_copy_limits_for_test(10, 1 << 20));
+        copy(cx);
+        assert!(dialog_open(cx), "asks");
+        assert_eq!(clipboard(cx).as_deref(), Some("old"));
+        cx.update(|window, cx| window.close_dialog(cx));
+        cx.run_until_parked();
+        // Refuses.
+        main.update(cx, |v, _| v.set_copy_limits_for_test(10, 20));
+        copy(cx);
+        assert!(dialog_open(cx), "refuses");
+        assert_eq!(clipboard(cx).as_deref(), Some("old"));
+        cx.update(|window, cx| window.close_dialog(cx));
+        cx.run_until_parked();
+        // Below the question: copied at once.
+        main.update(cx, |v, _| v.set_copy_limits_for_test(1 << 20, 1 << 20));
+        copy(cx);
+        assert!(!dialog_open(cx));
+        assert!(clipboard(cx).is_some_and(|t| t.starts_with("time\t")));
     }
 
     #[gpui::test]

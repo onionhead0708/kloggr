@@ -340,6 +340,10 @@ pub struct View {
     /// Table mode (#53): the most rows a column sort keeps. With more rows,
     /// the table shows the first this many in that order (the top N).
     pub table_sort_limit: usize,
+    /// Table mode's CSV/TSV export (#53): `'` before cells a spreadsheet
+    /// could run as a formula (`=`, `+`, `-`, `@`), unless they are
+    /// numbers. Log text is untrusted.
+    pub table_formula_guard: bool,
 }
 
 impl Default for View {
@@ -366,6 +370,7 @@ impl Default for View {
             view_background: None,
             view_foreground: None,
             table_sort_limit: crate::format::rows::DEFAULT_SORT_LIMIT,
+            table_formula_guard: true,
         }
     }
 }
@@ -617,6 +622,30 @@ mod tests {
         let text = toml::to_string(&o).unwrap();
         assert!(text.contains("log_level = \"debug\""), "{text}");
         assert_eq!(toml::from_str::<Options>(&text).unwrap().general, o.general);
+    }
+
+    /// Table mode's export (#53): the formula guard is on by default, and
+    /// turned off it is saved and read back; an old file without it keeps
+    /// it on.
+    #[test]
+    fn table_formula_guard_is_saved() {
+        assert!(Options::default().view.table_formula_guard);
+        let mut o = Options::default();
+        o.view.table_formula_guard = false;
+        let text = toml::to_string(&o).unwrap();
+        assert!(text.contains("table_formula_guard = false"), "{text}");
+        assert!(
+            !toml::from_str::<Options>(&text)
+                .unwrap()
+                .view
+                .table_formula_guard
+        );
+        assert!(
+            toml::from_str::<Options>("[view]\n")
+                .unwrap()
+                .view
+                .table_formula_guard
+        );
     }
 
     #[test]

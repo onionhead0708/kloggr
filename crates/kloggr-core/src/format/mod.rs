@@ -14,6 +14,7 @@
 //! klogg has no log formats or table mode (klogg#510).
 
 pub mod delimited;
+pub mod export;
 pub mod filter;
 pub mod rows;
 pub mod table;
