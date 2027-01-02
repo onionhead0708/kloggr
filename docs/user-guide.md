@@ -280,8 +280,8 @@ characters where they are drawn.
 
 Type a pattern in the search bar and press Enter. From left to right, as in
 klogg, the bar has: the menu of the lines shown below (see Marks), the
-context lines and **Whole records** (see below), the option buttons, **Filters**, the search box with its recent searches, **✕**
-(clear the search box; the results stay), **Search** with its drop-down
+context lines and **Whole records** (see below), the option buttons, **Filters**, the search box joined to its **✕** (clear the search box; the results
+stay) and its **▾** (recent searches, in a list as wide as the box), **Search** with its drop-down
 arrow (Stop while a search runs) and **Pin**; then kloggr's **Exclude** button, **Follow** and the
 three separator buttons (see Live files). The buttons are icons; each one's
 tooltip names it. The
@@ -342,15 +342,16 @@ when the search box is empty. It has no shortcut; one can be set in
 
 ### Context lines
 
-The **↑ Before** and **↓ After** fields after the lines-shown menu show that
-many lines before and after each match in the filtered view, like
+The **↑** (before) and **↓** (after) fields after the lines-shown menu show
+that many lines before and after each match in the filtered view, like
 `grep -B` and `-A`. Context lines are drawn dimmed, without a bullet
 (highlighters still colour them), and a thin line separates groups that
 aren't next to each other in the file. They change the view at once, also
 while following a file; the match count and the overview bar count only the
 matches. With **Marks** shown alone there is no context. Lines hidden
 from the main view (**Hide matching lines**, below) don't count: After 3
-shows the next three shown lines. Empty is 0. The
+shows the next three shown lines. Empty is 0; a value that isn't a number
+from 0 to 1,000 gets a red border and the last good one stays in use. The
 fields start from **Options > General > Context lines**, apply to every
 results tab of the file, and are not saved with the file or the session.
 
