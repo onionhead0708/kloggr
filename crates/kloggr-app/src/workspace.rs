@@ -315,6 +315,8 @@ pub fn shortcuts() -> Vec<Shortcut> {
             // As the File menu names it (#187).
             if cfg!(target_os = "windows") {
                 msg!("Exit")
+            } else if cfg!(target_os = "macos") {
+                msg!("Quit kloggr")
             } else {
                 msg!("Quit")
             },
@@ -324,8 +326,12 @@ pub fn shortcuts() -> Vec<Shortcut> {
         ),
         Shortcut::new(
             "mainwindow.preference",
-            // Tools > Options… (Settings… on macOS).
-            msg!("Options"),
+            // Tools > Options…, or Settings… in the macOS application menu.
+            if cfg!(target_os = "macos") {
+                msg!("Settings")
+            } else {
+                msg!("Options")
+            },
             None,
             // macOS: Settings… ⌘, in the application menu (#180).
             if cfg!(target_os = "macos") {
@@ -2437,23 +2443,23 @@ impl Workspace {
                             view.update(cx, |v, cx| f(v, window, cx))
                         })
                     };
-                    menu.item(item(tr!("Export to clipboard").to_string(), |v, w, cx| {
+                    menu.item(item(tr!("Export to Clipboard").to_string(), |v, w, cx| {
                         v.copy_all(w, cx)
                     }))
-                    .item(item(tr!("Export to file…").to_string(), |v, w, cx| {
+                    .item(item(tr!("Export to File…").to_string(), |v, w, cx| {
                         v.save_to_file(false, w, cx)
                     }))
                     .separator()
                     .item(
                         item(
-                            format!("{}{count}", tr!("Export selection to clipboard")),
+                            format!("{}{count}", tr!("Export Selection to Clipboard")),
                             |v, w, cx| v.copy_selection(false, w, cx),
                         )
                         .disabled(lines == 0),
                     )
                     .item(
                         item(
-                            format!("{}{count}…", tr!("Export selection to file")),
+                            format!("{}{count}…", tr!("Export Selection to File")),
                             |v, w, cx| v.save_to_file(true, w, cx),
                         )
                         .disabled(lines == 0),

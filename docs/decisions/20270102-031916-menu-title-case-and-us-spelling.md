@@ -13,12 +13,14 @@ everywhere, the user guide included. klogg's `.conf` keys (`fore_colour`,
 `back_colour`) are read and written as they are. The Tools submenu with the
 file's highlighter sets is **Highlighter Sets**, apart from the **Highlighters…**
 dialog, and the shortcut names in Options > Shortcuts are the menus' words
-(**Options**, **Exit** or **Quit**).
+(**Options**, **Exit** or **Quit**; **Settings** and **Quit kloggr** on macOS).
 
 **Why:** one rule is easier to keep, and Title Case menus are what macOS's
 guidelines ask for and what Windows and GNOME accept when used consistently.
 US spelling matches "Color labels", which kloggr took from klogg.
 
-**Code:** app menu and context-menu labels (`workspace.rs`, `log_view.rs`,
-`highlighters.rs`, `crawler.rs`, `scratchpad.rs`), `shortcuts.rs` names,
-`kloggr-core` `color.rs` errors; the style notes in `docs/translating.md`.
+**Code:** app menu and context-menu labels and the shortcut names
+(`workspace.rs`, `log_view.rs`, `highlighters.rs`, `crawler.rs`,
+`saved_searches.rs`), the color labels in `options_dialog.rs`,
+`highlighters_dialog.rs` and `records_toggle.rs`, `kloggr-core` `color.rs`
+errors, `kloggr-grep --help`; the style notes in `docs/translating.md`.

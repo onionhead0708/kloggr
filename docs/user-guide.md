@@ -80,9 +80,9 @@ for several lines, how many) and how long ago the file last changed
 ("259 matches found", or its progress) and **Export result ▾**, which gets
 the search results out:
 
-- **Export to clipboard** and **Export to file…** take every row of the
+- **Export to Clipboard** and **Export to File…** take every row of the
   results view.
-- **Export selection to clipboard** and **Export selection to file…** take
+- **Export Selection to Clipboard** and **Export Selection to File…** take
   only the selected lines; their labels say how many ("(7 lines)"). They are
   greyed while nothing is selected.
 - **HTML with the colors:** in the save dialog of either *to file* item,
@@ -91,7 +91,7 @@ the search results out:
   colors and ANSI colors, on the view's text and background colors. It
   has no line numbers. Open it in a browser or attach it to a ticket. Any
   other name saves the lines as text. The next save suggests the type you
-  chose last. The same works for **Save to file** in the main view's
+  chose last. The same works for **Save to File…** in the main view's
   right-click menu. Lines longer than 256 KiB are written without colors,
   as the view shows them.
 
@@ -131,7 +131,7 @@ the tabs** hides the × buttons, against closing files by mistake.
 (Ctrl+Shift+O) shows each tab's name in bold with its folder after it, and
 filters them on both as you type (`*` and `?` are wildcards). The
 tab's context menu renames the tab, copies the file's path, opens its folder
-and closes tabs. Its **Move to new window** and **Move to window ▸** take the
+and closes tabs. Its **Move to New Window** and **Move to Window ▸** take the
 tab to another kloggr window with everything it had: its marks and notes, its
 search and results tabs, context lines, Whole records, Keep results, the
 Exclude field, search limits, line colors, color labels, follow mode, name,
@@ -139,7 +139,7 @@ current line and scroll position. The file isn't read again; the searches run
 again in the new window. If that window already shows the file, its tab is shown instead and
 gets the moved tab's marks and notes; its own search, line colors and color
 labels stay. **File > Close Others** closes every tab but the current one;
-it, Close to the left and Close to the right can be given keys in
+it, **Close to the Left** and **Close to the Right** can be given keys in
 **Tools > Options… > Shortcuts**.
 
 ### Showing part of a file
@@ -157,7 +157,7 @@ shown.
   first whole line in them, so no line is cut. Only that part is indexed, so a
   file of hundreds of GB opens in seconds. A file no larger than N MB opens
   whole. Used on a file that is already open, it shows that file's end.
-- **Clear before this line** (right-click a line) hides the lines above it.
+- **Clear Before This Line** (right-click a line) hides the lines above it.
   **Edit > Clear All Lines So Far** hides every line shown, so that only the
   lines written next appear: the usual case while following a log. Nothing
   is read again, and the file is not changed. Marks, line colors, separators
@@ -310,20 +310,20 @@ A results tab remembers its exclusion.
 ### Search in all open files
 
 The arrow on the right half of the **Search** button opens a menu with
-two more ways to search. **Search in all open files** runs the search in
+two more ways to search. **Search in All Open Files** runs the search in
 the search bar, with its options and exclusion, in every open tab of the
 window. The tab you are in searches as Search does. Each other tab shows
 its match count after its name (*…* while it searches), so you can see
 which files have it; the count goes when you show the tab. By default each
 other tab that has searched before keeps its search and gets a new results
-tab for this one. Turn off **Options > General > Search in all open files
+tab for this one. Turn off **Options > General > Search in All Open Files
 opens new results tabs** to replace each tab's current search instead. The
 command is greyed while one file is open or the search box is empty, and
 has no shortcut: Ctrl+Shift+F focuses the search box, as in klogg.
 
 ### Search within results
 
-The same menu has **Search within results**: it searches the current results tab's matches
+The same menu has **Search Within Results**: it searches the current results tab's matches
 for the text in the search box, and shows what it finds in a new tab, like
 `grep Timeout | grep orders`. For example, search `Timeout`, then type
 `orders` and choose Search within results: the new tab, *Find "orders" in
@@ -438,7 +438,7 @@ While you type, earlier searches that start with the same text are offered
 under the search box: Down and Up choose one, Enter or a click searches for
 it, Esc closes the list. The arrow at the end of the search box lists all
 earlier searches. **Filters**
-lists the predefined filters, and **Save search as filter…** in it saves the
+lists the predefined filters, and **Save Search as Filter…** in it saves the
 current search as one.
 
 ### Boolean combinations
@@ -481,9 +481,9 @@ matches.
 
 ### Search limits
 
-Right-click a line and choose **Search limits > Set search start** or **Set
-search end** to search only part of the file. Lines outside the limits are shown dimmed.
-**Clear search limits** searches the whole file again.
+Right-click a line and choose **Search Limits > Set Search Start** or **Set
+Search End** to search only part of the file. Lines outside the limits are shown dimmed.
+**Clear Search Limits** searches the whole file again.
 
 ### Quick find
 
@@ -641,7 +641,7 @@ checked when it is complete.
 The list is the same for every file and window, saved in `watch.toml` in
 the configuration folder; **Import…** adds the watches of a file written
 by **Export…** that aren't in the list yet. To pause it for one file,
-untick **Watch this file** in the tab's right-click menu; the lines added
+untick **Watch This File** in the tab's right-click menu; the lines added
 while it is paused are not checked later. The session remembers it.
 
 On macOS, the first notification asks for permission, and notifications
@@ -657,8 +657,8 @@ than 64 MiB asks first, and more than 1 GiB is refused.
 **Lines that aren't next to each other:** Ctrl+click (Cmd+click on macOS) a
 line to add it to the selection, or to take it off if it is already
 selected. Ctrl+Shift+click (Cmd+Shift+click) adds the lines from the last
-one clicked. Copy, Send to scratchpad, Mark, Color lines, Save selected to
-file and Open selection in new tab take every selected line, in order.
+one clicked. Copy, Send to Scratchpad, Mark, Color Lines, Save Selected to
+File and Open Selection in New Tab take every selected line, in order.
 The status line counts them ("5 lines selected"). A plain click selects one
 line again.
 
@@ -677,20 +677,20 @@ drag still opens the menu.
 Right-click a line for more. A right click outside the selection selects the
 clicked line first; inside the selection it is kept.
 
-- **Save > Save to file** (main view) writes the visible lines to a new file;
-  **Save selected to file** only the selected ones. In the results view, use
+- **Save > Save to File…** (main view) writes the visible lines to a new file;
+  **Save Selected to File…** only the selected ones. In the results view, use
   **Export result** in the status line.
-- **Add to search**, **Exclude from search** and **Replace search** change
+- **Add to Search**, **Exclude from Search** and **Replace Search** change
   the search pattern with the selected text.
-- **Send to scratchpad** and **Replace scratchpad** copy the selection to the
+- **Send to Scratchpad** and **Replace Scratchpad** copy the selection to the
   scratchpad.
-- **Open selection in new tab** opens the selected lines in a new,
+- **Open Selection in New Tab** opens the selected lines in a new,
   temporary tab, without the clipboard's size limit. The tab is named after
   the lines (`app lines 1200-1203.log`, or `app 12 filtered lines.log` from
   the filtered view), its lines are numbered from 1, and it isn't reopened
   at the next start. It has no default key; one can be set in
   Options > Shortcuts.
-- **Selection > Set selection start** and **Set selection end** select a range
+- **Selection > Set Selection Start** and **Set Selection End** select a range
   of lines that is too long to drag.
 
 To copy lines that aren't next to each other, mark them (`m`, or a click in
@@ -777,12 +777,12 @@ the notes of the current file (drag its edge to resize it). In notes mode:
 - Select text with the mouse to make a note on it. The note appears in the
   panel, scrolled into view and ready for typing. A note left empty is
   dropped, so a selection made only to copy leaves nothing.
-- The panel's **+** button, or **Add note** in a log view's right-click menu
+- The panel's **+** button, or **Add Note** in a log view's right-click menu
   (which also turns notes mode on), makes a note on the selected lines with
   the keyboard's selection.
 - Click noted text to select its note; click a note in the panel to show
   its lines. **×** deletes a note.
-- **Clear all…** deletes every note of the current file, after asking
+- **Clear All…** deletes every note of the current file, after asking
   (greyed when there are none). On a temporary tab it clears the notes kept
   in memory. Other files' notes are left alone.
 
@@ -796,7 +796,7 @@ double-click on it turns notes mode on and opens its note for typing
 double-click elsewhere still selects a word.
 
 Notes assume a log only grows at its end: they stay on their lines while
-the file grows, and with **Open Last** and **Clear before this line** (a note
+the file grows, and with **Open Last** and **Clear Before This Line** (a note
 above the part shown is listed as *Before the part shown*). When the file is
 rewritten or edited and a note's line is no longer where it was, the note is
 greyed with *Log changed: this note's line can't be found*. kloggr doesn't
@@ -814,7 +814,7 @@ keep them, in **Options > File**.
 The notes of a file opened from an archive (`.zip`, `.tar.gz`, `.7z`…) or a
 compressed file (`.gz`, `.xz`…) are kept with the archive and the file's
 name in it: open the same archive and pick the same file, and they are back.
-On temporary tabs (from the clipboard, a URL, or Open selection in new tab),
+On temporary tabs (from the clipboard, a URL, or Open Selection in New Tab),
 notes are kept in memory only: the panel says so, and each note shows **Not
 saved** (hover it for why). Use **Export…** to keep them.
 
@@ -831,7 +831,7 @@ before each set in **Tools > Highlighters…** turns it on for every file
 
 ![The Highlighters dialog with the built-in "Log levels" set](screenshots/highlighters.png)
 
-**Tools > Highlighters** and the **Highlighters** submenu of the log view's
+**Tools > Highlighter Sets** and the **Highlighter Sets** submenu of the log view's
 context menu choose the sets of the current file only: check or uncheck
 sets there, **None** turns them all off for this file, and **Default** goes
 back to the sets that are on for every file and those chosen by file name
@@ -876,7 +876,7 @@ time, the thread or process, the level (by its value) and the logger or tag:
   `Dec 31 10:00:01 host systemd[1]: Started nginx.service.`, with systemd's
   job results and the `-- Boot … --` lines.
 
-Turn them on in Tools > Highlighters once added; *Android logcat* also
+Turn them on in **Tools > Highlighter Sets** once added; *Android logcat* also
 turns on by itself for files named `logcat…`. The copy is yours to change. **Import from URL…** downloads a
 file of sets (a klogg `.conf` export, kloggr's `highlighters.toml`, or copied
 sets) and adds the sets it holds; **Import…** reads the same formats from a
@@ -890,7 +890,7 @@ other files are not affected. `*` and `?` stay within a folder and `**`
 crosses folders, so a pattern on the name alone starts with `**/`. The
 built-in *syslog*, *HTTP access log* and *Android logcat* sets come with such
 patterns. In
-**Tools > Highlighters**, these sets are marked "(by file name)" and are
+**Tools > Highlighter Sets**, these sets are marked "(by file name)" and are
 checked for matching files. Files
 extracted from an archive are matched by their path in the temporary folder,
 so only `**/`-patterns match them. klogg's `.conf` files have no file
@@ -905,15 +905,15 @@ isn't part of a longer word (a label on `error` then leaves `errors` alone).
 
 *Color lines* color whole lines you choose, such as the lines of one
 request: select lines and press Alt+Shift+1 to Alt+Shift+9 (Option+Shift on
-macOS), or use **Color lines** in the log view's context menu. Pressing the
+macOS), or use **Color Lines** in the log view's context menu. Pressing the
 key of the color the lines already have removes it; Alt+Shift+D gives them
-the next color, and Alt+Shift+0 removes their color. **Clear all** in the
+the next color, and Alt+Shift+0 removes their color. **Clear All** in the
 menu removes every line color of the tab, and the menu checks the color
 of the selected line. At most 100,000 lines are colored at once. Line colors belong to the tab,
 show in the main and the filtered views, and are saved in the session; they
 stay on their lines when the file grows or is reloaded (F5), and are removed
 when the file is replaced. Their names and colors, and which ones
-Alt+Shift+D cycles through, are set in the **Color lines** tab of the
+Alt+Shift+D cycles through, are set in the **Color Lines** tab of the
 highlighters dialog. A line color gives the line its background, over a
 highlighter's; a highlighter's text color still shows.
 
@@ -959,7 +959,7 @@ it. Ctrl+N adds a tab; the text of the current tab has the keyboard focus.
   `ERROR` finds `ESC[31mERROR`, and a search for `[31m` finds nothing. Only
   **As text** searches the codes. Highlighters and color labels are drawn
   over the ANSI colors, and a highlighter that colors the whole line
-  replaces them. Save to file still copies the file's bytes, codes
+  replaces them. Save to File… still copies the file's bytes, codes
   included (saved as HTML, the page has the colors shown instead). UTF-16 files keep their codes.
 
   **Control characters** other than tabs, such as the SOH that separates

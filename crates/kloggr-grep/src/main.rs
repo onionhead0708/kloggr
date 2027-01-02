@@ -37,7 +37,7 @@ Options:
   -h, --no-filename      never print file names (the default for one file)
       --encoding NAME    read the files as NAME (e.g. utf-16le, latin1)
                          instead of detecting the encoding
-      --hide-ansi        remove ANSI colour sequences before matching
+      --hide-ansi        remove ANSI color sequences before matching
       --time             print indexing and search times on stderr
       --help             show this help
   -V, --version          show the version
