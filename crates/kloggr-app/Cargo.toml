@@ -16,6 +16,7 @@ kloggr-core.workspace = true
 gpui.workspace = true
 gpui_platform.workspace = true
 gpui-component.workspace = true
+regex.workspace = true
 gpui-kit-assets.workspace = true
 anyhow.workspace = true
 async-channel.workspace = true

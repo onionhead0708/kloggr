@@ -2444,6 +2444,17 @@ impl Workspace {
                             view.update(cx, |v, cx| f(v, window, cx))
                         })
                     };
+                    let menu = if crate::table_proto::enabled() {
+                        menu.label("Table (258 rows, 5 of 6 columns, sorted by ms ↓)")
+                            .item(PopupMenuItem::new("Export Table as CSV…"))
+                            .item(PopupMenuItem::new("Export Table as TSV…"))
+                            .item(PopupMenuItem::new("Copy Table as TSV"))
+                            .item(PopupMenuItem::new("Export Selected Rows as CSV… (1 row)"))
+                            .separator()
+                            .label("Search result (lines)")
+                    } else {
+                        menu
+                    };
                     menu.item(item(tr!("Export to Clipboard").to_string(), |v, w, cx| {
                         v.copy_all(w, cx)
                     }))

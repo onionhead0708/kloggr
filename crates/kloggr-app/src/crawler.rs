@@ -405,6 +405,9 @@ pub struct AllFilesSearch {
 impl gpui::EventEmitter<CrawlerEvent> for Crawler {}
 
 pub struct Crawler {
+    /// #53 prototype (throwaway).
+    table_proto: Option<Entity<crate::table_proto::TableProto>>,
+    table_dialog_shown: bool,
     /// The search box's width at the last paint: the recent searches
     /// menu is as wide (#199).
     search_box_width: Rc<Cell<Pixels>>,
@@ -697,6 +700,8 @@ impl Crawler {
             ),
         ];
         Self {
+            table_proto: None,
+            table_dialog_shown: false,
             search_box_width: Rc::new(Cell::new(px(HISTORY_MENU_WIDTH))),
             log: None,
             filter,
@@ -2701,6 +2706,34 @@ fn matches_text(n: usize) -> String {
 impl Render for Crawler {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let hide_bar = self.render_hide_bar(window, cx);
+        if crate::table_proto::enabled() && self.table_proto.is_none() {
+            if let Some(log) = self.log.clone() {
+                let n = log.line_count().min(20_000);
+                if n > 0 {
+                    let lines: Vec<String> = (0..n)
+                        .filter_map(|i| {
+                            log.line(i)
+                                .map(|l| String::from_utf8_lossy(&l).into_owned())
+                        })
+                        .collect();
+                    self.table_proto =
+                        Some(cx.new(|cx| crate::table_proto::TableProto::new(lines, window, cx)));
+                }
+            }
+        }
+        if crate::table_proto::mode("dialog")
+            && !self.table_dialog_shown
+            && self.table_proto.is_some()
+        {
+            self.table_dialog_shown = true;
+            window.defer(cx, |window, cx| {
+                crate::table_proto::open_columns_dialog(window, cx)
+            });
+        }
+        let main_view: gpui::AnyView = match &self.table_proto {
+            Some(t) => t.clone().into(),
+            None => self.main.clone().into(),
+        };
         let theme = cx.theme();
         let border = theme.border;
         let bottom = div()
@@ -2891,7 +2924,7 @@ impl Render for Crawler {
                             gpui_component::v_flex()
                                 .size_full()
                                 .children(hide_bar)
-                                .child(div().flex_1().min_h_0().child(self.main.clone())),
+                                .child(div().flex_1().min_h_0().child(main_view)),
                         ),
                     )
                     .child(

@@ -33,6 +33,7 @@ mod scratchpad;
 mod settings_bundle;
 mod shortcuts;
 mod switcher;
+mod table_proto;
 mod update_check;
 mod watch_list;
 mod workspace;
