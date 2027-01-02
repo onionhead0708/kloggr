@@ -69,6 +69,8 @@ So I rebuilt klogg in Rust. That's where the name comes from: **kloggr**,
   colors, tabs movable between windows.
 - `kloggr-grep`, a command-line search with the same engine, like klogg's
   `klogg_grep` (not in the packages yet: `cargo build --release -p kloggr-grep`).
+  With `--csv` or `--tsv` it splits the matching lines into columns by their
+  log format (logback, Python, logcat, syslog, access logs, or your own).
 - The interface can be translated with a text file, no build needed. It's in
   English, with draft Simplified and Traditional Chinese: translations are
   welcome ([`docs/translating.md`](docs/translating.md)).

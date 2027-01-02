@@ -24,6 +24,7 @@
 //!
 //! - [`instance`]: one kloggr at a time (klogg: `SingleApplication`)
 //! - [`watch`]: file change notifications (klogg: `filewatch/`)
+//! - [`format`]: log formats, lines split into columns (#53, table mode)
 //! - [`highlight`]: highlighters, highlighter sets and color labels (klogg:
 //!   `HighlighterSet`, `ColorLabelsManager`)
 
@@ -39,6 +40,7 @@ pub mod download;
 pub mod editor;
 pub mod encoding;
 pub mod file;
+pub mod format;
 pub mod highlight;
 pub mod html_export;
 pub mod i18n;

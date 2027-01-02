@@ -1,0 +1,25 @@
+# Built-in format: HTTP access logs in the common and combined formats
+# (nginx, Apache): 'client - user [time] "GET /path HTTP/1.1" 200 2326
+# "referer" "agent"'.
+id = "builtin:access-log"
+name = "HTTP access log"
+file_patterns = ["**/*access*.log*", "**/access_log*"]
+continuation = "own_row"
+pattern = '^(?P<client>\S+) (?P<ident>\S+) (?P<user>\S+) \[(?P<time>[^\]]+)\] "(?:(?P<method>[A-Z]+) (?P<path>\S+)(?: (?P<protocol>[^"]*))?|-)" (?P<status>\d{3}) (?P<bytes>\d+|-)(?: "(?P<referer>[^"]*)" "(?P<agent>[^"]*)")?'
+
+[[columns]]
+name = "ident"
+hidden = true
+
+[[columns]]
+name = "time"
+kind = "time"
+layout = "dd/MMM/yyyy:HH:mm:ss Z"
+
+[[columns]]
+name = "status"
+kind = "number"
+
+[[columns]]
+name = "bytes"
+kind = "number"

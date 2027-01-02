@@ -1,0 +1,14 @@
+# Built-in format: syslog lines and journalctl's "short", "short-precise"
+# and "short-iso" output: "Dec 31 10:00:01 host program[123]: text".
+id = "builtin:syslog-journalctl"
+name = "syslog / journalctl"
+file_patterns = ["/var/log/syslog*", "/var/log/messages*", "**/syslog*.log"]
+pattern = '^(?P<time>[A-Z][a-z]{2} [ \d]\d \d{2}:\d{2}:\d{2}(?:\.\d+)?|\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?) (?P<host>\S+) (?P<program>[^\s:\[]+)(?:\[(?P<pid>\d+)\])?: (?P<message>.*)$'
+
+[[columns]]
+name = "time"
+kind = "time"
+
+[[columns]]
+name = "pid"
+kind = "number"

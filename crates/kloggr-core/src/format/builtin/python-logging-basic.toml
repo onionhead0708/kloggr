@@ -1,0 +1,5 @@
+# Built-in format: Python's logging.basicConfig default,
+# "%(levelname)s:%(name)s:%(message)s" ("WARNING:root:text").
+id = "builtin:python-logging-basic"
+name = "Python logging (basicConfig)"
+pattern = '^(?P<level>CRITICAL|ERROR|WARNING|INFO|DEBUG):(?P<logger>[^:]*):(?P<message>.*)$'
