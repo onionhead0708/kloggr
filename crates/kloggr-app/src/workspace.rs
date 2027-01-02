@@ -312,14 +312,26 @@ pub fn shortcuts() -> Vec<Shortcut> {
         ),
         Shortcut::new(
             "mainwindow.quit",
-            msg!("Exit application"),
+            // As the File menu names it (#187).
+            if cfg!(target_os = "windows") {
+                msg!("Exit")
+            } else if cfg!(target_os = "macos") {
+                msg!("Quit kloggr")
+            } else {
+                msg!("Quit")
+            },
             None,
             &["secondary-q"],
             Quit,
         ),
         Shortcut::new(
             "mainwindow.preference",
-            msg!("Preferences"),
+            // Tools > Options…, or Settings… in the macOS application menu.
+            if cfg!(target_os = "macos") {
+                msg!("Settings")
+            } else {
+                msg!("Options")
+            },
             None,
             // macOS: Settings… ⌘, in the application menu (#180).
             if cfg!(target_os = "macos") {
@@ -2431,23 +2443,23 @@ impl Workspace {
                             view.update(cx, |v, cx| f(v, window, cx))
                         })
                     };
-                    menu.item(item(tr!("Export to clipboard").to_string(), |v, w, cx| {
+                    menu.item(item(tr!("Export to Clipboard").to_string(), |v, w, cx| {
                         v.copy_all(w, cx)
                     }))
-                    .item(item(tr!("Export to file…").to_string(), |v, w, cx| {
+                    .item(item(tr!("Export to File…").to_string(), |v, w, cx| {
                         v.save_to_file(false, w, cx)
                     }))
                     .separator()
                     .item(
                         item(
-                            format!("{}{count}", tr!("Export selection to clipboard")),
+                            format!("{}{count}", tr!("Export Selection to Clipboard")),
                             |v, w, cx| v.copy_selection(false, w, cx),
                         )
                         .disabled(lines == 0),
                     )
                     .item(
                         item(
-                            format!("{}{count}…", tr!("Export selection to file")),
+                            format!("{}{count}…", tr!("Export Selection to File")),
                             |v, w, cx| v.save_to_file(true, w, cx),
                         )
                         .disabled(lines == 0),
@@ -3070,6 +3082,15 @@ impl Workspace {
         })
     }
 
+    /// The status line's tooltip: the whole line, which a narrow window
+    /// cuts (the encoding at its end, #187), then the path.
+    fn status_tooltip(&self, cx: &App) -> Option<SharedString> {
+        // Same cases as the path alone (a URL's state is in the line).
+        self.status_path(cx)?;
+        let path = self.tabs.get(self.active)?.path.display().to_string();
+        Some(format!("{}\n{path}", self.status_text(cx)).into())
+    }
+
     /// How long ago the current file changed, while under a day (klogg
     /// issue #34).
     fn file_age(&self, cx: &App) -> Option<String> {
@@ -3341,34 +3362,34 @@ impl Workspace {
                     move |menu, window, cx| {
                         *tab_menu.borrow_mut() = Some(cx.entity().downgrade());
                         let menu = menu
-                            .menu(tr!("Close this"), Box::new(CloseTab { index }))
-                            .menu(tr!("Close others"), Box::new(CloseOtherTabs { index }))
+                            .menu(tr!("Close This"), Box::new(CloseTab { index }))
+                            .menu(tr!("Close Others"), Box::new(CloseOtherTabs { index }))
                             .menu_with_disabled(
-                                tr!("Close to the left"),
+                                tr!("Close to the Left"),
                                 Box::new(CloseTabsLeft { index }),
                                 index == 0,
                             )
                             .menu_with_disabled(
-                                tr!("Close to the right"),
+                                tr!("Close to the Right"),
                                 Box::new(CloseTabsRight { index }),
                                 index == last,
                             )
-                            .menu(tr!("Close all"), Box::new(CloseAllTabs))
+                            .menu(tr!("Close All"), Box::new(CloseAllTabs))
                             .separator()
-                            .menu(tr!("Copy full path"), Box::new(CopyTabPath { index }))
+                            .menu(tr!("Copy Full Path"), Box::new(CopyTabPath { index }))
                             .menu(
-                                tr!("Open containing folder"),
+                                tr!("Open Containing Folder"),
                                 Box::new(OpenTabFolder { index }),
                             )
                             .separator()
                             .menu_with_check(
-                                tr!("Watch this file"),
+                                tr!("Watch This File"),
                                 watched,
                                 Box::new(ToggleWatchFile { index }),
                             )
                             .separator()
                             .menu(
-                                tr!("Move to new window"),
+                                tr!("Move to New Window"),
                                 Box::new(MoveTabToNewWindow { index }),
                             );
                         // Move to window ▸, with two windows or more (#66).
@@ -3377,7 +3398,7 @@ impl Workspace {
                             menu
                         } else {
                             menu.submenu(
-                                tr!("Move to window"),
+                                tr!("Move to Window"),
                                 window,
                                 cx,
                                 move |mut menu, _, _| {
@@ -3395,8 +3416,8 @@ impl Workspace {
                             )
                         };
                         menu.separator()
-                            .menu(tr!("Rename tab"), Box::new(RenameTab { index }))
-                            .menu(tr!("Reset tab name"), Box::new(ResetTabName { index }))
+                            .menu(tr!("Rename Tab"), Box::new(RenameTab { index }))
+                            .menu(tr!("Reset Tab Name"), Box::new(ResetTabName { index }))
                     }
                 });
             let dragged = DraggedTab {
@@ -3864,9 +3885,9 @@ impl Render for Workspace {
                             .min_w_0()
                             .truncate()
                             .child(self.status_text(cx))
-                            .when_some(self.status_path(cx), |status, path| {
+                            .when_some(self.status_tooltip(cx), |status, tip| {
                                 status.tooltip(move |window, cx| {
-                                    Tooltip::new(path.clone()).build(window, cx)
+                                    Tooltip::new(tip.clone()).build(window, cx)
                                 })
                             }),
                     )
@@ -6105,6 +6126,9 @@ mod tests {
             })
         };
         assert!(ws.read_with(cx, |ws, _| ws.status().contains("detected as UTF-8")));
+        // The tooltip has the whole line, which a narrow window cuts (#187).
+        let tip = ws.read_with(cx, |ws, cx| ws.status_tooltip(cx)).unwrap();
+        assert!(tip.contains("detected as UTF-8\n"), "{tip}");
         crawler.update(cx, |c, cx| c.toggle_marks_for_test(1, cx));
 
         // A single-byte encoding: decoded again, the marks stay.
@@ -6754,7 +6778,7 @@ mod tests {
                     .iter()
                     .flat_map(|m| m.items.iter())
                     .filter_map(|i| match i {
-                        gpui::OwnedMenuItem::Submenu(sub) if sub.name == "Highlighters" => {
+                        gpui::OwnedMenuItem::Submenu(sub) if sub.name == "Highlighter Sets" => {
                             Some(sub.items.clone())
                         }
                         _ => None,

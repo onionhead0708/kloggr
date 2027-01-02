@@ -183,7 +183,7 @@ impl HighlightersEditor {
             InputState::new(window, cx).placeholder(tr!("e.g. **/nginx/*.log; /var/log/syslog*"))
         });
         let pattern = cx.new(|cx| {
-            InputState::new(window, cx).placeholder(tr!("Text or regular expression to colour"))
+            InputState::new(window, cx).placeholder(tr!("Text or regular expression to color"))
         });
         let variance = input(window, cx);
         let fore = ColorField::new(window, cx);
@@ -1019,7 +1019,7 @@ impl HighlightersEditor {
                 // On for every file (#39); Space toggles the selected set.
                 let active = Checkbox::new(("set-active", i))
                     .checked(self.sets.is_active(&set.id))
-                    .tooltip(tr!("Colour every file (Space)"))
+                    .tooltip(tr!("Color every file (Space)"))
                     .on_click(cx.listener(move |this, _: &bool, _, cx| {
                         this.toggle_active(&id, cx);
                     }));
@@ -1335,7 +1335,7 @@ impl HighlightersEditor {
                 .child(
                     Checkbox::new(("whole-words", i))
                         .checked(whole_words)
-                        .tooltip(tr!("Don't colour the text inside longer words"))
+                        .tooltip(tr!("Don't color the text inside longer words"))
                         .on_click(cx.listener(move |this, checked: &bool, _, cx| {
                             this.sets.color_labels[i].whole_words = *checked;
                             cx.notify();

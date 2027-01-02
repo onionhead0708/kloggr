@@ -80,19 +80,19 @@ for several lines, how many) and how long ago the file last changed
 ("259 matches found", or its progress) and **Export result ▾**, which gets
 the search results out:
 
-- **Export to clipboard** and **Export to file…** take every row of the
+- **Export to Clipboard** and **Export to File…** take every row of the
   results view.
-- **Export selection to clipboard** and **Export selection to file…** take
+- **Export Selection to Clipboard** and **Export Selection to File…** take
   only the selected lines; their labels say how many ("(7 lines)"). They are
   greyed while nothing is selected.
-- **HTML with the colours:** in the save dialog of either *to file* item,
+- **HTML with the colors:** in the save dialog of either *to file* item,
   give the file a name ending in `.html` (or `.htm`). kloggr then writes a
-  web page with the colours you see: highlighters, color labels, line
-  colours and ANSI colours, on the view's text and background colours. It
+  web page with the colors you see: highlighters, color labels, line
+  colors and ANSI colors, on the view's text and background colors. It
   has no line numbers. Open it in a browser or attach it to a ticket. Any
   other name saves the lines as text. The next save suggests the type you
-  chose last. The same works for **Save to file** in the main view's
-  right-click menu. Lines longer than 256 KiB are written without colours,
+  chose last. The same works for **Save to File…** in the main view's
+  right-click menu. Lines longer than 256 KiB are written without colors,
   as the view shows them.
 
 A pattern with an error turns the search box's border red, and the status
@@ -131,15 +131,15 @@ the tabs** hides the × buttons, against closing files by mistake.
 (Ctrl+Shift+O) shows each tab's name in bold with its folder after it, and
 filters them on both as you type (`*` and `?` are wildcards). The
 tab's context menu renames the tab, copies the file's path, opens its folder
-and closes tabs. Its **Move to new window** and **Move to window ▸** take the
+and closes tabs. Its **Move to New Window** and **Move to Window ▸** take the
 tab to another kloggr window with everything it had: its marks and notes, its
 search and results tabs, context lines, Whole records, Keep results, the
-Exclude field, search limits, line colours, color labels, follow mode, name,
+Exclude field, search limits, line colors, color labels, follow mode, name,
 current line and scroll position. The file isn't read again; the searches run
 again in the new window. If that window already shows the file, its tab is shown instead and
-gets the moved tab's marks and notes; its own search, line colours and color
+gets the moved tab's marks and notes; its own search, line colors and color
 labels stay. **File > Close Others** closes every tab but the current one;
-it, Close to the left and Close to the right can be given keys in
+it, **Close to the Left** and **Close to the Right** can be given keys in
 **Tools > Options… > Shortcuts**.
 
 ### Showing part of a file
@@ -157,14 +157,14 @@ shown.
   first whole line in them, so no line is cut. Only that part is indexed, so a
   file of hundreds of GB opens in seconds. A file no larger than N MB opens
   whole. Used on a file that is already open, it shows that file's end.
-- **Clear before this line** (right-click a line) hides the lines above it.
+- **Clear Before This Line** (right-click a line) hides the lines above it.
   **Edit > Clear All Lines So Far** hides every line shown, so that only the
   lines written next appear: the usual case while following a log. Nothing
-  is read again, and the file is not changed. Marks, line colours, separators
+  is read again, and the file is not changed. Marks, line colors, separators
   and search limits move with their lines. The search runs again on the lines
   left, and other results tabs are closed.
 - **View > Show Whole File** (or the header's **Show whole file**) indexes
-  the whole file again. The marks and line colours come back on their lines,
+  the whole file again. The marks and line colors come back on their lines,
   also those that were hidden.
 
 Following works as usual: new lines are added after the part. If the file
@@ -310,20 +310,20 @@ A results tab remembers its exclusion.
 ### Search in all open files
 
 The arrow on the right half of the **Search** button opens a menu with
-two more ways to search. **Search in all open files** runs the search in
+two more ways to search. **Search in All Open Files** runs the search in
 the search bar, with its options and exclusion, in every open tab of the
 window. The tab you are in searches as Search does. Each other tab shows
 its match count after its name (*…* while it searches), so you can see
 which files have it; the count goes when you show the tab. By default each
 other tab that has searched before keeps its search and gets a new results
-tab for this one. Turn off **Options > General > Search in all open files
+tab for this one. Turn off **Options > General > Search in All Open Files
 opens new results tabs** to replace each tab's current search instead. The
 command is greyed while one file is open or the search box is empty, and
 has no shortcut: Ctrl+Shift+F focuses the search box, as in klogg.
 
 ### Search within results
 
-The same menu has **Search within results**: it searches the current results tab's matches
+The same menu has **Search Within Results**: it searches the current results tab's matches
 for the text in the search box, and shows what it finds in a new tab, like
 `grep Timeout | grep orders`. For example, search `Timeout`, then type
 `orders` and choose Search within results: the new tab, *Find "orders" in
@@ -345,7 +345,7 @@ when the search box is empty. It has no shortcut; one can be set in
 The **↑** (before) and **↓** (after) fields after the lines-shown menu show
 that many lines before and after each match in the filtered view, like
 `grep -B` and `-A`. Context lines are drawn dimmed, without a bullet
-(highlighters still colour them), and a thin line separates groups that
+(highlighters still color them), and a thin line separates groups that
 aren't next to each other in the file. They change the view at once, also
 while following a file; the match count and the overview bar count only the
 matches. With **Marks** shown alone there is no context. Lines hidden
@@ -366,7 +366,7 @@ date to the next such line.
 The first click opens a small window under the button:
 
 ```
- Record starts with (regex)   [^\d{4}-\d\d-\d\d[ T]\d\d:\d\d    ]
+ Record start (regex)         [^\d{4}-\d\d-\d\d[ T]\d\d:\d\d    ]
  Longest record (lines)       [1000 ]
  ☐ Use as default                        [Cancel] [Show records]
 ```
@@ -392,28 +392,28 @@ and the status bar adds how many lines the results show ("1 match found
 (4 lines)"); the match count counts the matching lines only. While following
 a file, new lines that continue the last record are added to it.
 
-- **Record starts with** is the regular expression a record's first line
+- **Record start (regex)** is the regular expression a record's first line
   matches. The window starts from the values used last in this run, or from
-  **Options > General > Record start** and **Longest record**, which keep
+  **Options > General**, with the same two fields, which keep
   the defaults; tick **Use as default** to save the values there. The
   default, `^\d{4}-\d\d-\d\d[ T]\d\d:\d\d`, is
   a line starting with a date such as `2026-12-30 11:02` or
   `2026-12-30T11:02`. For other logs, for example: `^\[\d{4}-\d\d-\d\d`
   for `[2026-12-30 …]`, `^[A-Z][a-z]{2} [ \d]\d \d\d:` for syslog's
   `Dec 30 11:02:44`, `^\d\d-\d\d \d\d:\d\d` for Android logcat.
-- **Longest record** (1,000 lines by default) cuts a record there.
+- **Longest record (lines)** (1,000 by default) cuts a record there.
 - A line with no record start in the 1,000 lines before it, or past the
   cut, is shown alone; in a file where no line matches the record start,
   Whole records changes nothing.
 - The search pattern still matches one line at a time: `Exception.*deadlock`
   doesn't match across the lines of a record (search either word), and
-  highlighters colour line by line.
+  highlighters color line by line.
 - The button applies to every results tab of the file and starts from
   **Options > General > Whole records**, off by default; like the context
   fields, it and its values are not saved with the file.
 
 The search pattern's matches are highlighted in light blue in both views
-(quick find's in yellow); **Options > General > Match highlight colour**
+(quick find's in yellow); **Options > General > Match highlight color**
 changes it.
 
 Clicking a results tab shows its results again and puts its pattern and
@@ -438,7 +438,7 @@ While you type, earlier searches that start with the same text are offered
 under the search box: Down and Up choose one, Enter or a click searches for
 it, Esc closes the list. The arrow at the end of the search box lists all
 earlier searches. **Filters**
-lists the predefined filters, and **Save search as filter…** in it saves the
+lists the predefined filters, and **Save Search as Filter…** in it saves the
 current search as one.
 
 ### Boolean combinations
@@ -469,9 +469,9 @@ that is one of the words `and`, `or`, `not`, `nand`, `nor`, `xor`, `xnor`.
 
 Click the margin in front of a line, or select lines and press `m`, to mark
 them. Marks show in the filtered view with the matches. `[` and `]` jump to
-the previous and next mark. **Options > View** chooses the colour of the
-marks, can colour the background of marked lines too, and chooses the
-colour of the selection. Marks belong to the file: every results tab shows
+the previous and next mark. **Options > View** chooses the color of the
+marks, can color the background of marked lines too, and chooses the
+color of the selection. Marks belong to the file: every results tab shows
 the same marks, and a mark set or removed in one tab is set or removed in
 all of them.
 
@@ -481,9 +481,9 @@ matches.
 
 ### Search limits
 
-Right-click a line and choose **Search limits > Set search start** or **Set
-search end** to search only part of the file. Lines outside the limits are shown dimmed.
-**Clear search limits** searches the whole file again.
+Right-click a line and choose **Search Limits > Set Search Start** or **Set
+Search End** to search only part of the file. Lines outside the limits are shown dimmed.
+**Clear Search Limits** searches the whole file again.
 
 ### Quick find
 
@@ -641,7 +641,7 @@ checked when it is complete.
 The list is the same for every file and window, saved in `watch.toml` in
 the configuration folder; **Import…** adds the watches of a file written
 by **Export…** that aren't in the list yet. To pause it for one file,
-untick **Watch this file** in the tab's right-click menu; the lines added
+untick **Watch This File** in the tab's right-click menu; the lines added
 while it is paused are not checked later. The session remembers it.
 
 On macOS, the first notification asks for permission, and notifications
@@ -657,8 +657,8 @@ than 64 MiB asks first, and more than 1 GiB is refused.
 **Lines that aren't next to each other:** Ctrl+click (Cmd+click on macOS) a
 line to add it to the selection, or to take it off if it is already
 selected. Ctrl+Shift+click (Cmd+Shift+click) adds the lines from the last
-one clicked. Copy, Send to scratchpad, Mark, Color lines, Save selected to
-file and Open selection in new tab take every selected line, in order.
+one clicked. Copy, Send to Scratchpad, Mark, Color Lines, Save Selected to
+File and Open Selection in New Tab take every selected line, in order.
 The status line counts them ("5 lines selected"). A plain click selects one
 line again.
 
@@ -677,20 +677,20 @@ drag still opens the menu.
 Right-click a line for more. A right click outside the selection selects the
 clicked line first; inside the selection it is kept.
 
-- **Save > Save to file** (main view) writes the visible lines to a new file;
-  **Save selected to file** only the selected ones. In the results view, use
+- **Save > Save to File…** (main view) writes the visible lines to a new file;
+  **Save Selected to File…** only the selected ones. In the results view, use
   **Export result** in the status line.
-- **Add to search**, **Exclude from search** and **Replace search** change
+- **Add to Search**, **Exclude from Search** and **Replace Search** change
   the search pattern with the selected text.
-- **Send to scratchpad** and **Replace scratchpad** copy the selection to the
+- **Send to Scratchpad** and **Replace Scratchpad** copy the selection to the
   scratchpad.
-- **Open selection in new tab** opens the selected lines in a new,
+- **Open Selection in New Tab** opens the selected lines in a new,
   temporary tab, without the clipboard's size limit. The tab is named after
   the lines (`app lines 1200-1203.log`, or `app 12 filtered lines.log` from
   the filtered view), its lines are numbered from 1, and it isn't reopened
   at the next start. It has no default key; one can be set in
   Options > Shortcuts.
-- **Selection > Set selection start** and **Set selection end** select a range
+- **Selection > Set Selection Start** and **Set Selection End** select a range
   of lines that is too long to drag.
 
 To copy lines that aren't next to each other, mark them (`m`, or a click in
@@ -777,12 +777,12 @@ the notes of the current file (drag its edge to resize it). In notes mode:
 - Select text with the mouse to make a note on it. The note appears in the
   panel, scrolled into view and ready for typing. A note left empty is
   dropped, so a selection made only to copy leaves nothing.
-- The panel's **+** button, or **Add note** in a log view's right-click menu
+- The panel's **+** button, or **Add Note** in a log view's right-click menu
   (which also turns notes mode on), makes a note on the selected lines with
   the keyboard's selection.
 - Click noted text to select its note; click a note in the panel to show
   its lines. **×** deletes a note.
-- **Clear all…** deletes every note of the current file, after asking
+- **Clear All…** deletes every note of the current file, after asking
   (greyed when there are none). On a temporary tab it clears the notes kept
   in memory. Other files' notes are left alone.
 
@@ -796,7 +796,7 @@ double-click on it turns notes mode on and opens its note for typing
 double-click elsewhere still selects a word.
 
 Notes assume a log only grows at its end: they stay on their lines while
-the file grows, and with **Open Last** and **Clear before this line** (a note
+the file grows, and with **Open Last** and **Clear Before This Line** (a note
 above the part shown is listed as *Before the part shown*). When the file is
 rewritten or edited and a note's line is no longer where it was, the note is
 greyed with *Log changed: this note's line can't be found*. kloggr doesn't
@@ -814,7 +814,7 @@ keep them, in **Options > File**.
 The notes of a file opened from an archive (`.zip`, `.tar.gz`, `.7z`…) or a
 compressed file (`.gz`, `.xz`…) are kept with the archive and the file's
 name in it: open the same archive and pick the same file, and they are back.
-On temporary tabs (from the clipboard, a URL, or Open selection in new tab),
+On temporary tabs (from the clipboard, a URL, or Open Selection in New Tab),
 notes are kept in memory only: the panel says so, and each note shows **Not
 saved** (hover it for why). Use **Export…** to keep them.
 
@@ -824,14 +824,14 @@ the noted text and the note.
 
 ## Highlighters, color labels and color lines
 
-*Highlighters* colour lines that match a pattern, to draw attention to errors
+*Highlighters* color lines that match a pattern, to draw attention to errors
 or to tell kinds of events apart. They are grouped in *sets*. The check box
 before each set in **Tools > Highlighters…** turns it on for every file
 (Space toggles the selected set). Several sets can be on.
 
 ![The Highlighters dialog with the built-in "Log levels" set](screenshots/highlighters.png)
 
-**Tools > Highlighters** and the **Highlighters** submenu of the log view's
+**Tools > Highlighter Sets** and the **Highlighter Sets** submenu of the log view's
 context menu choose the sets of the current file only: check or uncheck
 sets there, **None** turns them all off for this file, and **Default** goes
 back to the sets that are on for every file and those chosen by file name
@@ -842,14 +842,14 @@ toggles the selected set and closes it (the menu bar's menus always close).
 **Tools > Highlighters…** edits the sets; the + , bin and arrow buttons
 under each list add, remove and move sets and highlighters. Each highlighter has a pattern
 (regular expression or plain text, case sensitive or not), foreground and
-background colours, and colours either the whole line or only the matching
-text. When only the matching text is coloured and the pattern has capture
-groups, only the groups are coloured; turn off **Capture groups only** to
-colour the whole match instead (the colour variance then also depends on the
+background colors, and colors either the whole line or only the matching
+text. When only the matching text is colored and the pattern has capture
+groups, only the groups are colored; turn off **Capture groups only** to
+color the whole match instead (the color variance then also depends on the
 whole match). A new highlighter has no pattern yet and a light yellow
 background; the pattern field turns red while it isn't a valid regular
-expression, and the list shows each highlighter in its colours. *Colour variance* gives different
-matching strings slightly different colours. Highlighters lower in a set win
+expression, and the list shows each highlighter in its colors. *Color variance* gives different
+matching strings slightly different colors. Highlighters lower in a set win
 over the ones above. Sets can be exported to and imported from klogg's
 `.conf` files.
 
@@ -863,8 +863,8 @@ Alt+Down move, Ctrl+C and Ctrl+V copy and paste, Up and Down select.
 
 **Add built-in set** adds a copy of one of the sets that come with kloggr:
 *Log levels* (levels, timestamps, ids and quoted text, in the spirit of VS
-Code's log colouring), *syslog*, *HTTP access log* and *Stack traces* (Java
-and Python). Four more colour each field of a common application log: the
+Code's log coloring), *syslog*, *HTTP access log* and *Stack traces* (Java
+and Python). Four more color each field of a common application log: the
 time, the thread or process, the level (by its value) and the logger or tag:
 
 - *logback / log4j*: `2026-12-31 10:00:01.120 [main] INFO  c.e.App - text`,
@@ -876,7 +876,7 @@ time, the thread or process, the level (by its value) and the logger or tag:
   `Dec 31 10:00:01 host systemd[1]: Started nginx.service.`, with systemd's
   job results and the `-- Boot … --` lines.
 
-Turn them on in Tools > Highlighters once added; *Android logcat* also
+Turn them on in **Tools > Highlighter Sets** once added; *Android logcat* also
 turns on by itself for files named `logcat…`. The copy is yours to change. **Import from URL…** downloads a
 file of sets (a klogg `.conf` export, kloggr's `highlighters.toml`, or copied
 sets) and adds the sets it holds; **Import…** reads the same formats from a
@@ -885,12 +885,12 @@ file.
 A set can also be chosen **by file name**: its **Files** field takes glob
 patterns on the file's full path, separated by `;`, such as
 `**/nginx/*.log; /var/log/syslog*`. A file whose path matches gets the set's
-colours even when the set is off in the menu, on top of the active sets;
+colors even when the set is off in the menu, on top of the active sets;
 other files are not affected. `*` and `?` stay within a folder and `**`
 crosses folders, so a pattern on the name alone starts with `**/`. The
 built-in *syslog*, *HTTP access log* and *Android logcat* sets come with such
 patterns. In
-**Tools > Highlighters**, these sets are marked "(by file name)" and are
+**Tools > Highlighter Sets**, these sets are marked "(by file name)" and are
 checked for matching files. Files
 extracted from an archive are matched by their path in the temporary folder,
 so only `**/`-patterns match them. klogg's `.conf` files have no file
@@ -898,24 +898,24 @@ patterns: export leaves them out.
 
 *Color labels* are quick highlights of selected text, for this tab only:
 Ctrl+Shift+1 to Ctrl+Shift+9 apply a label, Ctrl+D the next one, and
-Ctrl+Shift+0 removes them all. Their colours are set in the highlighters
+Ctrl+Shift+0 removes them all. Their colors are set in the highlighters
 dialog, whose *Sample* column shows how a labelled word looks, and where
-**Whole words** makes a label colour its text only where it
+**Whole words** makes a label color its text only where it
 isn't part of a longer word (a label on `error` then leaves `errors` alone).
 
-*Color lines* colour whole lines you choose, such as the lines of one
+*Color lines* color whole lines you choose, such as the lines of one
 request: select lines and press Alt+Shift+1 to Alt+Shift+9 (Option+Shift on
-macOS), or use **Color lines** in the log view's context menu. Pressing the
-key of the colour the lines already have removes it; Alt+Shift+D gives them
-the next colour, and Alt+Shift+0 removes their colour. **Clear all** in the
-menu removes every line colour of the tab, and the menu checks the colour
-of the selected line. At most 100,000 lines are coloured at once. Line colours belong to the tab,
+macOS), or use **Color Lines** in the log view's context menu. Pressing the
+key of the color the lines already have removes it; Alt+Shift+D gives them
+the next color, and Alt+Shift+0 removes their color. **Clear All** in the
+menu removes every line color of the tab, and the menu checks the color
+of the selected line. At most 100,000 lines are colored at once. Line colors belong to the tab,
 show in the main and the filtered views, and are saved in the session; they
 stay on their lines when the file grows or is reloaded (F5), and are removed
-when the file is replaced. Their names and colours, and which ones
-Alt+Shift+D cycles through, are set in the **Color lines** tab of the
-highlighters dialog. A line colour gives the line its background, over a
-highlighter's; a highlighter's text colour still shows.
+when the file is replaced. Their names and colors, and which ones
+Alt+Shift+D cycles through, are set in the **Color Lines** tab of the
+highlighters dialog. A line color gives the line its background, over a
+highlighter's; a highlighter's text color still shows.
 
 ## Scratchpad
 
@@ -936,31 +936,31 @@ it. Ctrl+N adds a tab; the text of the current tab has the keyboard focus.
 - **General**: reopen the last session and run its searches, follow new files, the language (from
   the next start; see below), check for new
   versions once a week, write a log file (and how detailed), the default search options, match highlighting and
-  its colour, search history size, the context lines before and after each
+  its color, search history size, the context lines before and after each
   match for new files (empty is 0), Whole records with its record start and
   longest record (see Searching), and quick find options.
 - **View**: font (family, chosen from the installed fonts with the
   monospaced ones first; size; bold), text smoothing (the system's
   choice, subpixel or grayscale, for every window), overview bar, line
-  numbers, ANSI colours and control characters (below); the tabs'
-  close buttons and Ctrl+Tab order; the colours of marks and of the
-  selection. **Background** and **Text colour** set the colours of both
+  numbers, ANSI colors and control characters (below); the tabs'
+  close buttons and Ctrl+Tab order; the colors of marks and of the
+  selection. **Background** and **Text color** set the colors of both
   log views (the gutter and its border follow the background); they are one
   pair whatever the style, so a set background doesn't change when you
-  switch between light and dark. Highlighters still colour the lines on top
+  switch between light and dark. Highlighters still color the lines on top
   of it.
 
-  **ANSI colours** are the codes (`ESC[31m`) that some programs write to
-  colour their output in a terminal. **As text** shows them as text
-  (`␛[31m`), **Hide** removes them, and **Show colours** removes them and
-  colours the text as a terminal would, within each line: a colour that a
-  line doesn't close ends with it. With **Hide** and **Show colours**, the
+  **ANSI colors** are the codes (`ESC[31m`) that some programs write to
+  color their output in a terminal. **As text** shows them as text
+  (`␛[31m`), **Hide** removes them, and **Show colors** removes them and
+  colors the text as a terminal would, within each line: a color that a
+  line doesn't close ends with it. With **Hide** and **Show colors**, the
   lines are searched, quick-found, highlighted and copied without the codes:
   `ERROR` finds `ESC[31mERROR`, and a search for `[31m` finds nothing. Only
   **As text** searches the codes. Highlighters and color labels are drawn
-  over the ANSI colours, and a highlighter that colours the whole line
-  replaces them. Save to file still copies the file's bytes, codes
-  included (saved as HTML, the page has the colours shown instead). UTF-16 files keep their codes.
+  over the ANSI colors, and a highlighter that colors the whole line
+  replaces them. Save to File… still copies the file's bytes, codes
+  included (saved as HTML, the page has the colors shown instead). UTF-16 files keep their codes.
 
   **Control characters** other than tabs, such as the SOH that separates
   the fields of FIX messages, are drawn as `␁` (a Unicode control
@@ -985,12 +985,12 @@ and Cancel, Apply, OK on macOS and Linux. The same goes for the other dialogs
 (highlighters, predefined filters, the watch list) and for questions such as
 Edit > Clear File, where Escape answers Cancel and Enter the highlighted button.
 
-Each colour option shows the colour in use; **Default** goes back to the
-style's own colour. Settings that only apply when another is on (the log
+Each color option shows the color in use; **Default** goes back to the
+style's own color. Settings that only apply when another is on (the log
 levels, extracting without asking, the watch interval) are greyed out while
 it is off.
 
-**Options > View > Style** chooses light or dark colours, or **System** to
+**Options > View > Style** chooses light or dark colors, or **System** to
 follow the desktop's appearance:
 
 ![The dark style, with the boolean search "PaymentClient" and not "authorized"](screenshots/dark-style.png)

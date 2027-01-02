@@ -481,7 +481,7 @@ impl FiltersEditor {
                     }
                 };
                 menu = menu
-                    .item(PopupMenuItem::new(tr!("All filters…")).on_click(export(None)))
+                    .item(PopupMenuItem::new(tr!("All Filters…")).on_click(export(None)))
                     .separator();
                 for group in &groups {
                     menu = menu.item(
