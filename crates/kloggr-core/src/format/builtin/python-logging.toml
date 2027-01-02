@@ -1,0 +1,8 @@
+# Built-in format: Python's logging with the common layout
+# "%(asctime)s - %(name)s - %(levelname)s - %(message)s".
+name = "Python logging"
+pattern = '^(?P<time>\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2},\d{3}) - (?P<logger>[\w.]+) - (?P<level>CRITICAL|ERROR|WARNING|INFO|DEBUG) - (?P<message>.*)$'
+
+[[columns]]
+name = "time"
+kind = "time"

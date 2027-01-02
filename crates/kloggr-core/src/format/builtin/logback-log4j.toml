@@ -1,0 +1,14 @@
+# Built-in format: Java logback and log4j with their default layouts,
+# "2026-12-31 10:00:01.120 [main] INFO  c.e.App - text"
+# (logback: %d [%thread] %-5level %logger - %msg) or without the date
+# (log4j 2's default). Stack traces belong to the row above.
+name = "logback / log4j"
+pattern = '^(?P<time>(?:\d{4}-\d{2}-\d{2}[ T])?\d{2}:\d{2}:\d{2}[.,]\d{3}) \[(?P<thread>[^\]]*)\] (?P<level>FATAL|ERROR|WARN|INFO|DEBUG|TRACE) +(?P<logger>\S+) - (?P<message>.*)$'
+
+[[columns]]
+name = "time"
+kind = "time"
+
+[[columns]]
+name = "thread"
+hidden = true

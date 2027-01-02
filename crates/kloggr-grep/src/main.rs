@@ -5,6 +5,9 @@
 //! encoding detection, line splitting and patterns (regular expressions,
 //! plain text, klogg's boolean combinations). It is also how the benchmarks
 //! time a search against `klogg_grep`.
+//!
+//! With `--csv`, `--tsv` or `--format`, the matching lines are split into
+//! columns by a log format (#53) and printed as a table.
 
 use std::ffi::OsString;
 use std::io::{self, BufWriter, ErrorKind, Write};
@@ -15,11 +18,14 @@ use std::time::Instant;
 
 use kloggr_core::encoding::Encoding;
 use kloggr_core::file::{LogFile, OpenOptions};
+use kloggr_core::format::delimited::{Delimited, RowWriter};
+use kloggr_core::format::{self, Formats, Parser};
 use kloggr_core::search::{self, Matcher, Pattern};
 
 const USAGE: &str = "\
 Usage: kloggr-grep [OPTIONS] PATTERN FILE...
        kloggr-grep [OPTIONS] -e PATTERN FILE...
+       kloggr-grep --list-formats
 
 Prints the lines of FILE that match PATTERN, a regular expression unless
 -F is given. Files are indexed and searched as kloggr does: the encoding is
@@ -38,6 +44,20 @@ Options:
       --encoding NAME    read the files as NAME (e.g. utf-16le, latin1)
                          instead of detecting the encoding
       --hide-ansi        remove ANSI color sequences before matching
+
+Columns (kloggr's log formats, as in its table mode):
+      --csv              print the matching lines split into columns, as CSV
+      --tsv              the same as TSV (tabs and line feeds escaped)
+      --format NAME      the log format splitting the lines (default: the
+                         one whose file patterns match the file, else the
+                         one detected from its lines); alone, prints TSV
+      --columns A,B,...  the columns to print, in this order (default: the
+                         format's shown columns)
+      --bom              start CSV with a UTF-8 byte order mark (for Excel)
+      --no-formula-guard don't put ' before cells starting with = + - @
+      --list-formats     list the log formats and their columns
+  With -H and -n, the file and line number come first as columns. A line
+  that doesn't split goes whole in the last column.
       --time             print indexing and search times on stderr
       --help             show this help
   -V, --version          show the version
@@ -59,11 +79,19 @@ struct Args {
     encoding: Option<Encoding>,
     hide_ansi: bool,
     time: bool,
+    /// Print columns as CSV or TSV.
+    table: Option<Delimited>,
+    /// `None`: found per file.
+    format: Option<String>,
+    columns: Option<Vec<String>>,
+    bom: bool,
+    no_formula_guard: bool,
 }
 
 #[derive(Debug, PartialEq)]
 enum Parsed {
     Run(Args),
+    ListFormats,
     Help,
     Version,
 }
@@ -97,6 +125,8 @@ impl Args {
                 match name {
                     "--pattern" => pattern = Some(v.to_owned()),
                     "--encoding" => out.encoding = Some(encoding(v)?),
+                    "--format" => out.format = Some(v.to_owned()),
+                    "--columns" => out.columns = Some(column_list(v)),
                     _ => return Err(format!("unknown option {name}")),
                 }
                 continue;
@@ -106,6 +136,13 @@ impl Args {
                 "-V" | "--version" => return Ok(Parsed::Version),
                 "-e" | "--pattern" => pattern = Some(value(&text)?),
                 "--encoding" => out.encoding = Some(encoding(&value(&text)?)?),
+                "--format" => out.format = Some(value(&text)?),
+                "--columns" => out.columns = Some(column_list(&value(&text)?)),
+                "--csv" => out.table = Some(Delimited::Csv),
+                "--tsv" => out.table = Some(Delimited::Tsv),
+                "--bom" => out.bom = true,
+                "--no-formula-guard" => out.no_formula_guard = true,
+                "--list-formats" => return Ok(Parsed::ListFormats),
                 "--fixed-strings" => out.fixed = true,
                 "--ignore-case" => out.ignore_case = true,
                 "--invert-match" => out.invert = true,
@@ -155,6 +192,16 @@ impl Args {
         if out.files.is_empty() {
             return Err("no file given".into());
         }
+        if out.table.is_none() && (out.format.is_some() || out.columns.is_some()) {
+            out.table = Some(Delimited::Tsv);
+        }
+        if out
+            .format
+            .as_deref()
+            .is_some_and(|f| f.eq_ignore_ascii_case("auto"))
+        {
+            out.format = None;
+        }
         Ok(Parsed::Run(out))
     }
 
@@ -177,6 +224,44 @@ impl Args {
     }
 }
 
+fn column_list(text: &str) -> Vec<String> {
+    text.split(',')
+        .map(|c| c.trim().to_owned())
+        .filter(|c| !c.is_empty())
+        .collect()
+}
+
+/// The user's formats (`formats.toml` in kloggr's settings) and the
+/// built-in ones; formats that can't be used are reported on stderr.
+fn parsers() -> Vec<Parser> {
+    let formats = kloggr_core::settings::config_dir()
+        .map(|d| Formats::load(&d))
+        .unwrap_or_default();
+    let (parsers, errors) = formats.parsers();
+    for e in errors {
+        eprintln!("kloggr-grep: warning: {e}");
+    }
+    parsers
+}
+
+fn list_formats(parsers: &[Parser], out: &mut impl Write) -> io::Result<()> {
+    for p in parsers {
+        let columns: Vec<String> = p
+            .columns()
+            .iter()
+            .map(|c| {
+                if c.hidden {
+                    format!("({})", c.name)
+                } else {
+                    c.name.clone()
+                }
+            })
+            .collect();
+        writeln!(out, "{}: {}", p.name(), columns.join(", "))?;
+    }
+    writeln!(out, "(hidden columns in parentheses)")
+}
+
 fn encoding(label: &str) -> Result<Encoding, String> {
     Encoding::for_label(label).ok_or_else(|| format!("unknown encoding {label:?}"))
 }
@@ -184,6 +269,10 @@ fn encoding(label: &str) -> Result<Encoding, String> {
 fn main() -> ExitCode {
     let args = match Args::parse(std::env::args_os().skip(1)) {
         Ok(Parsed::Run(args)) => args,
+        Ok(Parsed::ListFormats) => {
+            let _ = list_formats(&parsers(), &mut io::stdout().lock());
+            return ExitCode::SUCCESS;
+        }
         Ok(Parsed::Help) => {
             println!("{USAGE}");
             return ExitCode::SUCCESS;
@@ -204,11 +293,21 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
+    let mut table = match args.table {
+        Some(kind) if !args.count => match Table::new(&args, kind, parsers()) {
+            Ok(t) => Some(t),
+            Err(e) => {
+                eprintln!("kloggr-grep: {e}");
+                return ExitCode::from(2);
+            }
+        },
+        _ => None,
+    };
     let mut out = BufWriter::with_capacity(1 << 16, io::stdout().lock());
     let mut found = false;
     let mut failed = false;
     for path in &args.files {
-        match grep(&args, &matcher, path, &mut out) {
+        match grep(&args, &matcher, path, table.as_mut(), &mut out) {
             Ok(n) => found |= n > 0,
             // The reader went away (`| head`): stop quietly, as grep does.
             Err(Error::Io(e)) if e.kind() == ErrorKind::BrokenPipe => return ExitCode::SUCCESS,
@@ -218,6 +317,7 @@ fn main() -> ExitCode {
                     // "cannot open <path>: …" names the file already.
                     Error::Open(e) => eprintln!("kloggr-grep: {e}"),
                     Error::Io(e) => eprintln!("kloggr-grep: {}: {e}", path.display()),
+                    Error::Format(e) => eprintln!("kloggr-grep: {}: {e}", path.display()),
                 }
                 failed = true;
             }
@@ -243,6 +343,8 @@ fn main() -> ExitCode {
 enum Error {
     Open(kloggr_core::file::OpenError),
     Io(io::Error),
+    /// No format for the file, or not the first file's columns.
+    Format(String),
 }
 
 impl std::fmt::Display for Error {
@@ -250,6 +352,7 @@ impl std::fmt::Display for Error {
         match self {
             Error::Open(e) => e.fmt(f),
             Error::Io(e) => e.fmt(f),
+            Error::Format(e) => e.fmt(f),
         }
     }
 }
@@ -260,6 +363,7 @@ fn grep(
     args: &Args,
     matcher: &Matcher,
     path: &PathBuf,
+    mut table: Option<&mut Table>,
     out: &mut impl Write,
 ) -> Result<usize, Error> {
     let start = Instant::now();
@@ -274,6 +378,9 @@ fn grep(
     let with_filename = args.with_filename.unwrap_or(args.files.len() > 1);
     let prefix = with_filename.then(|| path.display().to_string());
     let encoding = log.encoding();
+    if let Some(t) = table.as_deref_mut() {
+        t.start_file(&log, path, out)?;
+    }
 
     let cancel = AtomicBool::new(false);
     let mut write_error = None;
@@ -289,14 +396,18 @@ fn grep(
             if args.count || write_error.is_some() {
                 return;
             }
-            if let Err(e) = write_lines(
-                &log,
-                encoding,
-                lines,
-                prefix.as_deref(),
-                args.line_numbers,
-                out,
-            ) {
+            let written = match table.as_deref_mut() {
+                Some(t) => t.write_rows(&log, lines, prefix.as_deref(), out),
+                None => write_lines(
+                    &log,
+                    encoding,
+                    lines,
+                    prefix.as_deref(),
+                    args.line_numbers,
+                    out,
+                ),
+            };
+            if let Err(e) = written {
                 write_error = Some(e);
                 cancel.store(true, Ordering::Relaxed);
             }
@@ -327,6 +438,176 @@ fn grep(
         );
     }
     Ok(matches)
+}
+
+/// The table output of `--csv`, `--tsv` and `--format`.
+struct Table {
+    kind: Delimited,
+    bom: bool,
+    formula_guard: bool,
+    with_filename: bool,
+    line_numbers: bool,
+    /// The format asked for, else `None`: found per file.
+    format: Option<String>,
+    columns: Option<Vec<String>>,
+    parsers: Vec<Parser>,
+    /// The current file's parser, and the index of each printed column.
+    current: Option<(usize, Vec<usize>)>,
+    /// The printed columns' names, from the first file.
+    header: Option<Vec<String>>,
+}
+
+impl Table {
+    fn new(args: &Args, kind: Delimited, parsers: Vec<Parser>) -> Result<Self, String> {
+        if let Some(name) = &args.format
+            && !parsers.iter().any(|p| p.name().eq_ignore_ascii_case(name))
+        {
+            return Err(format!("unknown format {name:?} (see --list-formats)"));
+        }
+        Ok(Self {
+            kind,
+            bom: args.bom && kind == Delimited::Csv,
+            formula_guard: !args.no_formula_guard,
+            with_filename: args.with_filename.unwrap_or(args.files.len() > 1),
+            line_numbers: args.line_numbers,
+            format: args.format.clone(),
+            columns: args.columns.clone(),
+            parsers,
+            current: None,
+            header: None,
+        })
+    }
+
+    /// Picks the format of `log`, and writes the header before the first
+    /// file's rows.
+    fn start_file(
+        &mut self,
+        log: &LogFile,
+        path: &std::path::Path,
+        out: &mut impl Write,
+    ) -> Result<(), Error> {
+        let index = match &self.format {
+            Some(name) => self
+                .parsers
+                .iter()
+                .position(|p| p.name().eq_ignore_ascii_case(name)),
+            None => {
+                let sample: Vec<Vec<u8>> = format::detect_sample(log.line_count())
+                    .filter_map(|n| log.text_line(n).map(|l| decoded(log, &l).into_owned()))
+                    .collect();
+                format::for_file(&self.parsers, path, sample.iter().map(Vec::as_slice))
+                    .and_then(|p| self.parsers.iter().position(|q| std::ptr::eq(p, q)))
+            }
+        }
+        .ok_or_else(|| {
+            Error::Format("cannot detect its log format: give --format (see --list-formats)".into())
+        })?;
+        let parser = &self.parsers[index];
+        let picked: Vec<usize> = match &self.columns {
+            Some(names) => names
+                .iter()
+                .map(|n| {
+                    parser
+                        .columns()
+                        .iter()
+                        .position(|c| c.name == *n)
+                        .ok_or_else(|| {
+                            Error::Format(format!("format {:?} has no column {n:?}", parser.name()))
+                        })
+                })
+                .collect::<Result<_, _>>()?,
+            None => (0..parser.columns().len())
+                .filter(|&k| !parser.columns()[k].hidden)
+                .collect(),
+        };
+        let names: Vec<String> = picked
+            .iter()
+            .map(|&k| parser.columns()[k].name.clone())
+            .collect();
+        match &self.header {
+            Some(h) if *h != names => {
+                return Err(Error::Format(format!(
+                    "its format {:?} doesn't have the first file's columns: give --format",
+                    parser.name()
+                )));
+            }
+            Some(_) => {}
+            None => {
+                let mut w =
+                    RowWriter::new(&mut *out, self.kind, self.bom, false).map_err(Error::Io)?;
+                let mut head: Vec<&str> = Vec::new();
+                if self.with_filename {
+                    head.push("file");
+                }
+                if self.line_numbers {
+                    head.push("line");
+                }
+                head.extend(names.iter().map(String::as_str));
+                w.write_row(head).map_err(Error::Io)?;
+                self.header = Some(names);
+            }
+        }
+        self.current = Some((index, picked));
+        Ok(())
+    }
+
+    fn write_rows(
+        &mut self,
+        log: &LogFile,
+        lines: &[usize],
+        prefix: Option<&str>,
+        out: &mut impl Write,
+    ) -> io::Result<()> {
+        let Some((index, picked)) = &self.current else {
+            return Ok(());
+        };
+        let parser = &self.parsers[*index];
+        let mut w = RowWriter::new(out, self.kind, false, self.formula_guard)?;
+        let mut scratch = parser.scratch();
+        let mut fields = Vec::new();
+        for &n in lines {
+            let Some(raw) = log.text_line(n) else {
+                continue;
+            };
+            let line = decoded(log, &raw);
+            let text = String::from_utf8_lossy(&line);
+            let split = parser.fields_with(text.as_bytes(), &mut scratch, &mut fields);
+            let number = (n + 1).to_string();
+            let mut row: Vec<&str> = Vec::new();
+            if self.with_filename {
+                row.push(prefix.unwrap_or(""));
+            }
+            if self.line_numbers {
+                row.push(&number);
+            }
+            let first = row.len();
+            if split {
+                row.extend(
+                    picked
+                        .iter()
+                        .map(|&k| fields[k].clone().map_or("", |r| &text[r])),
+                );
+            } else {
+                // A line that doesn't split: whole, in the last column.
+                row.extend(picked.iter().map(|_| ""));
+                if let Some(last) = row.get_mut(first..).and_then(|r| r.last_mut()) {
+                    *last = &text;
+                }
+            }
+            w.write_row(row)?;
+        }
+        Ok(())
+    }
+}
+
+/// A line of `log` in UTF-8 (borrowed when the file is UTF-8).
+fn decoded<'a>(log: &LogFile, line: &'a [u8]) -> std::borrow::Cow<'a, [u8]> {
+    let encoding = log.encoding();
+    if encoding == Encoding::UTF_8 {
+        std::borrow::Cow::Borrowed(line)
+    } else {
+        std::borrow::Cow::Owned(encoding.decode(line).into_owned().into_bytes())
+    }
 }
 
 fn write_lines(
@@ -468,7 +749,7 @@ mod tests {
         let args = run(&["-n", "error", path.to_str().unwrap()]);
         let matcher = Matcher::new(&args.pattern()).unwrap();
         let mut out = Vec::new();
-        assert_eq!(grep(&args, &matcher, &path, &mut out).unwrap(), 2);
+        assert_eq!(grep(&args, &matcher, &path, None, &mut out).unwrap(), 2);
         assert_eq!(
             String::from_utf8(out).unwrap(),
             "2:two error\n4:four error été\n"
@@ -480,6 +761,7 @@ mod tests {
             &args,
             &Matcher::new(&args.pattern()).unwrap(),
             &path,
+            None,
             &mut out,
         )
         .unwrap();
@@ -490,9 +772,113 @@ mod tests {
 
         let missing = dir.join("missing.log");
         assert!(matches!(
-            grep(&args, &matcher, &missing, &mut Vec::new()),
+            grep(&args, &matcher, &missing, None, &mut Vec::new()),
             Err(Error::Open(_))
         ));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn table_of(args: &Args, path: &PathBuf) -> Result<String, Error> {
+        let matcher = Matcher::new(&args.pattern()).unwrap();
+        let mut table = Table::new(args, args.table.unwrap(), builtin_parsers()).unwrap();
+        let mut out = Vec::new();
+        grep(args, &matcher, path, Some(&mut table), &mut out)?;
+        Ok(String::from_utf8(out).unwrap())
+    }
+
+    fn builtin_parsers() -> Vec<Parser> {
+        format::builtin()
+            .into_iter()
+            .map(|f| Parser::new(f).unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn table_options() {
+        let a = run(&["--csv", "x", "a.log"]);
+        assert_eq!((a.table, a.format.as_deref()), (Some(Delimited::Csv), None));
+        let a = run(&["--format", "auto", "x", "a.log"]);
+        assert_eq!((a.table, a.format.as_deref()), (Some(Delimited::Tsv), None));
+        let a = run(&[
+            "--format=Android logcat",
+            "--columns",
+            "time, tag,message",
+            "--bom",
+            "--no-formula-guard",
+            "x",
+            "a",
+        ]);
+        assert_eq!(a.format.as_deref(), Some("Android logcat"));
+        assert_eq!(
+            a.columns.as_deref(),
+            Some(&["time".to_owned(), "tag".into(), "message".into()][..])
+        );
+        assert!(a.bom && a.no_formula_guard);
+        assert_eq!(parse(&["--list-formats"]), Ok(Parsed::ListFormats));
+        let mut text = Vec::new();
+        list_formats(&builtin_parsers(), &mut text).unwrap();
+        let text = String::from_utf8(text).unwrap();
+        assert!(
+            text.contains("logback / log4j: time, (thread), level, logger, message"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn greps_into_columns() {
+        let dir = std::env::temp_dir().join(format!("kloggr-grep-table-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("app.log");
+        std::fs::write(
+            &path,
+            "2027-01-02 10:00:01.120 [main] INFO  c.e.App - started, ok\n\
+             2027-01-02 10:00:02.007 [exec-5] ERROR c.e.Api - Order \"91\" failed\n\
+             java.lang.IllegalStateException: failed here\n\
+             2027-01-02 10:00:03.000 [exec-6] WARN  c.e.Api - =cmd failed\n",
+        )
+        .unwrap();
+        let p = path.to_str().unwrap();
+
+        let csv = table_of(&run(&["--csv", "-n", "failed|ok", p]), &path).unwrap();
+        assert_eq!(
+            csv,
+            "line,time,level,logger,message\r\n\
+             1,2027-01-02 10:00:01.120,INFO,c.e.App,\"started, ok\"\r\n\
+             2,2027-01-02 10:00:02.007,ERROR,c.e.Api,\"Order \"\"91\"\" failed\"\r\n\
+             3,,,,java.lang.IllegalStateException: failed here\r\n\
+             4,2027-01-02 10:00:03.000,WARN,c.e.Api,'=cmd failed\r\n"
+        );
+
+        let tsv = table_of(&run(&["--columns", "level,thread", "failed", p]), &path).unwrap();
+        assert_eq!(
+            tsv,
+            "level\tthread\nERROR\texec-5\n\tjava.lang.IllegalStateException: failed here\nWARN\texec-6\n"
+        );
+
+        let bom = table_of(
+            &run(&["--csv", "--bom", "--no-formula-guard", "cmd", p]),
+            &path,
+        )
+        .unwrap();
+        assert!(
+            bom.starts_with('\u{feff}') && bom.contains(",=cmd failed"),
+            "{bom}"
+        );
+
+        let err = table_of(&run(&["--columns", "nope", "x", p]), &path).unwrap_err();
+        assert!(matches!(err, Error::Format(_)), "{err}");
+        let text = dir.join("notes.txt");
+        std::fs::write(&text, "hello\nworld\n").unwrap();
+        let err = table_of(&run(&["--csv", "o", text.to_str().unwrap()]), &text).unwrap_err();
+        assert!(err.to_string().contains("--format"), "{err}");
+        assert!(
+            Table::new(
+                &run(&["--format", "klingon", "x", p]),
+                Delimited::Tsv,
+                builtin_parsers()
+            )
+            .is_err()
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

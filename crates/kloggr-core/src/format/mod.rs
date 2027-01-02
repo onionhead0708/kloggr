@@ -1,0 +1,930 @@
+//! Log formats: how a line splits into columns (#53, table mode).
+//!
+//! A [`Format`] is what is saved (`formats.toml`, and the built-in presets
+//! in `src/format/builtin/`): a name, file patterns, a splitter (a regular
+//! expression with named groups, a separator, or runs of spaces), the
+//! columns' types, and where lines that don't split go. A [`Parser`] is a
+//! format made ready to split lines: [`Parser::fields`] gives each column's
+//! byte range in a line. Lines are split on demand; nothing here keeps
+//! state per line.
+//!
+//! [`detect`] picks the format of a file from a sample of its lines, and
+//! [`Formats`] holds the user's formats next to the built-in ones.
+//!
+//! klogg has no log formats or table mode (klogg#510).
+
+pub mod delimited;
+pub mod time;
+
+use std::ops::Range;
+use std::path::Path;
+
+use regex::bytes::{CaptureLocations, Regex};
+use serde::{Deserialize, Serialize};
+
+use crate::settings::{self, SettingsError};
+use time::{TimeKey, TimeLayout};
+
+/// A column's type: how it sorts and filters.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Kind {
+    #[default]
+    Text,
+    /// The column's leading number (`1204`, `-3.5`, `12ms`).
+    Number,
+    /// A time: read by [`time::parse_auto`], or by the column's `layout`.
+    Time,
+}
+
+/// Where the lines that don't split go (stack traces, wrapped messages).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Continuation {
+    /// They belong to the row of the last line that split.
+    #[default]
+    RowAbove,
+    /// Each is a row of its own, its text in the last column.
+    OwnRow,
+}
+
+/// A column as saved.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ColumnSpec {
+    /// For a regular expression, the name of its group.
+    pub name: String,
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub kind: Kind,
+    /// The layout of a time column (`yyyy-MM-dd HH:mm:ss.SSS`, `epoch-ms`);
+    /// none: the usual layouts are recognized.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub layout: Option<String>,
+    /// Not shown by default.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub hidden: bool,
+}
+
+fn is_default<T: Default + PartialEq>(v: &T) -> bool {
+    *v == T::default()
+}
+
+/// A log format as saved.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Format {
+    pub name: String,
+    /// Glob patterns on a file's full path, as highlighter sets have
+    /// (`**/logcat*`): the format is used for matching files.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub file_patterns: Vec<String>,
+    /// A regular expression whose named groups are the columns.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pattern: Option<String>,
+    /// Columns separated by this text (`|`, `;`, a tab).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub separator: Option<String>,
+    /// Columns separated by runs of spaces and tabs.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub whitespace: bool,
+    /// With a separator or spaces: at most this many columns, the last one
+    /// keeping the rest of the line.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_columns: Option<usize>,
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub continuation: Continuation,
+    /// The columns' types and names. With a regular expression, the
+    /// groups not listed are text columns.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub columns: Vec<ColumnSpec>,
+}
+
+impl Format {
+    /// Whether `path` matches one of the format's file patterns.
+    pub fn applies_to(&self, path: &Path) -> bool {
+        let text = path.to_string_lossy();
+        let text = if cfg!(windows) {
+            text.replace('\\', "/")
+        } else {
+            text.into_owned()
+        };
+        self.file_patterns
+            .iter()
+            .any(|p| crate::highlight::glob_matches(p, &text))
+    }
+}
+
+/// A format that can't be used.
+#[derive(Debug, thiserror::Error, PartialEq, Eq)]
+pub enum FormatError {
+    #[error("format {0:?}: give one of a pattern, a separator or whitespace")]
+    NoSplitter(String),
+    #[error("format {0:?}: give only one of a pattern, a separator or whitespace")]
+    TwoSplitters(String),
+    #[error("format {name:?}: {message}")]
+    Pattern { name: String, message: String },
+    #[error("format {0:?}: its pattern has no named groups")]
+    NoGroups(String),
+    #[error("format {0:?}: the separator is empty")]
+    EmptySeparator(String),
+    #[error("format {0:?}: give max_columns or the columns")]
+    NoColumns(String),
+    #[error("format {name:?}: {source}")]
+    Layout {
+        name: String,
+        source: time::LayoutError,
+    },
+}
+
+/// A column of a [`Parser`].
+#[derive(Clone, Debug)]
+pub struct Column {
+    pub name: String,
+    pub kind: Kind,
+    pub hidden: bool,
+    layout: Option<TimeLayout>,
+}
+
+impl Column {
+    /// A time column's value as a sort key.
+    pub fn time_key(&self, text: &[u8]) -> Option<TimeKey> {
+        match &self.layout {
+            Some(l) => l.parse(text),
+            None => time::parse_auto(text),
+        }
+    }
+
+    /// A number column's value.
+    pub fn number(&self, text: &[u8]) -> Option<f64> {
+        time::parse_number(text)
+    }
+}
+
+#[derive(Clone, Debug)]
+enum Split {
+    /// The capture group of each column.
+    Regex {
+        re: Regex,
+        groups: Vec<usize>,
+    },
+    Separator(Vec<u8>),
+    Whitespace,
+}
+
+/// Each column's byte range in a line; `None` for a group that didn't take
+/// part in the match.
+pub type Fields = Vec<Option<Range<usize>>>;
+
+/// A format ready to split lines.
+#[derive(Clone, Debug)]
+pub struct Parser {
+    format: Format,
+    split: Split,
+    columns: Vec<Column>,
+}
+
+/// Reusable state for [`Parser::fields_with`], to split many lines without
+/// allocating.
+pub struct Scratch(Option<CaptureLocations>);
+
+impl Parser {
+    pub fn new(format: Format) -> Result<Self, FormatError> {
+        let name = format.name.clone();
+        let splitters = usize::from(format.pattern.is_some())
+            + usize::from(format.separator.is_some())
+            + usize::from(format.whitespace);
+        match splitters {
+            0 => return Err(FormatError::NoSplitter(name)),
+            1 => {}
+            _ => return Err(FormatError::TwoSplitters(name)),
+        }
+        let spec = |n: &str| {
+            format
+                .columns
+                .iter()
+                .find(|c| c.name == n)
+                .cloned()
+                .unwrap_or_else(|| ColumnSpec {
+                    name: n.to_owned(),
+                    ..ColumnSpec::default()
+                })
+        };
+        let (split, specs) = if let Some(p) = &format.pattern {
+            let re = Regex::new(p).map_err(|e| FormatError::Pattern {
+                name: name.clone(),
+                message: e.to_string(),
+            })?;
+            let (groups, specs): (Vec<usize>, Vec<ColumnSpec>) = re
+                .capture_names()
+                .enumerate()
+                .filter_map(|(g, n)| n.map(|n| (g, n)))
+                .map(|(g, n)| (g, spec(n)))
+                .unzip();
+            if groups.is_empty() {
+                return Err(FormatError::NoGroups(name));
+            }
+            (Split::Regex { re, groups }, specs)
+        } else {
+            let count = format.max_columns.unwrap_or(0).max(format.columns.len());
+            if count == 0 {
+                return Err(FormatError::NoColumns(name));
+            }
+            let specs = (0..count)
+                .map(|k| {
+                    format
+                        .columns
+                        .get(k)
+                        .cloned()
+                        .unwrap_or_else(|| ColumnSpec {
+                            name: format!("column {}", k + 1),
+                            ..ColumnSpec::default()
+                        })
+                })
+                .collect();
+            match &format.separator {
+                Some(s) if s.is_empty() => return Err(FormatError::EmptySeparator(name)),
+                Some(s) => (Split::Separator(s.as_bytes().to_vec()), specs),
+                None => (Split::Whitespace, specs),
+            }
+        };
+        let columns = specs
+            .into_iter()
+            .map(|s| {
+                let layout = match (&s.layout, s.kind) {
+                    (Some(l), Kind::Time) => {
+                        Some(TimeLayout::new(l).map_err(|source| FormatError::Layout {
+                            name: name.clone(),
+                            source,
+                        })?)
+                    }
+                    _ => None,
+                };
+                Ok(Column {
+                    name: s.name,
+                    kind: s.kind,
+                    hidden: s.hidden,
+                    layout,
+                })
+            })
+            .collect::<Result<_, FormatError>>()?;
+        Ok(Self {
+            format,
+            split,
+            columns,
+        })
+    }
+
+    pub fn format(&self) -> &Format {
+        &self.format
+    }
+
+    pub fn name(&self) -> &str {
+        &self.format.name
+    }
+
+    pub fn columns(&self) -> &[Column] {
+        &self.columns
+    }
+
+    /// Whether lines are split by a regular expression, which some lines
+    /// may not match (separators and spaces split every line).
+    pub fn is_regex(&self) -> bool {
+        matches!(self.split, Split::Regex { .. })
+    }
+
+    pub fn scratch(&self) -> Scratch {
+        Scratch(match &self.split {
+            Split::Regex { re, .. } => Some(re.capture_locations()),
+            _ => None,
+        })
+    }
+
+    /// Splits `line`: each column's byte range, or `None` when the line
+    /// doesn't match the format's regular expression.
+    pub fn fields(&self, line: &[u8]) -> Option<Fields> {
+        let mut out = Vec::new();
+        self.fields_with(line, &mut self.scratch(), &mut out)
+            .then_some(out)
+    }
+
+    /// [`fields`](Self::fields) into `out`, reusing `scratch` (from
+    /// [`scratch`](Self::scratch)). Returns whether the line split.
+    pub fn fields_with(&self, line: &[u8], scratch: &mut Scratch, out: &mut Fields) -> bool {
+        out.clear();
+        match &self.split {
+            Split::Regex { re, groups } => {
+                let locs = scratch.0.get_or_insert_with(|| re.capture_locations());
+                if re.captures_read(locs, line).is_none() {
+                    return false;
+                }
+                out.extend(groups.iter().map(|&g| locs.get(g).map(|(s, e)| s..e)));
+            }
+            Split::Separator(sep) => {
+                let n = self.columns.len();
+                let mut start = 0;
+                for pos in memchr::memmem::find_iter(line, sep) {
+                    if out.len() + 1 == n {
+                        break;
+                    }
+                    if pos < start {
+                        continue;
+                    }
+                    out.push(Some(start..pos));
+                    start = pos + sep.len();
+                }
+                out.push(Some(start..line.len()));
+                out.resize(n, None);
+            }
+            Split::Whitespace => {
+                let n = self.columns.len();
+                let blank = |c: &u8| *c == b' ' || *c == b'\t';
+                let mut i = 0;
+                while i < line.len() && out.len() < n {
+                    while i < line.len() && blank(&line[i]) {
+                        i += 1;
+                    }
+                    if i == line.len() {
+                        break;
+                    }
+                    let start = i;
+                    if out.len() + 1 == n {
+                        let mut end = line.len();
+                        while end > start && blank(&line[end - 1]) {
+                            end -= 1;
+                        }
+                        out.push(Some(start..end));
+                        break;
+                    }
+                    while i < line.len() && !blank(&line[i]) {
+                        i += 1;
+                    }
+                    out.push(Some(start..i));
+                }
+                out.resize(n, None);
+            }
+        }
+        true
+    }
+
+    /// Whether `line` splits (for a regular expression: matches it).
+    pub fn is_match(&self, line: &[u8]) -> bool {
+        match &self.split {
+            Split::Regex { re, .. } => re.is_match(line),
+            _ => true,
+        }
+    }
+}
+
+/// The share of the sample's lines a format must match to be detected.
+pub const DETECT_SHARE: f64 = 0.5;
+/// With its first line matching, a format needs only this share: logs with
+/// many stack trace lines still have their format detected.
+pub const DETECT_SHARE_FIRST: f64 = 0.2;
+/// The lines to take from a file's start (and from its middle) to detect
+/// its format.
+pub const DETECT_LINES: usize = 200;
+
+/// Picks the format of a sample of a file's lines (its first
+/// [`DETECT_LINES`], and as many from its middle): the format with a
+/// regular expression matching the most of the non-empty lines, if it
+/// matches at least [`DETECT_SHARE`] of them, or [`DETECT_SHARE_FIRST`]
+/// and the first one. On a tie, the first of `parsers` wins, so specific
+/// formats go before general ones.
+pub fn detect<'p, 'l>(
+    parsers: &'p [Parser],
+    lines: impl IntoIterator<Item = &'l [u8]>,
+) -> Option<&'p Parser> {
+    let lines: Vec<&[u8]> = lines
+        .into_iter()
+        .filter(|l| !l.trim_ascii().is_empty())
+        .collect();
+    if lines.is_empty() {
+        return None;
+    }
+    let total = lines.len() as f64;
+    let mut best: Option<(&Parser, usize)> = None;
+    for p in parsers.iter().filter(|p| p.is_regex()) {
+        let hits = lines.iter().filter(|l| p.is_match(l)).count();
+        let share = hits as f64 / total;
+        let ok = share >= DETECT_SHARE || (share >= DETECT_SHARE_FIRST && p.is_match(lines[0]));
+        if ok && best.is_none_or(|(_, b)| hits > b) {
+            best = Some((p, hits));
+        }
+    }
+    best.map(|(p, _)| p)
+}
+
+/// The sample [`detect`] looks at: the first [`DETECT_LINES`] lines of a
+/// file of `line_count` lines, and as many from its middle.
+pub fn detect_sample(line_count: usize) -> impl Iterator<Item = usize> {
+    let head = 0..line_count.min(DETECT_LINES);
+    let mid_start = (line_count / 2).max(head.end);
+    let mid = mid_start..line_count.min(mid_start + DETECT_LINES);
+    head.chain(mid)
+}
+
+/// The files of `builtin/`, one format each, specific ones first.
+const BUILTIN: &[&str] = &[
+    include_str!("builtin/logback-log4j.toml"),
+    include_str!("builtin/python-logging.toml"),
+    include_str!("builtin/python-logging-basic.toml"),
+    include_str!("builtin/logcat.toml"),
+    include_str!("builtin/access-log.toml"),
+    include_str!("builtin/syslog-journalctl.toml"),
+    include_str!("builtin/iso-8601.toml"),
+];
+
+/// The formats that ship with kloggr.
+pub fn builtin() -> Vec<Format> {
+    BUILTIN
+        .iter()
+        .map(|t| toml::from_str(t).expect("built-in format"))
+        .collect()
+}
+
+const FORMATS_FILE: &str = "formats.toml";
+
+/// The user's formats (`formats.toml`). A user format with a built-in
+/// format's name replaces it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Formats {
+    #[serde(default, rename = "format")]
+    pub formats: Vec<Format>,
+}
+
+impl Formats {
+    pub fn load(dir: &Path) -> Self {
+        settings::load_toml(dir, FORMATS_FILE).unwrap_or_default()
+    }
+
+    pub fn save(&self, dir: &Path) -> Result<(), SettingsError> {
+        settings::save_toml(self, dir, FORMATS_FILE)
+    }
+
+    /// The user's formats, then the built-in ones they don't replace.
+    pub fn all(&self) -> Vec<Format> {
+        let mut all = self.formats.clone();
+        for b in builtin() {
+            if !all.iter().any(|f| f.name == b.name) {
+                all.push(b);
+            }
+        }
+        all
+    }
+
+    /// [`all`](Self::all), made ready. A format that can't be used is
+    /// skipped and its error returned beside the others.
+    pub fn parsers(&self) -> (Vec<Parser>, Vec<FormatError>) {
+        let mut ok = Vec::new();
+        let mut errors = Vec::new();
+        for f in self.all() {
+            match Parser::new(f) {
+                Ok(p) => ok.push(p),
+                Err(e) => errors.push(e),
+            }
+        }
+        (ok, errors)
+    }
+}
+
+/// The format for the file at `path` with the given sample lines: the first
+/// format whose file patterns match the path, else the detected one.
+pub fn for_file<'p, 'l>(
+    parsers: &'p [Parser],
+    path: &Path,
+    sample: impl IntoIterator<Item = &'l [u8]>,
+) -> Option<&'p Parser> {
+    parsers
+        .iter()
+        .find(|p| p.format().applies_to(path))
+        .or_else(|| detect(parsers, sample))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn builtin_parsers() -> Vec<Parser> {
+        builtin()
+            .into_iter()
+            .map(|f| Parser::new(f).unwrap())
+            .collect()
+    }
+
+    fn parser(name: &str) -> Parser {
+        builtin_parsers()
+            .into_iter()
+            .find(|p| p.name() == name)
+            .unwrap_or_else(|| panic!("no built-in format {name}"))
+    }
+
+    /// The named columns' text in `line`.
+    fn split<'a>(p: &Parser, line: &'a str) -> Vec<(String, &'a str)> {
+        let f = p
+            .fields(line.as_bytes())
+            .unwrap_or_else(|| panic!("{} doesn't split {line:?}", p.name()));
+        p.columns()
+            .iter()
+            .zip(f)
+            .map(|(c, r)| (c.name.clone(), r.map_or("", |r| &line[r])))
+            .collect()
+    }
+
+    fn get<'a>(cols: &[(String, &'a str)], name: &str) -> &'a str {
+        cols.iter()
+            .find(|(n, _)| n == name)
+            .map(|(_, v)| *v)
+            .unwrap()
+    }
+
+    /// One real line for each built-in format, and the columns it gives.
+    #[test]
+    fn builtin_formats_split_their_sample_lines() {
+        type Case<'a> = (&'a str, &'a str, &'a [(&'a str, &'a str)]);
+        let cases: &[Case] = &[
+            (
+                "logback / log4j",
+                "2026-12-31 10:00:01.120 [http-nio-8080-exec-3] INFO  c.e.api.OrderController - GET /orders/88 200 12ms",
+                &[
+                    ("time", "2026-12-31 10:00:01.120"),
+                    ("thread", "http-nio-8080-exec-3"),
+                    ("level", "INFO"),
+                    ("logger", "c.e.api.OrderController"),
+                    ("message", "GET /orders/88 200 12ms"),
+                ],
+            ),
+            (
+                "logback / log4j",
+                "10:00:01.120 [main] ERROR com.example.App - failed",
+                &[
+                    ("time", "10:00:01.120"),
+                    ("level", "ERROR"),
+                    ("message", "failed"),
+                ],
+            ),
+            (
+                "Python logging",
+                "2026-12-31 10:00:01,120 - app.db - WARNING - slow query",
+                &[
+                    ("time", "2026-12-31 10:00:01,120"),
+                    ("logger", "app.db"),
+                    ("level", "WARNING"),
+                    ("message", "slow query"),
+                ],
+            ),
+            (
+                "Python logging (basicConfig)",
+                "WARNING:root:disk almost full",
+                &[
+                    ("level", "WARNING"),
+                    ("logger", "root"),
+                    ("message", "disk almost full"),
+                ],
+            ),
+            (
+                "Android logcat",
+                "12-31 10:00:01.120  412  413 I ActivityManager: Start proc 1234:com.example/u0a12",
+                &[
+                    ("time", "12-31 10:00:01.120"),
+                    ("pid", "412"),
+                    ("tid", "413"),
+                    ("level", "I"),
+                    ("tag", "ActivityManager"),
+                    ("message", "Start proc 1234:com.example/u0a12"),
+                ],
+            ),
+            (
+                "HTTP access log",
+                "203.0.113.7 - frank [10/Oct/2026:13:55:36 -0700] \"GET /index.html HTTP/1.1\" 200 2326 \"https://example.com/\" \"Mozilla/5.0\"",
+                &[
+                    ("client", "203.0.113.7"),
+                    ("user", "frank"),
+                    ("time", "10/Oct/2026:13:55:36 -0700"),
+                    ("method", "GET"),
+                    ("path", "/index.html"),
+                    ("status", "200"),
+                    ("bytes", "2326"),
+                    ("agent", "Mozilla/5.0"),
+                ],
+            ),
+            (
+                "HTTP access log",
+                "::1 - - [10/Oct/2026:13:55:36 +0000] \"POST /api HTTP/2.0\" 503 -",
+                &[
+                    ("client", "::1"),
+                    ("status", "503"),
+                    ("bytes", "-"),
+                    ("agent", ""),
+                ],
+            ),
+            (
+                "syslog / journalctl",
+                "Dec 31 10:00:01 web1 systemd[1]: Started nginx.service.",
+                &[
+                    ("time", "Dec 31 10:00:01"),
+                    ("host", "web1"),
+                    ("program", "systemd"),
+                    ("pid", "1"),
+                    ("message", "Started nginx.service."),
+                ],
+            ),
+            (
+                "syslog / journalctl",
+                "2026-12-31T10:00:01.123456+0100 web1 kernel: eth0 link up",
+                &[
+                    ("time", "2026-12-31T10:00:01.123456+0100"),
+                    ("program", "kernel"),
+                    ("pid", ""),
+                    ("message", "eth0 link up"),
+                ],
+            ),
+            (
+                "ISO 8601",
+                "2026-12-31T10:00:01Z [WARN] cache miss",
+                &[
+                    ("time", "2026-12-31T10:00:01Z"),
+                    ("level", "WARN"),
+                    ("message", "cache miss"),
+                ],
+            ),
+        ];
+        for (name, line, want) in cases {
+            let cols = split(&parser(name), line);
+            for (col, value) in *want {
+                assert_eq!(get(&cols, col), *value, "{name}: {col} of {line:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn builtin_time_columns_read_their_times() {
+        for p in builtin_parsers() {
+            for c in p.columns().iter().filter(|c| c.kind == Kind::Time) {
+                assert!(
+                    c.time_key(b"2026-12-31 10:00:01.120").is_some() || c.layout.is_some(),
+                    "{}",
+                    p.name()
+                );
+            }
+        }
+        let p = parser("HTTP access log");
+        let time = p.columns().iter().find(|c| c.name == "time").unwrap();
+        assert!(time.time_key(b"10/Oct/2026:13:55:36 -0700").is_some());
+    }
+
+    #[test]
+    fn builtin_hidden_columns() {
+        let hidden = |name: &str| -> Vec<String> {
+            parser(name)
+                .columns()
+                .iter()
+                .filter(|c| c.hidden)
+                .map(|c| c.name.clone())
+                .collect()
+        };
+        assert_eq!(hidden("logback / log4j"), ["thread"]);
+        assert_eq!(hidden("Android logcat"), ["pid", "tid"]);
+        assert!(hidden("syslog / journalctl").is_empty());
+    }
+
+    #[test]
+    fn detection() {
+        let parsers = builtin_parsers();
+        let logback = [
+            "2027-01-02 10:00:02.007 [exec-5] ERROR c.e.Api - Order 91 failed",
+            "java.lang.IllegalStateException: order not placed",
+            "\tat com.example.OrderService.place(OrderService.java:88)",
+            "\tat com.example.OrderController.create(OrderController.java:41)",
+            "2027-01-02 10:00:02.107 [exec-6] INFO  c.e.Api - ok",
+        ];
+        let got = detect(&parsers, logback.iter().map(|l| l.as_bytes()));
+        assert_eq!(got.map(Parser::name), Some("logback / log4j"));
+        // Mostly stack trace, but the first line matches.
+        let mut traces = vec!["2027-01-02 10:00:02.007 [exec-5] ERROR c.e.Api - failed"];
+        traces.extend(["\tat x.y(Z.java:1)"; 3]);
+        let got = detect(&parsers, traces.iter().map(|l| l.as_bytes()));
+        assert_eq!(got.map(Parser::name), Some("logback / log4j"));
+        let logcat = [
+            "12-31 10:00:01.120  412  413 I Tag: a",
+            "12-31 10:00:01.121  412  413 W Tag: b",
+        ];
+        let got = detect(&parsers, logcat.iter().map(|l| l.as_bytes()));
+        assert_eq!(got.map(Parser::name), Some("Android logcat"));
+        // A plain text file: nothing.
+        let text = ["hello", "world", "", "lorem ipsum"];
+        assert!(detect(&parsers, text.iter().map(|l| l.as_bytes())).is_none());
+        assert!(detect(&parsers, std::iter::empty()).is_none());
+    }
+
+    #[test]
+    fn detect_sample_lines() {
+        assert_eq!(detect_sample(5).collect::<Vec<_>>(), [0, 1, 2, 3, 4]);
+        let s: Vec<_> = detect_sample(1000).collect();
+        assert_eq!(s.len(), 400);
+        assert_eq!((s[0], s[199], s[200], s[399]), (0, 199, 500, 699));
+        assert_eq!(detect_sample(300).count(), 300, "no line twice");
+    }
+
+    #[test]
+    fn file_patterns_come_before_detection() {
+        let parsers = builtin_parsers();
+        let line = ["2027-01-02 10:00:02.007 [main] INFO  c.e.Api - ok".as_bytes()];
+        let p = for_file(&parsers, Path::new("/tmp/device/logcat-2027.txt"), line).unwrap();
+        assert_eq!(p.name(), "Android logcat");
+        let p = for_file(&parsers, Path::new("/tmp/app.log"), line).unwrap();
+        assert_eq!(p.name(), "logback / log4j");
+    }
+
+    #[test]
+    fn separator_and_whitespace() {
+        let f = Format {
+            name: "pipes".into(),
+            separator: Some(" | ".into()),
+            max_columns: Some(3),
+            columns: vec![
+                ColumnSpec {
+                    name: "time".into(),
+                    kind: Kind::Time,
+                    ..ColumnSpec::default()
+                },
+                ColumnSpec {
+                    name: "level".into(),
+                    ..ColumnSpec::default()
+                },
+            ],
+            ..Format::default()
+        };
+        let p = Parser::new(f).unwrap();
+        let names: Vec<_> = p.columns().iter().map(|c| c.name.as_str()).collect();
+        assert_eq!(names, ["time", "level", "column 3"]);
+        let line = "10:00:01 | INFO | a | b";
+        let cols = split(&p, line);
+        assert_eq!(
+            get(&cols, "column 3"),
+            "a | b",
+            "the last column keeps the rest"
+        );
+        let cols = split(&p, "10:00:01 | INFO");
+        assert_eq!(get(&cols, "column 3"), "");
+
+        let f = Format {
+            name: "cut".into(),
+            whitespace: true,
+            max_columns: Some(3),
+            ..Format::default()
+        };
+        let p = Parser::new(f).unwrap();
+        let cols = split(&p, "  a \t b   c d  ");
+        assert_eq!(
+            cols.iter().map(|c| c.1).collect::<Vec<_>>(),
+            ["a", "b", "c d"]
+        );
+        let cols = split(&p, "one");
+        assert_eq!(
+            cols.iter().map(|c| c.1).collect::<Vec<_>>(),
+            ["one", "", ""]
+        );
+    }
+
+    #[test]
+    fn regex_columns_follow_the_groups() {
+        let f = Format {
+            name: "x".into(),
+            pattern: Some(r"^(?P<a>\w+) (\w+) (?P<b>\d+)(?: (?P<c>\S+))?".into()),
+            columns: vec![ColumnSpec {
+                name: "b".into(),
+                kind: Kind::Number,
+                hidden: true,
+                ..ColumnSpec::default()
+            }],
+            ..Format::default()
+        };
+        let p = Parser::new(f).unwrap();
+        let cols: Vec<_> = p
+            .columns()
+            .iter()
+            .map(|c| (c.name.as_str(), c.kind, c.hidden))
+            .collect();
+        assert_eq!(
+            cols,
+            [
+                ("a", Kind::Text, false),
+                ("b", Kind::Number, true),
+                ("c", Kind::Text, false)
+            ]
+        );
+        assert_eq!(
+            p.fields(b"x y 12"),
+            Some(vec![Some(0..1), Some(4..6), None])
+        );
+        assert_eq!(p.fields(b"nope"), None);
+        assert_eq!(p.columns()[1].number(b"12ms"), Some(12.));
+        // Reused scratch.
+        let mut s = p.scratch();
+        let mut out = Vec::new();
+        assert!(p.fields_with(b"q r 7 z", &mut s, &mut out));
+        assert_eq!(out, [Some(0..1), Some(4..5), Some(6..7)]);
+        assert!(!p.fields_with(b"", &mut s, &mut out));
+    }
+
+    #[test]
+    fn bad_formats() {
+        let named = |f: Format| {
+            Parser::new(Format {
+                name: "f".into(),
+                ..f
+            })
+            .unwrap_err()
+        };
+        assert_eq!(
+            named(Format::default()),
+            FormatError::NoSplitter("f".into())
+        );
+        assert_eq!(
+            named(Format {
+                pattern: Some("(?P<a>x)".into()),
+                whitespace: true,
+                ..Format::default()
+            }),
+            FormatError::TwoSplitters("f".into())
+        );
+        assert!(matches!(
+            named(Format {
+                pattern: Some("(".into()),
+                ..Format::default()
+            }),
+            FormatError::Pattern { .. }
+        ));
+        assert_eq!(
+            named(Format {
+                pattern: Some("(x)".into()),
+                ..Format::default()
+            }),
+            FormatError::NoGroups("f".into())
+        );
+        assert_eq!(
+            named(Format {
+                separator: Some(String::new()),
+                max_columns: Some(2),
+                ..Format::default()
+            }),
+            FormatError::EmptySeparator("f".into())
+        );
+        assert_eq!(
+            named(Format {
+                whitespace: true,
+                ..Format::default()
+            }),
+            FormatError::NoColumns("f".into())
+        );
+        let bad_layout = Format {
+            pattern: Some("(?P<t>.*)".into()),
+            columns: vec![ColumnSpec {
+                name: "t".into(),
+                kind: Kind::Time,
+                layout: Some("QQ".into()),
+                ..ColumnSpec::default()
+            }],
+            ..Format::default()
+        };
+        assert!(matches!(named(bad_layout), FormatError::Layout { .. }));
+    }
+
+    #[test]
+    fn user_formats_save_load_and_replace_builtins() {
+        let dir = std::env::temp_dir().join(format!("kloggr-formats-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(Formats::load(&dir), Formats::default());
+        let mine = Format {
+            name: "logback / log4j".into(),
+            whitespace: true,
+            max_columns: Some(4),
+            ..Format::default()
+        };
+        let extra = Format {
+            name: "mine".into(),
+            separator: Some(";".into()),
+            max_columns: Some(2),
+            file_patterns: vec!["**/*.csvlog".into()],
+            ..Format::default()
+        };
+        let formats = Formats {
+            formats: vec![mine.clone(), extra.clone()],
+        };
+        formats.save(&dir).unwrap();
+        let text = std::fs::read_to_string(dir.join(FORMATS_FILE)).unwrap();
+        assert!(text.contains("[[format]]"), "{text}");
+        let back = Formats::load(&dir);
+        assert_eq!(back, formats);
+        let all = back.all();
+        assert_eq!(
+            all.iter().filter(|f| f.name == "logback / log4j").count(),
+            1
+        );
+        assert_eq!(all[0], mine);
+        assert_eq!(all.len(), builtin().len() + 1);
+        let (parsers, errors) = back.parsers();
+        assert!(errors.is_empty());
+        assert_eq!(parsers.len(), all.len());
+        assert!(extra.applies_to(Path::new("/var/log/db/x.csvlog")));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
