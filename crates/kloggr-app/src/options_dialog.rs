@@ -174,7 +174,12 @@ impl OptionsEditor {
             cx,
         );
         let recent_files = input(options.file.recent_files.to_string(), "", window, cx);
-        let sort_limit = input(options.view.table_sort_limit.to_string(), "", window, cx);
+        let sort_limit = input(
+            crate::table_rows::group(options.view.table_sort_limit),
+            "",
+            window,
+            cx,
+        );
         let poll_interval = input(options.file.poll_interval_ms.to_string(), "", window, cx);
         let remote_interval = input(
             options.file.remote_check_interval_s.to_string(),

@@ -692,6 +692,7 @@ name = "简体中文 (draft)"
 "{lines} lines × {columns} columns selected" = "已选中 {lines} 行 × {columns} 列"  # new
 "{matches} found" = "已找到 {matches} 个"  # new
 "{matches} found ({lines} lines)" = "已找到 {matches} 个（{lines} 行）"  # new
+"{millions}.{tenth} M" = "{millions}.{tenth} M"
 "{name} (1 file)" = "{name}（1 个文件）"  # new
 "{name} (by file name)" = "{name}（按文件名）"  # new
 "{name} (copy)" = "{name}（副本）"  # new

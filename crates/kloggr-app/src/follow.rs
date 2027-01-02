@@ -488,7 +488,7 @@ impl Crawler {
     pub(crate) fn stop(&mut self, cx: &mut Context<Self>) -> bool {
         self.stop_search();
         // Table mode's pass (#53): the table keeps the rows it had.
-        self.stop_rows();
+        self.stop_rows(cx);
         for view in [&self.main, &self.filtered] {
             view.update(cx, |v, _| v.cancel_save());
         }

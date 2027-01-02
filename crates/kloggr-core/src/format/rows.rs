@@ -42,26 +42,6 @@ pub const TEXT_KEY: usize = 64;
 /// Lines read by one job.
 const BLOCK_LINES: usize = 16 * 1024;
 
-/// A row's value in the sorted column.
-#[derive(Clone, Debug, PartialEq)]
-pub enum Key {
-    Time(i64),
-    Number(f64),
-    Text(Box<[u8]>),
-}
-
-impl Key {
-    fn cmp(&self, other: &Key) -> Ordering {
-        match (self, other) {
-            (Key::Time(a), Key::Time(b)) => a.cmp(b),
-            (Key::Number(a), Key::Number(b)) => a.total_cmp(b),
-            (Key::Text(a), Key::Text(b)) => a.cmp(b),
-            // One column has one kind: never mixed.
-            _ => Ordering::Equal,
-        }
-    }
-}
-
 /// Sorting by a column.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Sort {
@@ -91,14 +71,59 @@ impl Query {
     }
 }
 
-/// A row kept by a sort: its lines `head..end`, of which `shown` aren't
-/// hidden.
-#[derive(Clone, Debug, PartialEq)]
+/// A row kept by a sort, in 16 bytes (the owner's bound on a sort's
+/// memory, #53): its sort key as 8 bytes that compare in order, and its
+/// lines `head..end`.
+///
+/// - Times and numbers are mapped to `u64`s in the same order.
+/// - Text keeps its first 8 bytes; a longer cell is marked "long", and
+///   long cells with the same 8 bytes are read again to compare their
+///   first [`TEXT_KEY`] bytes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Record {
-    pub head: usize,
-    pub end: usize,
-    pub shown: usize,
-    key: Option<Key>,
+    key: u64,
+    /// The first line (bits 0–47), the line count (48–62), long (63).
+    at: u64,
+}
+
+/// A sort key: 8 ordered bytes, and whether the text is longer.
+type KeyBytes = (u64, bool);
+
+const HEAD_BITS: u32 = 48;
+const LONG: u64 = 1 << 63;
+/// No key (an empty cell, or one that can't be read): last both ways.
+const NO_KEY: u64 = u64::MAX;
+
+impl Record {
+    fn new(lines: Range<usize>, key: Option<KeyBytes>) -> Self {
+        // At most RECORD_LIMIT + 1 lines: fits its 15 bits.
+        let len = (lines.end - lines.start) as u64;
+        let (key, long) = key.unwrap_or((NO_KEY, false));
+        Self {
+            key,
+            at: lines.start as u64 | len << HEAD_BITS | if long { LONG } else { 0 },
+        }
+    }
+
+    /// The row's first line.
+    pub fn head(&self) -> usize {
+        (self.at & ((1 << HEAD_BITS) - 1)) as usize
+    }
+
+    /// The line after the row's last.
+    pub fn end(&self) -> usize {
+        self.head() + ((self.at & !LONG) >> HEAD_BITS) as usize
+    }
+
+    fn long(&self) -> bool {
+        self.at & LONG != 0
+    }
+
+    /// Whether `other` has the same 8 bytes and both are long: only their
+    /// text read again orders them.
+    fn ties(&self, other: &Record) -> bool {
+        self.key == other.key && self.key != NO_KEY && self.long() && other.long()
+    }
 }
 
 /// The row being read when the pass stopped: the next lines may belong to
@@ -109,7 +134,7 @@ struct Open {
     end: usize,
     /// Its first line passes the filters (and isn't hidden).
     head_passes: bool,
-    key: Option<Key>,
+    key: Option<KeyBytes>,
     /// It is a line alone (no first line within [`RECORD_LIMIT`]): no line
     /// joins it.
     alone: bool,
@@ -120,7 +145,7 @@ struct Open {
 struct Head {
     line: usize,
     passes: bool,
-    key: Option<Key>,
+    key: Option<KeyBytes>,
 }
 
 /// The rows of a query, read up to [`line_count`](Self::line_count).
@@ -133,8 +158,11 @@ pub struct TableRows {
     /// folding.
     continuations: LineSet,
     /// With a sort: the kept rows, in order once [`extend`](Self::extend)
-    /// returns.
-    records: Option<Vec<Record>>,
+    /// returns. Shared with [`SortedRows`], not copied.
+    records: Option<std::sync::Arc<Vec<Record>>>,
+    /// With a sort at its limit: the last row kept. A new row after it in
+    /// the order is left out at once, so the records stay near the limit.
+    cutoff: Option<Record>,
     /// Rows kept, sorted or not.
     kept: usize,
     /// Rows read, kept or left out.
@@ -168,7 +196,7 @@ impl TableRows {
         progress: impl FnMut(Progress),
     ) -> Result<Self, Cancelled> {
         let mut rows = TableRows {
-            records: query.sort.map(|_| Vec::new()),
+            records: query.sort.map(|_| std::sync::Arc::default()),
             sort: query.sort,
             ..TableRows::default()
         };
@@ -213,7 +241,7 @@ impl TableRows {
 
     /// With a sort: the rows shown, in order.
     pub fn records(&self) -> Option<&[Record]> {
-        self.records.as_deref()
+        self.records.as_deref().map(Vec::as_slice)
     }
 
     /// Reads on up to line `upto` (a growing file, or inputs covering more
@@ -252,7 +280,7 @@ impl TableRows {
                 .flatten()
                 .collect();
             self.feed(parser, query, heads, to);
-            self.prune();
+            self.prune(log, parser);
             from = to;
             progress(Progress {
                 done: from - start,
@@ -260,7 +288,7 @@ impl TableRows {
             });
         }
         self.close_open(query);
-        self.finish();
+        self.finish(log, parser);
         Ok(())
     }
 
@@ -276,9 +304,9 @@ impl TableRows {
             if counted {
                 self.kept -= 1;
                 if let Some(records) = &mut self.records
-                    && let Some(i) = records.iter().rposition(|r| r.head == open.head)
+                    && let Some(i) = records.iter().rposition(|r| r.head() == open.head)
                 {
-                    records.remove(i);
+                    std::sync::Arc::make_mut(records).remove(i);
                 }
             } else {
                 self.left_out.remove_range(open.head..open.end);
@@ -354,18 +382,15 @@ impl TableRows {
             });
         if keep {
             self.kept += 1;
-            if let Some(records) = &mut self.records {
-                let hidden = query.hidden.as_ref().map_or(0, |h| {
-                    h.iter_from(lines.start)
-                        .take_while(|&l| l < lines.end)
-                        .count()
+            if let (Some(records), Some(sort)) = (&mut self.records, self.sort) {
+                let record = Record::new(lines.clone(), open.key);
+                // Past the last row a full sort keeps: left out now.
+                let after = self.cutoff.is_some_and(|c| {
+                    !record.ties(&c) && quick(&record, &c, sort.descending) == Ordering::Greater
                 });
-                records.push(Record {
-                    head: lines.start,
-                    end: lines.end,
-                    shown: lines.len() - hidden,
-                    key: open.key.clone(),
-                });
+                if !after {
+                    std::sync::Arc::make_mut(records).push(record);
+                }
             }
         } else {
             self.left_out.insert_range(lines.start..=lines.end - 1);
@@ -375,28 +400,34 @@ impl TableRows {
         self.open_counted = Some(keep);
     }
 
-    /// Keeps a sort's records below twice the limit while reading.
-    fn prune(&mut self) {
+    /// Keeps a sort's records at its limit while reading.
+    fn prune(&mut self, log: &LogFile, parser: &Parser) {
         let (Some(records), Some(sort)) = (&mut self.records, self.sort) else {
             return;
         };
-        if records.len() > 2 * sort.limit {
-            records.select_nth_unstable_by(sort.limit, |a, b| order(a, b, sort.descending));
-            records.truncate(sort.limit);
+        if records.len() > sort.limit {
+            let records = std::sync::Arc::make_mut(records);
+            keep_top(records, sort, &|head| {
+                full_key(log, parser, sort.column, head)
+            });
+            self.cutoff = records
+                .iter()
+                .copied()
+                .max_by(|a, b| quick(a, b, sort.descending));
         }
     }
 
     /// Sorts the records and keeps the limit.
-    fn finish(&mut self) {
+    fn finish(&mut self, log: &LogFile, parser: &Parser) {
         let (Some(records), Some(sort)) = (&mut self.records, self.sort) else {
             return;
         };
-        let cmp = |a: &Record, b: &Record| order(a, b, sort.descending);
-        if records.len() > sort.limit {
-            records.select_nth_unstable_by(sort.limit, cmp);
-            records.truncate(sort.limit);
-        }
-        records.sort_unstable_by(cmp);
+        let records = std::sync::Arc::make_mut(records);
+        let full = |head| full_key(log, parser, sort.column, head);
+        keep_top(records, sort, &full);
+        sort_records(records, sort.descending, &full);
+        // A vector grown by doubling can hold twice its rows.
+        records.shrink_to_fit();
     }
 
     /// A file that grew: whether its open row was counted, for tests.
@@ -406,19 +437,94 @@ impl TableRows {
     }
 }
 
-/// The order of two records: by key, empty keys last both ways, then by
-/// line.
-fn order(a: &Record, b: &Record, descending: bool) -> Ordering {
-    let by_key = match (&a.key, &b.key) {
-        (Some(x), Some(y)) => {
-            let o = x.cmp(y);
+/// The order of two records by their 8 bytes, empty keys last both ways;
+/// then a shorter text first (it ends where the other goes on); then by
+/// line. Records that [tie](Record::ties) need their text read again.
+fn quick(a: &Record, b: &Record, descending: bool) -> Ordering {
+    let by_key = match (a.key == NO_KEY, b.key == NO_KEY) {
+        (false, false) => {
+            let o = a.key.cmp(&b.key).then(a.long().cmp(&b.long()));
             if descending { o.reverse() } else { o }
         }
-        (Some(_), None) => Ordering::Less,
-        (None, Some(_)) => Ordering::Greater,
-        (None, None) => Ordering::Equal,
+        (false, true) => Ordering::Less,
+        (true, false) => Ordering::Greater,
+        (true, true) => Ordering::Equal,
     };
-    by_key.then(a.head.cmp(&b.head))
+    by_key.then(a.head().cmp(&b.head()))
+}
+
+/// The first [`TEXT_KEY`] bytes of the sorted column's cell in line `head`.
+fn full_key(log: &LogFile, parser: &Parser, column: usize, head: usize) -> Vec<u8> {
+    let Some(line) = log.text_line_head(head, PARSE_LIMIT) else {
+        return Vec::new();
+    };
+    let text = log.encoding().decode(&line);
+    let text = text.as_bytes();
+    let mut fields: Fields = Vec::new();
+    if parser.fields_with(text, &mut parser.scratch(), &mut fields)
+        && let Some(Some(range)) = fields.get(column)
+    {
+        let cell = &text[range.clone()];
+        return cell[..cell.len().min(TEXT_KEY)].to_vec();
+    }
+    Vec::new()
+}
+
+/// Orders `tied` (records that [tie](Record::ties)) by their text read
+/// again, then by line.
+fn order_ties(tied: &mut [Record], descending: bool, full: &dyn Fn(usize) -> Vec<u8>) {
+    let mut keyed: Vec<(Vec<u8>, Record)> = tied.iter().map(|r| (full(r.head()), *r)).collect();
+    keyed.sort_by(|(x, a), (y, b)| {
+        let o = if descending { y.cmp(x) } else { x.cmp(y) };
+        o.then(a.head().cmp(&b.head()))
+    });
+    for (slot, (_, r)) in tied.iter_mut().zip(keyed) {
+        *slot = r;
+    }
+}
+
+/// Keeps the first `sort.limit` records in the order (the top N).
+fn keep_top(records: &mut Vec<Record>, sort: Sort, full: &dyn Fn(usize) -> Vec<u8>) {
+    let limit = sort.limit;
+    if limit == 0 {
+        records.clear();
+        return;
+    }
+    if records.len() <= limit {
+        return;
+    }
+    records.select_nth_unstable_by(limit - 1, |a, b| quick(a, b, sort.descending));
+    // Records tying with the last one kept may belong on either side:
+    // their text decides.
+    let pivot = records[limit - 1];
+    if pivot.long() && pivot.key != NO_KEY {
+        let slots: Vec<usize> = (0..records.len())
+            .filter(|&i| records[i].ties(&pivot))
+            .collect();
+        let mut tied: Vec<Record> = slots.iter().map(|&i| records[i]).collect();
+        order_ties(&mut tied, sort.descending, full);
+        // The slots are in order: those below the limit get the first.
+        for (&i, r) in slots.iter().zip(tied) {
+            records[i] = r;
+        }
+    }
+    records.truncate(limit);
+}
+
+/// Sorts records: by their 8 bytes, then runs that tie by their text.
+fn sort_records(records: &mut [Record], descending: bool, full: &dyn Fn(usize) -> Vec<u8>) {
+    records.sort_unstable_by(|a, b| quick(a, b, descending));
+    let mut start = 0;
+    while start < records.len() {
+        let mut end = start + 1;
+        while end < records.len() && records[end].ties(&records[start]) {
+            end += 1;
+        }
+        if end - start > 1 {
+            order_ties(&mut records[start..end], descending, full);
+        }
+        start = end;
+    }
 }
 
 /// The first lines in `lines`, with whether each passes the filters and
@@ -458,75 +564,139 @@ fn scan(log: &LogFile, parser: &Parser, query: &Query, lines: Range<usize>) -> V
     out
 }
 
-/// A row's sort key in `column`.
-fn key_of(parser: &Parser, column: usize, text: &[u8], fields: Option<&Fields>) -> Option<Key> {
+/// A row's sort key in `column`: 8 bytes that compare in the column's
+/// order.
+fn key_of(
+    parser: &Parser,
+    column: usize,
+    text: &[u8],
+    fields: Option<&Fields>,
+) -> Option<KeyBytes> {
     let cell = &text[fields?.get(column)?.clone()?];
     let c = parser.columns().get(column)?;
-    match c.kind {
-        Kind::Time => c.time_key(cell).map(Key::Time),
-        Kind::Number => c.number(cell).map(Key::Number),
-        Kind::Text => Some(Key::Text(cell[..cell.len().min(TEXT_KEY)].into())),
-    }
+    let (key, long) = match c.kind {
+        Kind::Time => ((c.time_key(cell)? as u64) ^ (1 << 63), false),
+        Kind::Number => {
+            let bits = c.number(cell).filter(|x| !x.is_nan())?.to_bits();
+            // Negative numbers reversed, positive ones above them.
+            let key = if bits >> 63 == 1 {
+                !bits
+            } else {
+                bits | 1 << 63
+            };
+            (key, false)
+        }
+        Kind::Text => {
+            let mut bytes = [0u8; 8];
+            let n = cell.len().min(8);
+            bytes[..n].copy_from_slice(&cell[..n]);
+            (u64::from_be_bytes(bytes), cell.len() > 8)
+        }
+    };
+    Some((key.min(NO_KEY - 1), long))
 }
 
 /// The rows of a sort as the view shows them: each record's lines one
-/// after the other, or only their first lines when folded.
+/// after the other, or only their first lines when folded. The records are
+/// the pass's, shared.
 #[derive(Clone, Debug, Default)]
 pub struct SortedRows {
-    records: Vec<Record>,
-    /// The first view row of each record, then the row count.
+    records: std::sync::Arc<Vec<Record>>,
+    /// Unfolded: the first view row of each record, then the row count.
+    /// Folded, row `i` is record `i`.
     starts: Vec<usize>,
     /// Record indices by first line.
-    by_head: Vec<usize>,
+    by_head: Vec<u32>,
     folded: bool,
     hidden: Option<std::sync::Arc<LineSet>>,
 }
 
 impl SortedRows {
     pub fn new(rows: &TableRows, folded: bool, hidden: Option<std::sync::Arc<LineSet>>) -> Self {
-        let records = rows.records().unwrap_or_default().to_vec();
-        let mut starts = Vec::with_capacity(records.len() + 1);
-        let mut at = 0;
-        for r in &records {
-            starts.push(at);
-            at += if folded { 1 } else { r.shown.max(1) };
-        }
-        starts.push(at);
-        let mut by_head: Vec<usize> = (0..records.len()).collect();
-        by_head.sort_unstable_by_key(|&i| records[i].head);
-        Self {
+        let records = rows.records.clone().unwrap_or_default();
+        let mut sorted = Self {
             records,
-            starts,
-            by_head,
+            starts: Vec::new(),
+            by_head: Vec::new(),
             folded,
             hidden,
+        };
+        if !folded {
+            let mut starts = Vec::with_capacity(sorted.records.len() + 1);
+            let mut at = 0;
+            for r in sorted.records.iter() {
+                starts.push(at);
+                at += sorted.shown(r).max(1);
+            }
+            starts.push(at);
+            sorted.starts = starts;
         }
+        // At most SORT_LIMITS' 10 M records: they fit in a u32.
+        let mut by_head: Vec<u32> = (0..sorted.records.len() as u32).collect();
+        by_head.sort_unstable_by_key(|&i| sorted.records[i as usize].head());
+        sorted.by_head = by_head;
+        sorted
     }
 
     pub fn row_count(&self) -> usize {
-        *self.starts.last().unwrap_or(&0)
+        if self.folded {
+            self.records.len()
+        } else {
+            *self.starts.last().unwrap_or(&0)
+        }
     }
 
     pub fn records(&self) -> &[Record] {
         &self.records
     }
 
+    /// The bytes the view's index takes, the records aside (they are the
+    /// pass's, shared).
+    pub fn heap_bytes(&self) -> usize {
+        self.starts.capacity() * std::mem::size_of::<usize>()
+            + self.by_head.capacity() * std::mem::size_of::<u32>()
+    }
+
     fn is_hidden(&self, line: usize) -> bool {
         self.hidden.as_ref().is_some_and(|h| h.contains(line))
     }
 
-    /// The line shown in view row `row`.
-    pub fn line_at(&self, row: usize) -> Option<usize> {
+    /// Whether some of `r`'s lines are hidden.
+    fn has_hidden(&self, r: &Record) -> bool {
+        self.hidden
+            .as_ref()
+            .is_some_and(|h| h.iter_from(r.head()).next().is_some_and(|l| l < r.end()))
+    }
+
+    /// The lines of `r` shown: those not hidden.
+    fn shown(&self, r: &Record) -> usize {
+        if !self.has_hidden(r) {
+            return r.end() - r.head();
+        }
+        (r.head()..r.end()).filter(|&l| !self.is_hidden(l)).count()
+    }
+
+    /// The record in view row `row`, and the row its first line is in.
+    fn index_of(&self, row: usize) -> Option<(usize, usize)> {
         if row >= self.row_count() {
             return None;
         }
-        let i = self.starts.partition_point(|&s| s <= row) - 1;
-        let r = &self.records[i];
-        let k = row - self.starts[i];
-        if r.shown == r.end - r.head {
-            return Some(r.head + k);
+        if self.folded {
+            return Some((row, row));
         }
-        (r.head..r.end).filter(|&l| !self.is_hidden(l)).nth(k)
+        let i = self.starts.partition_point(|&s| s <= row) - 1;
+        Some((i, self.starts[i]))
+    }
+
+    /// The line shown in view row `row`.
+    pub fn line_at(&self, row: usize) -> Option<usize> {
+        let (i, start) = self.index_of(row)?;
+        let r = &self.records[i];
+        let k = row - start;
+        if !self.has_hidden(r) {
+            return Some(r.head() + k);
+        }
+        (r.head()..r.end()).filter(|&l| !self.is_hidden(l)).nth(k)
     }
 
     /// The view row showing `line`, or of the row it is in when it isn't
@@ -534,27 +704,24 @@ impl SortedRows {
     pub fn row_of(&self, line: usize) -> Option<usize> {
         let pos = self
             .by_head
-            .partition_point(|&i| self.records[i].head <= line);
-        let i = *self.by_head.get(pos.checked_sub(1)?)?;
+            .partition_point(|&i| self.records[i as usize].head() <= line);
+        let i = *self.by_head.get(pos.checked_sub(1)?)? as usize;
         let r = &self.records[i];
-        if line >= r.end {
+        if line >= r.end() {
             return None;
         }
         if self.folded {
-            return Some(self.starts[i]);
+            return Some(i);
         }
-        let before = (r.head..line).filter(|&l| !self.is_hidden(l)).count();
-        Some(self.starts[i] + before.min(r.shown.saturating_sub(1)))
+        let before = (r.head()..line).filter(|&l| !self.is_hidden(l)).count();
+        Some(self.starts[i] + before.min(self.shown(r).saturating_sub(1)))
     }
 
     /// The record shown in view row `row`, and whether the row is its first
     /// line.
     pub fn record_at(&self, row: usize) -> Option<(&Record, bool)> {
-        if row >= self.row_count() {
-            return None;
-        }
-        let i = self.starts.partition_point(|&s| s <= row) - 1;
-        Some((&self.records[i], self.starts[i] == row))
+        let (i, start) = self.index_of(row)?;
+        Some((&self.records[i], start == row))
     }
 }
 
@@ -710,7 +877,7 @@ java.lang.Exception: NullPointer here
     }
 
     fn sorted_heads(rows: &TableRows) -> Vec<usize> {
-        rows.records().unwrap().iter().map(|r| r.head).collect()
+        rows.records().unwrap().iter().map(|r| r.head()).collect()
     }
 
     #[test]
@@ -926,7 +1093,7 @@ java.lang.Exception: NullPointer here
         .unwrap();
         assert_eq!(sorted_heads(&r), vec![5, 0, 1, 4, 10, 7]);
         assert_eq!(
-            r.records().unwrap().last().unwrap().end,
+            r.records().unwrap().last().unwrap().end(),
             10,
             "line 7's row grew"
         );
@@ -952,7 +1119,7 @@ java.lang.Exception: NullPointer here
             r.left_out().iter().collect(),
             r.continuations().iter().collect(),
             r.records()
-                .map(|rs| rs.iter().map(|x| (x.head, x.end)).collect())
+                .map(|rs| rs.iter().map(|x| (x.head(), x.end())).collect())
                 .unwrap_or_default(),
         )
     }
@@ -1035,6 +1202,44 @@ java.lang.Exception: NullPointer here
         };
         read_on_is_fresh(&log, &log, &early, &later, 5, LOG.lines().count());
         read_on_is_fresh(&log, &log, &early, &later, 7, LOG.lines().count());
+        std::fs::remove_file(path).ok();
+    }
+
+    /// #216 review: a record is 16 bytes. Numbers keep their order with
+    /// negative ones; text cells that share their first 8 bytes are read
+    /// again, at the top N's cut too.
+    #[test]
+    fn compact_records_keep_the_order() {
+        assert_eq!(std::mem::size_of::<Record>(), 16);
+        let text = "\
+2027-01-02 10:00:00 INFO -5 com.example.api.Zeta
+2027-01-02 10:00:01 INFO 3.5 com.example.api.Alpha
+2027-01-02 10:00:02 INFO -0.25 com.example
+2027-01-02 10:00:03 INFO 12 com.example.api.Beta
+2027-01-02 10:00:04 INFO 0 com.example.api.Alpha
+";
+        let (path, log) = log_of("compact", text);
+        let sorted = |column: usize, descending: bool, limit: usize| {
+            let q = Query {
+                sort: Some(Sort {
+                    column,
+                    descending,
+                    limit,
+                }),
+                ..Query::default()
+            };
+            sorted_heads(&rows(&log, &q))
+        };
+        assert_eq!(sorted(2, false, 100), [0, 2, 4, 1, 3], "ms, with negatives");
+        assert_eq!(sorted(2, true, 100), [3, 1, 4, 2, 0]);
+        // The message: "com.exam" for all, then their whole text (ties keep
+        // the file's order).
+        assert_eq!(sorted(3, false, 100), [2, 1, 4, 3, 0]);
+        assert_eq!(sorted(3, true, 100), [0, 3, 1, 4, 2]);
+        // The top 2 and top 3: the cut falls among the ties.
+        assert_eq!(sorted(3, false, 2), [2, 1]);
+        assert_eq!(sorted(3, false, 3), [2, 1, 4]);
+        assert_eq!(sorted(3, true, 2), [0, 3]);
         std::fs::remove_file(path).ok();
     }
 

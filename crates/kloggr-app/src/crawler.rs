@@ -5930,6 +5930,24 @@ java.lang.IllegalStateException: boom
         // Level ascending (ERROR, INFO, WARN), descending, then file order.
         click(level, cx);
         assert_eq!(shown(cx), [1, 2, 3, 0, 4]);
+        // `]` and `[` go by the rows shown (#216 review): marks on lines 4
+        // and 1 are rows 4 and 0.
+        let main = crawler.read_with(cx, |c, _| c.main_view().clone());
+        crawler.update(cx, |c, cx| {
+            c.toggle_marks_for_test(4, cx);
+            c.toggle_marks_for_test(1, cx);
+        });
+        main.update(cx, |v, cx| v.set_selection_for_test(Selection::Line(3), cx));
+        cx.simulate_keystrokes("]");
+        assert_eq!(selection(&main, cx), Selection::Line(4));
+        cx.simulate_keystrokes("] [");
+        assert_eq!(selection(&main, cx), Selection::Line(0));
+        cx.simulate_keystrokes("[");
+        assert_eq!(selection(&main, cx), Selection::Line(0), "none before");
+        crawler.update(cx, |c, cx| {
+            c.toggle_marks_for_test(4, cx);
+            c.toggle_marks_for_test(1, cx);
+        });
         click(level, cx);
         assert_eq!(shown(cx), [4, 0, 1, 2, 3]);
         click(level, cx);
@@ -6061,6 +6079,54 @@ java.lang.IllegalStateException: boom
         });
         assert_eq!(save(true, cx), [1, 4]);
         std::fs::remove_file(out).ok();
+    }
+
+    /// #216 review: Stop during a pass puts back the filters, the sort and
+    /// the query of the rows shown, so the next growth reads them on for
+    /// the same filters.
+    #[gpui::test]
+    fn stop_keeps_the_rows_and_their_filters(cx: &mut TestAppContext) {
+        let log = TempLog::with_text("table-stop", LOGBACK);
+        let (crawler, cx) = crawler(cx, &log);
+        cx.update(|_, cx| crate::table::TableFormats::init(None, cx));
+        crawler.update(cx, |c, cx| c.set_table_mode(true, cx));
+        cx.run_until_parked();
+        let level = crawler.read_with(cx, |c, cx| {
+            let t = c.main.read(cx);
+            let cols = t.table().unwrap().parser().columns();
+            cols.iter().position(|c| c.name == "level").unwrap()
+        });
+        let shown = |cx: &mut VisualTestContext| {
+            crawler.read_with(cx, |c, cx| c.main.read(cx).shown_lines(cx))
+        };
+        crawler.update(cx, |c, cx| c.set_table_filter(level, "ERROR", cx));
+        cx.run_until_parked();
+        assert_eq!(shown(cx), [1, 2, 3]);
+        // Another filter, stopped before its pass ran.
+        crawler.update(cx, |c, cx| {
+            c.set_table_filter(level, "WARN", cx);
+            assert!(c.stop_rows(cx));
+        });
+        cx.run_until_parked();
+        assert_eq!(shown(cx), [1, 2, 3]);
+        let filters = crawler.read_with(cx, |c, _| c.table.clone().unwrap().filters);
+        assert_eq!(filters.len(), 1);
+        assert_eq!(filters[0].text, "ERROR");
+        let texts = crawler.read_with(cx, |c, cx| {
+            let main = c.main.read(cx);
+            main.pending_filter_texts()
+                .map(<[_]>::to_vec)
+                .unwrap_or_else(|| vec![(level, main.filter_text(level, cx))])
+        });
+        assert_eq!(texts, [(level, "ERROR".to_string())], "the box too");
+        // The next growth reads on with ERROR.
+        append(
+            &log,
+            "2027-01-02 09:58:02.000 [main] WARN  c.e.Api - w\n2027-01-02 09:58:03.000 [main] ERROR c.e.Api - e\n",
+        );
+        file_changed(&crawler, cx);
+        cx.run_until_parked();
+        assert_eq!(shown(cx), [1, 2, 3, 6]);
     }
 
     /// #216 review: a pass reads the rows only as far as the search

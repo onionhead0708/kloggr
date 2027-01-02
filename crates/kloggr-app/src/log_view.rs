@@ -491,6 +491,13 @@ pub enum LineOp {
     ClearAll,
 }
 
+/// A table filter box's width at least while it has the focus.
+const FILTER_BOX_FOCUSED: Pixels = px(140.);
+
+/// The split checks [`LogView::base_splits`] keeps at most: a few
+/// frames' worth.
+const SPLITS_SEEN_MAX: usize = 100_000;
+
 /// The lines Save to file writes.
 enum SaveLines {
     /// File lines.
@@ -743,6 +750,11 @@ pub struct LogView {
     /// Table mode (#53): the rows sorted, or newest first, over the rows
     /// the hidden lines leave.
     order: Option<crate::table::RowOrder>,
+    /// Newest first without a pass: the split checks of the rows read
+    /// (file-order row → first line of a row), shared by the rows of a
+    /// frame (#216 review). Emptied when the table, the hidden lines or
+    /// the line count change.
+    splits_seen: std::cell::RefCell<(usize, std::collections::HashMap<usize, bool>)>,
     _observe_filter: Option<Subscription>,
     selection: Selection,
     /// Line moved to by the keyboard (klogg: `selectionCurrentEndPos_`).
@@ -859,6 +871,7 @@ impl LogView {
             filtered: false,
             hidden: None,
             order: None,
+            splits_seen: Default::default(),
             _observe_filter: None,
             selection: Selection::None,
             cursor: 0,
@@ -922,12 +935,14 @@ impl LogView {
         // Another file or snapshot: its hidden lines are found again.
         self.hidden = None;
         self.order = None;
+        self.splits_seen.borrow_mut().1.clear();
         self.reset(cx);
     }
 
     /// Shows a newer snapshot of the same file (it grew): keeps the
     /// selection and the scroll position.
     pub fn update_log(&mut self, log: Arc<LogFile>, cx: &mut Context<Self>) {
+        self.splits_seen.borrow_mut().1.clear();
         self.viewport
             .grow_max_cols(log.index().max_line_len() as usize);
         self.log = Some(log);
@@ -1306,7 +1321,16 @@ impl LogView {
         };
         match (known, &self.table, &self.log) {
             (Some(continuations), _, _) => !continuations.contains(line),
-            (None, Some(t), Some(log)) => t.splits(log, line),
+            (None, Some(t), Some(log)) => {
+                // Each row reads up to RECORD_LIMIT lines each way: the
+                // rows of a frame share the checks.
+                let mut seen = self.splits_seen.borrow_mut();
+                let lines = log.line_count();
+                if seen.0 != lines || seen.1.len() > SPLITS_SEEN_MAX {
+                    *seen = (lines, Default::default());
+                }
+                *seen.1.entry(k).or_insert_with(|| t.splits(log, line))
+            }
             _ => true,
         }
     }
@@ -1384,6 +1408,7 @@ impl LogView {
         let top = self.line_of(self.viewport.first_line(), cx);
         let following = self.following;
         self.hidden = hidden;
+        self.splits_seen.borrow_mut().1.clear();
         let rows = self.row_count(cx);
         self.viewport.set_line_count(rows);
         if let Some(line) = cursor {
@@ -1992,6 +2017,7 @@ impl LogView {
         };
         let was = self.table.is_some();
         self.table = table;
+        self.splits_seen.borrow_mut().1.clear();
         self.header_cols.clear();
         if was && self.table.is_none() {
             // The frozen columns of lines again.
@@ -2087,6 +2113,12 @@ impl LogView {
         &self.marks
     }
 
+    /// The filter boxes' texts waiting to be put in (the next frame).
+    #[cfg(test)]
+    pub fn pending_filter_texts(&self) -> Option<&[(usize, String)]> {
+        self.filter_texts.as_deref()
+    }
+
     /// Table mode: the text in parser column `column`'s filter box.
     pub fn filter_text(&self, column: usize, cx: &App) -> String {
         self.filter_inputs
@@ -2170,40 +2202,50 @@ impl LogView {
         let theme = cx.theme();
         let danger = theme.danger;
         let mut boxes = Vec::new();
+        let mut focused_box = None;
         for c in &self.header_cols {
             let Some((_, input)) = self.filter_inputs.iter().find(|(k, _)| *k == c.field) else {
                 continue;
             };
             let left = c.left - origin.x;
-            let width = (c.right - c.left - px(2.)).max(px(24.));
+            // A narrow column's box grows while typed in (#216 review: "ERROR|WARN"
+            // in the level column), over its neighbours.
+            let focused = input.read(cx).focus_handle(cx).is_focused(window);
+            let width =
+                (c.right - c.left - px(2.)).max(if focused { FILTER_BOX_FOCUSED } else { px(24.) });
             let error = errors
                 .iter()
                 .find(|(k, _)| *k == c.field)
                 .map(|e| e.1.clone());
             let field = c.field;
-            boxes.push(
-                div()
-                    .id(("table-filter", field))
-                    .debug_selector(move || format!("table-filter-{field}"))
-                    .absolute()
-                    .left(left)
-                    .top(px(2.))
-                    .w(width)
-                    .child(
-                        Input::new(input)
-                            .small()
-                            .px(px(4.))
-                            .when_some(error.clone(), |i, _| {
-                                i.focus_bordered(false).border_color(danger)
-                            }),
-                    )
-                    .when_some(error, |d, e| {
-                        d.tooltip(move |window, cx| {
-                            gpui_component::tooltip::Tooltip::new(e.clone()).build(window, cx)
-                        })
-                    }),
-            );
+            let element = div()
+                .id(("table-filter", field))
+                .debug_selector(move || format!("table-filter-{field}"))
+                .absolute()
+                .left(left)
+                .top(px(2.))
+                .w(width)
+                .child(
+                    Input::new(input)
+                        .small()
+                        .px(px(4.))
+                        .when_some(error.clone(), |i, _| {
+                            i.focus_bordered(false).border_color(danger)
+                        }),
+                )
+                .when_some(error, |d, e| {
+                    d.tooltip(move |window, cx| {
+                        gpui_component::tooltip::Tooltip::new(e.clone()).build(window, cx)
+                    })
+                });
+            if focused {
+                focused_box = Some(element);
+            } else {
+                boxes.push(element);
+            }
         }
+        // Drawn last: on top.
+        boxes.extend(focused_box);
         Some(
             div()
                 .id("table-filter-row")
@@ -2522,6 +2564,32 @@ impl LogView {
         let Some(filter) = self.filter.clone() else {
             return;
         };
+        // A table's order (#216 review): the next and previous marked rows
+        // as shown; marks whose rows aren't shown (past the top N, filtered
+        // out, folded) are skipped.
+        if self.order.is_some() && !self.filtered {
+            let marks: Vec<usize> = filter.read(cx).marks().iter().collect();
+            let cursor = self.cursor;
+            let mut best: Option<usize> = None;
+            for line in marks {
+                let row = self.row_of(line, cx);
+                if self.line_of(row, cx) != Some(line) {
+                    continue;
+                }
+                let better = if next {
+                    row > cursor && best.is_none_or(|b| row < b)
+                } else {
+                    row < cursor && best.is_none_or(|b| row > b)
+                };
+                if better {
+                    best = Some(row);
+                }
+            }
+            if let Some(row) = best {
+                self.select_and_reveal(row, cx);
+            }
+            return;
+        }
         let current = self.line_of(self.cursor, cx).unwrap_or(0);
         let target = {
             let f = filter.read(cx);

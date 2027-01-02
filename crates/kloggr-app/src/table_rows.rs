@@ -41,6 +41,10 @@ pub(crate) struct TableRowsState {
     pub(crate) errors: Vec<(usize, String)>,
     /// The query `rows` answer, to read on as the file grows.
     query: Option<(Arc<Parser>, Arc<Query>)>,
+    /// What the rows shown answer: restored when a pass is stopped, so
+    /// that the filter boxes, the sort and the next growth agree with the
+    /// rows (#216 review).
+    shown: Option<Shown>,
     /// The file grew during a pass: read on when it ends.
     grew: bool,
     cancel: Arc<AtomicBool>,
@@ -48,6 +52,15 @@ pub(crate) struct TableRowsState {
     /// The line count when no format was found: a growing file is tried
     /// again when it doubled.
     pub(crate) no_format_at: usize,
+}
+
+/// The sort, filters, fold and query of the rows shown.
+#[derive(Clone)]
+struct Shown {
+    sort: Option<kloggr_core::settings::SavedSort>,
+    filters: Vec<kloggr_core::settings::SavedFilter>,
+    fold: bool,
+    query: Option<(Arc<Parser>, Arc<Query>)>,
 }
 
 impl TableRowsState {
@@ -360,6 +373,7 @@ impl Crawler {
             self.rows.rows = None;
             self.rows.sorted = None;
             self.rows.query = None;
+            self.rows.shown = self.shown_now();
             self.push_rows(cx);
             return;
         };
@@ -371,6 +385,7 @@ impl Crawler {
             self.rows.rows = None;
             self.rows.sorted = None;
             self.rows.query = None;
+            self.rows.shown = self.shown_now();
             self.push_rows(cx);
             return;
         }
@@ -460,6 +475,10 @@ impl Crawler {
         let generation = self.rows.generation;
         let upto = self.rows_cover(&log);
         let fold = self.table_fold();
+        let mut shown = self.shown_now();
+        if let Some(shown) = &mut shown {
+            shown.query = Some((parser.clone(), query.clone()));
+        }
         self.rows.busy = Some(Progress {
             done: 0,
             total: upto.saturating_sub(from.as_ref().map_or(0, |r| r.line_count())),
@@ -503,6 +522,7 @@ impl Crawler {
                                 c.rows.busy = None;
                                 c.rows.rows = Some(Arc::new(rows));
                                 c.rows.sorted = sorted;
+                                c.rows.shown = shown.clone();
                                 c.push_rows(cx);
                                 if std::mem::take(&mut c.rows.grew) {
                                     c.grow_rows(cx);
@@ -523,11 +543,50 @@ impl Crawler {
     }
 
     /// Stop: the pass ends; the table keeps the rows it had.
-    pub(crate) fn stop_rows(&mut self) -> bool {
+    pub(crate) fn stop_rows(&mut self, cx: &mut Context<Self>) -> bool {
         self.rows.cancel.store(true, Ordering::Relaxed);
+        // A new flag, or every later pass would start stopped.
+        self.rows.cancel = Arc::default();
         self.rows.generation += 1;
         self._rows = None;
-        self.rows.busy.take().is_some()
+        let stopped = self.rows.busy.take().is_some();
+        if stopped {
+            self.restore_shown(cx);
+        }
+        stopped
+    }
+
+    /// The sort, filters and fold now, for [`Shown`].
+    fn shown_now(&self) -> Option<Shown> {
+        let t = self.table.as_ref()?;
+        Some(Shown {
+            sort: t.sort.clone(),
+            filters: t.filters.clone(),
+            fold: t.fold,
+            query: None,
+        })
+    }
+
+    /// A pass was stopped: the sort, filters and query go back to those of
+    /// the rows shown, or the rows go when none were shown.
+    fn restore_shown(&mut self, cx: &mut Context<Self>) {
+        let Some(shown) = self.rows.shown.clone() else {
+            self.rows.rows = None;
+            self.rows.sorted = None;
+            self.rows.query = None;
+            self.push_rows(cx);
+            return;
+        };
+        if let Some(t) = self.table.as_mut() {
+            t.sort = shown.sort;
+            t.filters = shown.filters;
+            t.fold = shown.fold;
+        }
+        self.rows.query = shown.query;
+        self.push_filter_texts(cx);
+        self.push_marks(cx);
+        self.push_rows(cx);
+        cx.emit(CrawlerEvent::SessionChanged);
     }
 
     /// The main view's hidden lines: Hide Matching Lines' (#10) and, in
@@ -632,7 +691,7 @@ impl Crawler {
                 tr!(
                     "{count} of {total} rows",
                     count = group(r.kept()),
-                    total = group(r.total())
+                    total = short(r.total())
                 )
                 .to_string(),
             ));
@@ -657,7 +716,7 @@ impl Crawler {
                 Some(r) => tr!(
                     "Top {count} of {total} rows by {column} {arrow}",
                     count = group(r.records().map_or(0, <[_]>::len)),
-                    total = group(r.kept()),
+                    total = short(r.kept()),
                     column = name,
                     arrow = arrow
                 )
@@ -725,6 +784,22 @@ impl Crawler {
 }
 
 /// A count with thousands separators, as the status bar writes them.
+/// `n` for the strip: grouped below a million, else "10.8 M" (#216
+/// review), so the notes stay short.
+pub(crate) fn short(n: usize) -> String {
+    if n < 1_000_000 {
+        return group(n);
+    }
+    // Rounded down, so that 999,999,999 doesn't read as 1000.0 M.
+    let tenths = n / 100_000;
+    tr!(
+        "{millions}.{tenth} M",
+        millions = group(tenths / 10),
+        tenth = tenths % 10
+    )
+    .to_string()
+}
+
 pub(crate) fn group(n: usize) -> String {
     let digits = n.to_string();
     let mut out = String::new();
