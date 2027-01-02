@@ -384,6 +384,9 @@ pub struct FormatsEditor {
     /// The errors and the preview, worked out again only when the formats
     /// or the selection change, not on every redraw.
     computed: Option<Computed>,
+    /// How many times [`Self::compute`] computed, for tests.
+    #[cfg(test)]
+    computes: usize,
 }
 
 struct Computed {
@@ -447,6 +450,8 @@ impl FormatsEditor {
             _subscriptions: subs,
             loading: false,
             computed: None,
+            #[cfg(test)]
+            computes: 0,
         };
         this.select(selected, window, cx);
         this
@@ -854,6 +859,10 @@ impl FormatsEditor {
             .as_ref()
             .is_some_and(|c| c.formats == self.formats && c.selected == self.selected);
         if !fresh {
+            #[cfg(test)]
+            {
+                self.computes += 1;
+            }
             self.computed = Some(Computed {
                 formats: self.formats.clone(),
                 selected: self.selected.clone(),
@@ -1835,7 +1844,7 @@ pub fn open_values(crawler: Entity<Crawler>, column: usize, window: &mut Window,
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui::TestAppContext;
+    use gpui::{TestAppContext, VisualTestContext};
 
     const LOGBACK: &str = "2027-01-02 09:58:00.158 [main] INFO  c.e.Api - started\n";
 
@@ -1934,6 +1943,31 @@ mod tests {
             .find(|f| f.id == "builtin:logback-log4j")
             .unwrap();
         assert_eq!(saved.formats[0].pattern, original.pattern);
+    }
+
+    /// The errors and the preview are computed again after an edit, not at
+    /// each render.
+    #[gpui::test]
+    fn renders_without_edits_compute_once(cx: &mut TestAppContext) {
+        let (editor, cx) = open(Some("builtin:logback-log4j".into()), cx);
+        let computes = |cx: &mut VisualTestContext| editor.read_with(cx, |e, _| e.computes);
+        cx.run_until_parked();
+        let first = computes(cx);
+        assert!(first >= 1);
+        for _ in 0..3 {
+            cx.update(|window, _| window.refresh());
+            cx.run_until_parked();
+        }
+        assert_eq!(computes(cx), first, "redraws reuse it");
+        cx.update(|window, cx| {
+            editor.update(cx, |e, cx| {
+                e.duplicate(window, cx);
+                e.name.update(cx, |s, cx| s.set_value("Mine", window, cx));
+                e.edited(window, cx);
+            })
+        });
+        cx.run_until_parked();
+        assert!(computes(cx) > first, "an edit computes again");
     }
 
     /// OK saves the formats only: a column layout changed in a tab while

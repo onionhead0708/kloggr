@@ -41,6 +41,17 @@ pub(crate) struct TableRowsState {
     grew: bool,
     cancel: Arc<AtomicBool>,
     generation: u64,
+    /// The line count when no format was found: a growing file is tried
+    /// again when it doubled.
+    pub(crate) no_format_at: usize,
+}
+
+impl TableRowsState {
+    /// Whether to look for a format again, the file having `lines` lines.
+    pub(crate) fn detect_again(&self, lines: usize) -> bool {
+        lines > self.no_format_at
+            && (lines <= kloggr_core::format::DETECT_LINES || lines >= self.no_format_at * 2)
+    }
 }
 
 /// The words of a filter error, translated.

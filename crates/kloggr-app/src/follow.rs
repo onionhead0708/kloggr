@@ -291,7 +291,12 @@ impl Crawler {
                 // Table mode with no format found yet (an empty file that is
                 // followed, a session restored while it grows): the new
                 // lines may have one (#53).
-                if self.is_table_mode() && self.main.read(cx).table().is_none() {
+                // Throttled: while the first lines fill, then each time the
+                // file doubled.
+                if self.is_table_mode()
+                    && self.main.read(cx).table().is_none()
+                    && self.rows.detect_again(log.line_count())
+                {
                     self.apply_table(cx);
                 }
                 self.refresh_search(cx);

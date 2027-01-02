@@ -900,18 +900,30 @@ impl Crawler {
         let state = match (&self.table, &self.log) {
             (Some(t), Some(log)) => {
                 let parsers = crate::table::TableFormats::parsers(cx);
-                crate::table::choose(&parsers, log, t.format.as_deref()).map(|i| {
+                // Sampled once, to choose the format and fit its columns.
+                let lines = crate::table::sample(log);
+                crate::table::choose(&parsers, log, t.format.as_deref(), &lines).map(|i| {
                     let id = parsers[i].format().id.clone();
                     let layout = crate::table::TableFormats::layout(cx, &id);
-                    let mut state =
-                        crate::table::TableState::new(parsers.clone(), i, layout.as_ref(), log);
+                    let mut state = crate::table::TableState::new(
+                        parsers.clone(),
+                        i,
+                        layout.as_ref(),
+                        log,
+                        &lines,
+                    );
                     state.chosen = t.format.as_deref() == Some(id.as_str());
                     state
                 })
             }
             _ => None,
         };
+        let found = state.is_some();
         self.main.update(cx, |v, cx| v.set_table(state, cx));
+        self.rows.no_format_at = match (&self.table, &self.log) {
+            (Some(_), Some(log)) if !found => log.line_count(),
+            _ => 0,
+        };
         // The rows for the format (the filters and sort name its columns).
         self.push_filter_texts(cx);
         self.apply_rows(cx);
@@ -6053,6 +6065,189 @@ java.lang.IllegalStateException: boom
         cx.run_until_parked();
         assert_eq!(main.read_with(cx, |v, cx| v.filter_text(level, cx)), "");
         assert_eq!(shown(cx), [4, 0, 1, 2, 3]);
+    }
+
+    /// The level column's layout width set to `width` in the formats.
+    fn set_level_width(width: u16, cx: &mut VisualTestContext) {
+        cx.update(|_, cx| {
+            let id = "builtin:logback-log4j".to_owned();
+            let mut layout = crate::table::TableFormats::layout(cx, &id).unwrap_or_else(|| {
+                kloggr_core::format::Layout {
+                    format: id.clone(),
+                    columns: Vec::new(),
+                }
+            });
+            layout.columns.retain(|c| c.name != "level");
+            layout.columns.push(kloggr_core::format::LayoutColumn {
+                name: "level".into(),
+                width: Some(width),
+                ..Default::default()
+            });
+            crate::table::TableFormats::update(cx, |f| f.set_layout(layout));
+        });
+        cx.run_until_parked();
+    }
+
+    /// #215 review: a tab showing lines keeps its sideways scroll when
+    /// another tab's table layout really changes; a formats update that
+    /// changes nothing doesn't tell anyone; a rebuilt table keeps the
+    /// widths its columns grew to.
+    #[gpui::test]
+    fn table_layout_changes_and_other_tabs(cx: &mut TestAppContext) {
+        let log = TempLog::with_text("table-two", LOGBACK);
+        let (table_tab, cx) = crawler(cx, &log);
+        cx.update(|_, cx| crate::table::TableFormats::init(None, cx));
+        let file = Arc::new(LogFile::open(&log.0).unwrap());
+        let lines_tab = cx.update(|window, cx| {
+            let c = cx.new(|cx| Crawler::new(window, cx));
+            c.update(cx, |c, cx| c.set_log(Some(file), cx));
+            c
+        });
+        table_tab.update(cx, |c, cx| c.set_table_mode(true, cx));
+        cx.run_until_parked();
+        let lines_main = lines_tab.read_with(cx, |c, _| c.main.clone());
+        lines_main.update(cx, |v, _| v.set_left_for_test(5));
+
+        // Nothing changed: no one is told.
+        let told = Rc::new(RefCell::new(0));
+        let _watch = cx.update(|_, cx| {
+            let told = told.clone();
+            cx.observe_global::<crate::table::TableFormats>(move |_| *told.borrow_mut() += 1)
+        });
+        cx.update(|_, cx| crate::table::TableFormats::update(cx, |_| {}));
+        cx.run_until_parked();
+        assert_eq!(*told.borrow(), 0);
+
+        // The logger column grew to a wider value drawn since.
+        let table_main = table_tab.read_with(cx, |c, _| c.main.clone());
+        let logger = |cx: &mut VisualTestContext| {
+            table_main.read_with(cx, |v, _| {
+                let t = v.table().unwrap();
+                t.width(t.names().iter().position(|n| *n == "logger").unwrap())
+            })
+        };
+        let before = logger(cx);
+        let wide = b"2027-01-02 09:58:00.158 [main] INFO  c.e.AMuchLongerLoggerName - x";
+        table_tab.update(cx, |c, cx| {
+            let log = c.log.clone().unwrap();
+            c.main.update(cx, |v, cx| {
+                v.update_table(|t| assert!(t.grow(&log, wide)), cx)
+            });
+        });
+        let grown = logger(cx);
+        assert!(grown > before);
+
+        // A real change: this tab rebuilt, the other one untouched.
+        set_level_width(12, cx);
+        assert_eq!(*told.borrow(), 1);
+        assert_eq!(logger(cx), grown, "kept the width it grew to");
+        assert_eq!(lines_main.read_with(cx, |v, _| v.viewport().left()), 5);
+        assert!(lines_main.read_with(cx, |v, _| v.table().is_none()));
+    }
+
+    /// #215 review: in table mode, showing a search match scrolls to its
+    /// cell, and End and Right of Screen scroll by the table's width.
+    #[gpui::test]
+    fn table_mode_scrolls_by_the_table(cx: &mut TestAppContext) {
+        let wide = format!(
+            "{LOGBACK}2027-01-02 09:58:02.000 [main] INFO  c.e.Api - {}needle\n",
+            "wide ".repeat(100)
+        );
+        let log = TempLog::with_text("table-scroll-match", &wide);
+        let (crawler, cx) = crawler(cx, &log);
+        cx.update(|_, cx| crate::table::TableFormats::init(None, cx));
+        crawler.update(cx, |c, cx| c.set_table_mode(true, cx));
+        cx.run_until_parked();
+        let main = crawler.read_with(cx, |c, _| c.main.clone());
+        let left = |cx: &mut VisualTestContext| main.read_with(cx, |v, _| v.viewport().left());
+        search(&crawler, cx, "needle", SearchOptions::default());
+        main.update(cx, |v, cx| {
+            v.set_left_for_test(0);
+            v.show_line_match(5, cx);
+        });
+        cx.run_until_parked();
+        // "needle" starts 500 characters into the message cell, whose
+        // start in the table is the columns' widths before it.
+        let (start, cols) = main.read_with(cx, |v, _| {
+            let t = v.table().unwrap();
+            let c = t.columns();
+            let starts = kloggr_core::format::table::column_starts(&c);
+            (*starts.last().unwrap(), v.viewport().cols())
+        });
+        let needle = start + 500;
+        let at = left(cx);
+        assert!(
+            at > 0 && at <= needle && needle < at + cols,
+            "{at} {needle} {cols}"
+        );
+
+        // End on the wide row: its end in the table at the right edge.
+        main.update(cx, |v, cx| {
+            v.set_left_for_test(0);
+            v.select_and_reveal(5, cx);
+        });
+        cx.dispatch_action(crate::log_view::EndOfLine);
+        cx.run_until_parked();
+        let end = start + 500 + "needle".len();
+        assert_eq!(left(cx), end.saturating_sub(cols));
+        main.update(cx, |v, _| v.set_left_for_test(0));
+        cx.dispatch_action(crate::log_view::RightOfScreen);
+        cx.run_until_parked();
+        assert_eq!(left(cx), end.saturating_sub(cols));
+    }
+
+    /// #215 review: a press on a header column's edge, let go without a
+    /// drag, changes nothing: no layout saved, no sort.
+    #[gpui::test]
+    fn a_header_edge_press_changes_nothing(cx: &mut TestAppContext) {
+        use gpui::{MouseButton, MouseDownEvent, MouseUpEvent, point};
+        let log = TempLog::with_text("table-edge", LOGBACK);
+        let (crawler, cx) = crawler(cx, &log);
+        cx.update(|_, cx| crate::table::TableFormats::init(None, cx));
+        crawler.update(cx, |c, cx| c.set_table_mode(true, cx));
+        cx.run_until_parked();
+        let main = crawler.read_with(cx, |c, _| c.main.clone());
+        let events = Rc::new(RefCell::new(Vec::new()));
+        let _sub = cx.update(|_, cx| {
+            let events = events.clone();
+            cx.subscribe(&main, move |_, e: &LogViewEvent, _| {
+                if matches!(e, LogViewEvent::TableChanged | LogViewEvent::Table(_)) {
+                    events.borrow_mut().push(format!("{e:?}"));
+                }
+            })
+        });
+        let (cols, y) = main.read_with(cx, |v, _| v.header_for_test());
+        let edge = point(cols[0].2, y);
+        cx.simulate_event(MouseDownEvent {
+            button: MouseButton::Left,
+            position: edge,
+            modifiers: Modifiers::none(),
+            click_count: 1,
+            first_mouse: false,
+        });
+        cx.simulate_event(MouseUpEvent {
+            button: MouseButton::Left,
+            position: edge,
+            modifiers: Modifiers::none(),
+            click_count: 1,
+        });
+        cx.run_until_parked();
+        assert!(events.borrow().is_empty(), "{:?}", events.borrow());
+        assert_eq!(crawler.read_with(cx, |c, cx| c.table_sort(cx)), None);
+    }
+
+    /// A followed file with no format is looked at again while its first
+    /// lines fill, then when it doubled.
+    #[test]
+    fn format_detection_is_throttled() {
+        let mut rows = crate::table_rows::TableRowsState::default();
+        rows.no_format_at = 150;
+        assert!(!rows.detect_again(150));
+        assert!(rows.detect_again(180), "the first lines still fill");
+        let mut rows = crate::table_rows::TableRowsState::default();
+        rows.no_format_at = 1000;
+        assert!(!rows.detect_again(1500));
+        assert!(rows.detect_again(2000));
     }
 
     /// Values…: the values ticked make an "equals any of" filter, none

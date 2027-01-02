@@ -1409,7 +1409,7 @@ impl LogView {
     }
 
     /// Selects `row` and scrolls to it (klogg: `selectAndDisplayLine`).
-    fn select_and_reveal(&mut self, row: usize, cx: &mut Context<Self>) {
+    pub(crate) fn select_and_reveal(&mut self, row: usize, cx: &mut Context<Self>) {
         let Some(last) = self.row_count(cx).checked_sub(1) else {
             return;
         };
