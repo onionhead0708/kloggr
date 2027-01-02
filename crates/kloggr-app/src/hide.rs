@@ -237,7 +237,9 @@ impl Crawler {
         Arc::make_mut(lines).set_line_count(log.line_count());
         let from = self.hide.checked_to;
         let to = crate::follow::complete_lines(&log);
-        self.push_hidden(cx);
+        // Only the lines from `from` on change: the results redo only the
+        // context that reaches them (#196).
+        self.push_hidden_from(Some(from), cx);
         if from >= to {
             return;
         }
@@ -261,7 +263,7 @@ impl Crawler {
                 this.update(cx, |c, cx| {
                     if let Some(lines) = &mut c.hide.lines {
                         Arc::make_mut(lines).add(&found);
-                        c.push_hidden(cx);
+                        c.push_hidden_from(Some(from), cx);
                     }
                 })
                 .ok();
@@ -272,9 +274,44 @@ impl Crawler {
 
     /// Gives the main view its hidden lines.
     fn push_hidden(&mut self, cx: &mut Context<Self>) {
+        self.push_hidden_from(None, cx);
+    }
+
+    /// [`push_hidden`](Self::push_hidden) when only the lines from `from`
+    /// on changed (the file grew).
+    fn push_hidden_from(&mut self, from: Option<usize>, cx: &mut Context<Self>) {
         let lines = self.hide.lines.clone();
         self.main.update(cx, |v, cx| v.set_hidden(lines, cx));
+        self.push_hidden_to_results_from(from, cx);
         cx.notify();
+    }
+
+    /// The results' context lines leave out the hidden lines, unless
+    /// Search hidden lines (#194). Only the current results tab has them:
+    /// the others get them when shown, and don't keep an old set alive.
+    pub(crate) fn push_hidden_to_results(&mut self, cx: &mut Context<Self>) {
+        self.push_hidden_to_results_from(None, cx);
+    }
+
+    fn push_hidden_to_results_from(&mut self, from: Option<usize>, cx: &mut Context<Self>) {
+        let lines = self
+            .hide
+            .lines
+            .clone()
+            .filter(|_| !self.hide.saved.search_hidden);
+        let changed = self.filter.update(cx, |f, _| {
+            let before = f.shown_with_matches();
+            match from {
+                Some(from) => f.set_hidden_from(lines, from),
+                None => f.set_hidden(lines),
+            }
+            f.shown_with_matches() != before
+        });
+        // "N found (M lines)" counts the context lines too.
+        if changed && !self.searching && self.last_pattern.is_some() {
+            self.info.text = self.count_text(cx);
+        }
+        self.filtered.update(cx, |_, cx| cx.notify());
     }
 
     /// What the search skips changed: it runs again.
@@ -288,6 +325,8 @@ impl Crawler {
         if !same && let Some(pattern) = self.last_pattern.clone() {
             self.run(pattern, cx);
         }
+        // After `run`, which cleared the matches: nothing to redo then.
+        self.push_hidden_to_results(cx);
         cx.notify();
     }
 

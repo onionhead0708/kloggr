@@ -614,8 +614,18 @@ fn poll(
             }
             let mut ours = vec![0; overlap as usize];
             let mut file = File::open(&copy.path)?;
+            // Cleared (Edit > Clear File) while the request was out: not a
+            // failure; the next check compares what is left.
+            let cleared = || Ok(Poll::Appended(0));
+            if file.metadata()?.len() < local_len {
+                return cleared();
+            }
             file.seek(SeekFrom::Start(local_len - overlap))?;
-            file.read_exact(&mut ours)?;
+            match file.read_exact(&mut ours) {
+                Ok(()) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => return cleared(),
+                Err(e) => return Err(e.into()),
+            }
             if ours != theirs {
                 return Ok(Poll::Replaced);
             }
@@ -790,6 +800,8 @@ mod tests {
         ranges: Vec<Option<String>>,
         /// The Authorization headers received.
         auth: Vec<Option<String>>,
+        /// Requests wait while it is set (after they are recorded).
+        hold: bool,
     }
 
     /// A local HTTP server answering every request from `served`.
@@ -840,9 +852,12 @@ mod tests {
             }
             line.clear();
         }
+        served.lock().unwrap().ranges.push(range.clone());
+        while served.lock().unwrap().hold {
+            std::thread::sleep(Duration::from_millis(5));
+        }
         let (body, ignore, is_stream, wrong_start, no_content_range) = {
             let mut s = served.lock().unwrap();
-            s.ranges.push(range.clone());
             s.auth.push(auth);
             (
                 s.body.clone(),
@@ -1308,19 +1323,36 @@ mod tests {
         );
         let path = run.path();
         run.wait_for(|e| matches!(e, Event::Checked(_)));
-        // Edit > Clear File empties the copy.
+        // Edit > Clear File empties the copy while a check is out: it asked
+        // for the 8 bytes to compare, which the copy no longer has.
+        server.set(|s| s.hold = true);
+        let held = server.ranges().len() + 1;
+        while server.ranges().len() < held {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(server.ranges()[held - 1].as_deref(), Some("bytes=0-"));
         std::fs::write(&path, b"").unwrap();
-        let before = server.ranges().len();
-        server.set(|s| s.body.extend_from_slice(b"three\n"));
+        server.set(|s| {
+            s.body.extend_from_slice(b"three\n");
+            s.hold = false;
+        });
         run.wait_content(&path, b"three\n");
         std::thread::sleep(Duration::from_millis(100));
         assert_eq!(std::fs::read(&path).unwrap(), b"three\n");
+        // Then only what follows the old end, and no failure on the way.
         assert!(
-            server.ranges()[before..]
+            server.ranges()[held..]
                 .iter()
                 .all(|r| r.as_deref() == Some("bytes=8-")),
             "{:?}",
             server.ranges()
+        );
+        assert!(
+            !run.events()
+                .iter()
+                .any(|e| matches!(e, Event::Retrying(..))),
+            "{:?}",
+            run.events()
         );
         run.stop().unwrap();
     }

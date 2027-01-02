@@ -260,6 +260,9 @@ impl Crawler {
             cx.notify();
         });
         let current = &mut self.results[self.current_results];
+        // Only the tab shown has the hidden lines (#196).
+        current.filter.update(cx, |f, _| f.set_hidden(None));
+        let current = &mut self.results[self.current_results];
         current.pattern = self.last_pattern.take();
         current.within = std::mem::take(&mut self.within);
         current.searched = self.searched.take();
@@ -274,6 +277,7 @@ impl Crawler {
         self.info = std::mem::take(&mut next.info);
         self.filter = next.filter.clone();
         self.filtered = next.view.clone();
+        self.push_hidden_to_results(cx);
         if let Some(p) = &self.last_pattern {
             self.options.match_case = p.case_sensitive;
             self.options.regex = !p.plain_text;
