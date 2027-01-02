@@ -58,7 +58,9 @@ use crate::highlighters::{
 };
 use crate::preferences::Preferences;
 use crate::shortcuts::Shortcut;
+use crate::table::TableState;
 use crate::{msg, tr};
+use kloggr_core::format::table::{self as table_rows, TableColumn};
 
 actions!(
     log_view,
@@ -415,6 +417,22 @@ pub enum LogViewEvent {
     /// Outside notes mode, noted text was double-clicked (#167): open
     /// notes mode and edit that note.
     EditNote(SharedString),
+    /// Table mode (#53): the columns were resized, moved or hidden; the
+    /// layout to keep is [`LogView::table_layout`].
+    TableChanged,
+    /// Table mode: a header menu item for the crawler.
+    Table(TableRequest),
+}
+
+/// Table mode's header menu items handled outside the view (#53).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TableRequest {
+    /// Table Columns… (the dialog).
+    Columns,
+    /// Edit Format… (the Table Formats dialog on this format).
+    EditFormat,
+    /// Reset Columns: the format's own layout.
+    ResetColumns,
 }
 
 /// What a Color Lines action does (#42).
@@ -502,6 +520,22 @@ struct Layout {
     overview: Option<Bounds<Pixels>>,
     /// x of the frozen columns separator, when columns are frozen.
     separator: Option<Pixels>,
+    /// Table mode (#53): the header above the rows.
+    header: Option<Bounds<Pixels>>,
+}
+
+/// How near a header column's edge a press resizes it (#53).
+const HEADER_EDGE_GRAB: Pixels = px(4.);
+
+/// A column of the table header in the last frame (#53): the parser
+/// column, and the x of its start and end (its rule).
+#[derive(Debug, Clone, Copy)]
+struct HeaderCol {
+    field: usize,
+    left: Pixels,
+    right: Pixels,
+    /// The last shown column (it has no rule to drag).
+    last: bool,
 }
 
 impl Layout {
@@ -532,6 +566,19 @@ enum MouseGrab {
     Overview,
     /// Dragging the frozen columns separator.
     Separator,
+    /// Table mode (#53): dragging a header column's edge, from `x0` when
+    /// it was `width0` wide.
+    HeaderResize {
+        field: usize,
+        x0: Pixels,
+        width0: usize,
+    },
+    /// Table mode: a header column pressed; dragged sideways, it moves.
+    HeaderMove {
+        field: usize,
+        x0: Pixels,
+        at: Pixels,
+    },
 }
 
 /// The block selection gestures (#51, owner's decision, following Sublime
@@ -644,6 +691,15 @@ pub struct LogView {
     /// Overview ticks, with the (filter generation, line count, height) they
     /// were computed for.
     overview: Option<((u64, usize, usize), Arc<Overview>)>,
+    /// Table mode (#53): the format and the columns.
+    table: Option<TableState>,
+    /// Table mode: the header's columns in the last frame.
+    header_cols: Vec<HeaderCol>,
+    /// Table mode: the header column right-clicked, for its menu.
+    header_menu: Option<usize>,
+    /// The header menus built, for tests.
+    #[cfg(test)]
+    header_menus: usize,
 }
 
 impl LogView {
@@ -691,6 +747,11 @@ impl LogView {
             digits: DigitsBuffer::new(),
             freeze: FrozenView::default(),
             overview: None,
+            table: None,
+            header_cols: Vec::new(),
+            header_menu: None,
+            #[cfg(test)]
+            header_menus: 0,
         }
     }
 
@@ -1241,11 +1302,30 @@ impl LogView {
         if log.line(line).is_none_or(|b| b.len() > MAX_HIGHLIGHT_LINE) {
             return;
         }
-        if let Some(cols) = find::match_columns(log, matcher, line).first() {
-            let last = cols.end.max(cols.start + 1) - 1;
-            self.viewport.reveal_col(last);
-            self.viewport.reveal_col(cols.start);
+        if let Some(cols) = find::match_columns(log, matcher, line).first().cloned() {
+            let row = self.cursor;
+            self.reveal_cols(row, cols, cx);
         }
+    }
+
+    /// Scrolls sideways to show line columns `cols` of view row `row`: in
+    /// table mode, where they are in the table (#53); not at all when they
+    /// are in a hidden column.
+    fn reveal_cols(&mut self, row: usize, cols: std::ops::Range<usize>, cx: &App) {
+        let cols = if self.table.is_some() {
+            let Some(shown) = self
+                .table_row_of(row, cx)
+                .and_then(|r| r.to_table(cols).into_iter().next())
+            else {
+                return;
+            };
+            shown
+        } else {
+            cols
+        };
+        let last = cols.end.max(cols.start + 1) - 1;
+        self.viewport.reveal_col(last);
+        self.viewport.reveal_col(cols.start);
     }
 
     #[cfg(test)]
@@ -1590,6 +1670,168 @@ impl LogView {
         cx.notify();
     }
 
+    /// Table mode (#53): draws the rows as a table of `table`'s columns;
+    /// `None` draws lines again.
+    pub fn set_table(&mut self, table: Option<TableState>, cx: &mut Context<Self>) {
+        let mut table = table;
+        let same = match (&self.table, table.as_mut()) {
+            (None, None) => return,
+            (Some(old), Some(new)) => {
+                new.keep_grown(old);
+                old.format().id == new.format().id
+            }
+            _ => false,
+        };
+        let was = self.table.is_some();
+        self.table = table;
+        self.header_cols.clear();
+        if was && self.table.is_none() {
+            // The frozen columns of lines again.
+            self.set_freeze(self.freeze, cx);
+        }
+        // Another format, or lines again: columns differ, so scroll back to
+        // the start. The same format keeps its place.
+        if !same {
+            self.viewport.set_left(0);
+        }
+        self.viewport.reset_max_cols_keeping_left();
+        cx.notify();
+    }
+
+    pub fn table(&self) -> Option<&TableState> {
+        self.table.as_ref()
+    }
+
+    /// A character's width as drawn.
+    #[cfg(test)]
+    pub fn char_width_for_test(&self) -> Pixels {
+        self.layout.map_or(px(0.), |l| l.char_width)
+    }
+
+    /// The header's columns as drawn: (field, left, right), and the
+    /// header's middle y.
+    #[cfg(test)]
+    pub fn header_for_test(&self) -> (Vec<(usize, Pixels, Pixels)>, Pixels) {
+        let cols = self
+            .header_cols
+            .iter()
+            .map(|c| (c.field, c.left, c.right))
+            .collect();
+        let y = self
+            .layout
+            .and_then(|l| l.header)
+            .map_or(px(0.), |h| h.center().y);
+        (cols, y)
+    }
+
+    #[cfg(test)]
+    pub fn header_menus_for_test(&self) -> usize {
+        self.header_menus
+    }
+
+    #[cfg(test)]
+    pub fn set_left_for_test(&mut self, left: usize) {
+        self.viewport.grow_max_cols(left + 1000);
+        self.viewport.set_left(left);
+    }
+
+    /// Changes the table's columns (the Table Columns dialog).
+    pub fn update_table(&mut self, f: impl FnOnce(&mut TableState), cx: &mut Context<Self>) {
+        if let Some(t) = self.table.as_mut() {
+            f(t);
+            self.viewport.reset_max_cols_keeping_left();
+            cx.notify();
+        }
+    }
+
+    /// The column layout to keep for the table's format.
+    pub fn table_layout(&self) -> Option<kloggr_core::format::Layout> {
+        self.table.as_ref().map(TableState::layout)
+    }
+
+    /// Table mode (#53): view row `row` as a table row.
+    fn table_row_of(&self, row: usize, cx: &App) -> Option<table_rows::TableRow> {
+        let t = self.table.as_ref()?;
+        let log = self.log.as_ref()?;
+        let bytes = self.line_of(row, cx).and_then(|l| log.text_line(l))?;
+        Some(t.row_once(log, &bytes))
+    }
+
+    /// The header column at `x`, and whether `x` is on its right edge.
+    fn header_col_at(&self, x: Pixels) -> Option<(HeaderCol, bool)> {
+        if let Some(c) = self
+            .header_cols
+            .iter()
+            .find(|c| !c.last && (x - c.right).abs() <= HEADER_EDGE_GRAB)
+        {
+            return Some((*c, true));
+        }
+        self.header_cols
+            .iter()
+            .find(|c| x >= c.left && (x < c.right || c.last))
+            .map(|c| (*c, false))
+    }
+
+    /// Where a header column dropped at `x` goes: the x of the edge it
+    /// would be drawn at, and the column it goes before (`None`: the end).
+    fn header_drop(&self, x: Pixels) -> Option<(Pixels, Option<usize>)> {
+        let cols = &self.header_cols;
+        let i = cols
+            .iter()
+            .position(|c| x < c.right || c.last)
+            .unwrap_or(cols.len().checked_sub(1)?);
+        let c = cols[i];
+        if x < (c.left + c.right) / 2. || c.last && x < c.left + (c.right - c.left).min(px(80.)) {
+            Some((c.left, Some(c.field)))
+        } else {
+            Some((c.right, cols.get(i + 1).map(|n| n.field)))
+        }
+    }
+
+    /// A press on the table header: on a column's edge it resizes the
+    /// column, elsewhere a drag moves it.
+    fn header_mouse_down(&mut self, at: Point<Pixels>, click_count: usize, cx: &mut Context<Self>) {
+        let Some((col, edge)) = self.header_col_at(at.x) else {
+            return;
+        };
+        if edge && click_count == 2 {
+            // Double-click on an edge: fit the column to its values.
+            self.header_op(col.field, false, cx);
+        } else if edge {
+            let width0 = self.table.as_ref().map_or(0, |t| t.width(col.field));
+            self.grab = Some(MouseGrab::HeaderResize {
+                field: col.field,
+                x0: at.x,
+                width0,
+            });
+        } else {
+            self.grab = Some(MouseGrab::HeaderMove {
+                field: col.field,
+                x0: at.x,
+                at: at.x,
+            });
+        }
+    }
+
+    /// The header menu's "Hide column", "Fit width".
+    fn header_op(&mut self, field: usize, hide: bool, cx: &mut Context<Self>) {
+        let log = self.log.clone();
+        let Some(t) = self.table.as_mut() else { return };
+        let changed = if hide {
+            t.set_hidden(field, true)
+        } else if let Some(log) = log {
+            t.fit(field, &log);
+            true
+        } else {
+            false
+        };
+        if changed {
+            self.viewport.reset_max_cols_keeping_left();
+            cx.emit(LogViewEvent::TableChanged);
+            cx.notify();
+        }
+    }
+
     /// Context menu "Freeze columns".
     fn toggle_freeze(&mut self, cx: &mut Context<Self>) {
         let freeze = FrozenView {
@@ -1757,8 +1999,7 @@ impl LogView {
         let last = found.cols.end.max(found.cols.start + 1) - 1;
         self.select(Selection::portion(found.row, found.cols.start, last), cx);
         self.viewport.reveal_line(found.row);
-        self.viewport.reveal_col(last);
-        self.viewport.reveal_col(found.cols.start);
+        self.reveal_cols(found.row, found.cols.clone(), cx);
         self.check_follow(cx);
         cx.notify();
     }
@@ -1858,6 +2099,17 @@ impl LogView {
 
     /// A digit key: adds it to the number being typed, or, for a lone `0`,
     /// scrolls to the start of the line (klogg: `keyPressEvent`).
+    /// Escape while a header column is dragged puts it back (#53).
+    fn on_capture_key_down(&mut self, event: &gpui::KeyDownEvent, cx: &mut Context<Self>) {
+        if event.keystroke.key == "escape"
+            && matches!(self.grab, Some(MouseGrab::HeaderMove { .. }))
+        {
+            self.grab = None;
+            cx.stop_propagation();
+            cx.notify();
+        }
+    }
+
     fn on_key_down(&mut self, event: &gpui::KeyDownEvent, cx: &mut Context<Self>) {
         let keystroke = &event.keystroke;
         let mut chars = keystroke.key.chars();
@@ -2068,11 +2320,16 @@ impl LogView {
     /// Widest of `rows`, in display columns (expanded).
     fn rows_width(&self, rows: std::ops::Range<usize>, cx: &App) -> usize {
         let Some(log) = &self.log else { return 0 };
-        rows.filter_map(|r| self.line_of(r, cx))
-            .filter_map(|l| log.line_text(l))
-            .map(|l| text::columns(&l))
-            .max()
-            .unwrap_or(0)
+        rows.filter_map(|r| {
+            let cols = text::columns(&log.line_text(self.line_of(r, cx)?)?);
+            // Table mode (#53): the row's width in the table.
+            Some(match &self.table {
+                Some(_) => self.table_row_of(r, cx)?.table_cols(cols),
+                None => cols,
+            })
+        })
+        .max()
+        .unwrap_or(0)
     }
 
     fn selection_width(&self, cx: &App) -> usize {
@@ -2130,10 +2387,13 @@ impl LogView {
         let cols = ((at.x - layout.text.left()) / layout.char_width).max(0.0) as usize;
         let line = line.min(last);
         let cols = self.logical_screen_col(line, &self.viewport, cols, cx);
-        Some(Position {
-            line,
-            col: self.viewport.file_col(cols),
-        })
+        let col = self.viewport.file_col(cols);
+        // Table mode (#53): the table column's column in the line.
+        let col = match self.table_row_of(line, cx) {
+            Some(t) => t.to_line(col),
+            None => col,
+        };
+        Some(Position { line, col })
     }
 
     /// The logical screen column of `row` drawn at screen column `visual`,
@@ -2146,7 +2406,10 @@ impl LogView {
         let Some(bytes) = self.line_of(row, cx).and_then(|l| log.text_line(l)) else {
             return visual;
         };
-        let (shown, _) = screen_text(log, &bytes, vp);
+        let (shown, _) = match self.table.as_ref().map(|t| t.row_once(log, &bytes)) {
+            Some(t) => screen_text_by(vp, |from, n| t.window(log.encoding(), &bytes, from, n)),
+            None => screen_text(log, &bytes, vp),
+        };
         let frozen = vp.frozen();
         text::VisualLine::new(&shown, &[frozen][..usize::from(frozen > 0)]).logical_column(visual)
     }
@@ -2164,7 +2427,9 @@ impl LogView {
         if event.button != MouseButton::Left && !layout.text.contains(&at) {
             return;
         }
-        if layout.overview.is_some_and(|o| o.contains(&at)) {
+        if event.button == MouseButton::Left && layout.header.is_some_and(|h| h.contains(&at)) {
+            self.header_mouse_down(at, event.click_count, cx);
+        } else if layout.overview.is_some_and(|o| o.contains(&at)) {
             self.grab = Some(MouseGrab::Overview);
             self.scroll_to_overview(at, &layout, cx);
         } else if layout.vtrack.contains(&at) {
@@ -2261,6 +2526,11 @@ impl LogView {
         let at = event.position;
         window.focus(&self.focus, cx);
         let Some(layout) = self.layout else { return };
+        self.header_menu = None;
+        if layout.header.is_some_and(|h| h.contains(&at)) {
+            self.header_menu = self.header_col_at(at.x).map(|(c, _)| c.field);
+            return;
+        }
         if !layout.text.contains(&at) {
             return;
         }
@@ -2410,6 +2680,22 @@ impl LogView {
                 }
             }
             MouseGrab::Overview => self.scroll_to_overview(at, &layout, cx),
+            MouseGrab::HeaderResize { field, x0, width0 } => {
+                let (field, x0, width0) = (*field, *x0, *width0);
+                let cols = ((at.x - x0) / layout.char_width).round() as isize;
+                let width = width0.saturating_add_signed(cols);
+                if let Some(t) = self.table.as_mut()
+                    && t.width(field) != width.max(table_rows::MIN_WIDTH)
+                {
+                    t.set_width(field, width);
+                    self.viewport.reset_max_cols_keeping_left();
+                    cx.notify();
+                }
+            }
+            MouseGrab::HeaderMove { at: now, .. } => {
+                *now = at.x;
+                cx.notify();
+            }
             MouseGrab::Separator => {
                 // klogg: the nearest column boundary, leaving some columns
                 // to scroll.
@@ -2556,6 +2842,27 @@ impl LogView {
                 }
             }
             Some(MouseGrab::Separator) => cx.emit(LogViewEvent::FreezeChanged(self.freeze)),
+            // A press on an edge with no drag changes nothing.
+            Some(MouseGrab::HeaderResize { field, width0, .. }) => {
+                if self
+                    .table
+                    .as_ref()
+                    .is_some_and(|t| t.width(field) != width0)
+                {
+                    cx.emit(LogViewEvent::TableChanged);
+                }
+            }
+            Some(MouseGrab::HeaderMove { field, x0, .. }) => {
+                let x = event.position.x;
+                if (x - x0).abs() > HEADER_EDGE_GRAB
+                    && let Some((_, before)) = self.header_drop(x)
+                    && let Some(t) = self.table.as_mut()
+                    && t.move_column(field, before)
+                {
+                    self.viewport.reset_max_cols_keeping_left();
+                    cx.emit(LogViewEvent::TableChanged);
+                }
+            }
             _ => {}
         }
         cx.notify();
@@ -2781,6 +3088,7 @@ impl Render for LogView {
                     cx.emit(LogViewEvent::ClearBefore(line));
                 }
             }))
+            .capture_key_down(cx.listener(|v, event, _, cx| v.on_capture_key_down(event, cx)))
             .on_key_down(cx.listener(|v, event, _, cx| v.on_key_down(event, cx)))
             .flex()
             .flex_col()
@@ -2814,6 +3122,16 @@ impl LogView {
         window: &mut Window,
         cx: &mut Context<PopupMenu>,
     ) -> PopupMenu {
+        // Table mode (#53): a right click on the header.
+        if let Some(field) = view.update(cx, |v, _| {
+            #[cfg(test)]
+            {
+                v.header_menus += usize::from(v.header_menu.is_some());
+            }
+            v.header_menu.take()
+        }) {
+            return Self::header_context_menu(view, field, menu, cx);
+        }
         let this = view.read(cx);
         let text = this.label_text(cx).filter(|t| !t.is_empty());
         let current = text.as_deref().and_then(|t| this.color_labels.label_of(t));
@@ -2985,6 +3303,63 @@ impl LogView {
 }
 
 impl LogView {
+    /// Table mode's header menu (#53), for column `field`.
+    fn header_context_menu(
+        view: &Entity<Self>,
+        field: usize,
+        menu: PopupMenu,
+        cx: &mut Context<PopupMenu>,
+    ) -> PopupMenu {
+        let Some(t) = view.read(cx).table() else {
+            return menu;
+        };
+        let name = t.names().get(field).copied().unwrap_or("").to_owned();
+        let shown = t.order().iter().filter(|o| !o.1).count();
+        let default_layout = t.is_default_layout();
+        let weak = view.downgrade();
+        let on = move |f: fn(&mut LogView, &mut Context<LogView>)| {
+            let weak = weak.clone();
+            move |_: &gpui::ClickEvent, _: &mut Window, cx: &mut App| {
+                if let Some(v) = weak.upgrade() {
+                    v.update(cx, f);
+                }
+            }
+        };
+        let weak = view.downgrade();
+        let op = move |hide: bool| {
+            let weak = weak.clone();
+            move |_: &gpui::ClickEvent, _: &mut Window, cx: &mut App| {
+                if let Some(v) = weak.upgrade() {
+                    v.update(cx, |v, cx| v.header_op(field, hide, cx));
+                }
+            }
+        };
+        menu.item(
+            PopupMenuItem::new(tr!("Hide \"{name}\"", name = name.clone()))
+                .disabled(shown <= 1)
+                .on_click(op(true)),
+        )
+        .item(PopupMenuItem::new(tr!("Fit Width")).on_click(op(false)))
+        .separator()
+        .item(
+            PopupMenuItem::new(tr!("Table Columns…")).on_click(on(|_, cx| {
+                cx.emit(LogViewEvent::Table(TableRequest::Columns))
+            })),
+        )
+        .item(
+            PopupMenuItem::new(tr!("Edit Format…")).on_click(on(|_, cx| {
+                cx.emit(LogViewEvent::Table(TableRequest::EditFormat))
+            })),
+        )
+        .item(
+            PopupMenuItem::new(tr!("Reset Columns"))
+                .disabled(default_layout)
+                .on_click(on(|_, cx| {
+                    cx.emit(LogViewEvent::Table(TableRequest::ResetColumns))
+                })),
+        )
+    }
+
     /// The Highlighters submenu: Default, None, then the sets, checked when
     /// they colour the file (#39). Clicking a set toggles it and keeps the
     /// menu open, to choose several; Enter toggles it and closes the menu.
@@ -3143,6 +3518,9 @@ struct Row {
     hidden_label: Option<ShapedLine>,
     /// A separator is drawn under the row (#48).
     separator: bool,
+    /// Table mode (#53): the line split into cells, so the rules between
+    /// the columns are drawn across it.
+    cells: bool,
 }
 
 /// Thickness of a separator (#48).
@@ -3151,9 +3529,21 @@ const SEPARATOR_HEIGHT: Pixels = px(2.);
 /// How visible the text of context lines is (#14).
 const CONTEXT_OPACITY: f32 = 0.55;
 
+/// Table mode's header in a frame (#53).
+struct HeaderFrame {
+    bounds: Bounds<Pixels>,
+    /// The names, in pieces at their grid column.
+    text: Vec<(usize, ShapedLine)>,
+    /// x of the rules between columns.
+    rules: Vec<Pixels>,
+    /// While a column is dragged: where it would go.
+    drop: Option<Pixels>,
+}
+
 pub struct Frame {
     hitbox: Hitbox,
     layout: Layout,
+    header: Option<HeaderFrame>,
     gutter: Bounds<Pixels>,
     rows: Vec<Row>,
     focused: bool,
@@ -3246,7 +3636,15 @@ impl Element for LogElement {
                 BULLET_WIDTH + GUTTER_PAD
             };
             let highlight_matches = options.search.highlight_matches;
-            let text_wrap = options.view.text_wrap;
+            // Table mode (#53): no text wrap, a header above the rows.
+            let table_mode = view.table.is_some();
+            let text_wrap = options.view.text_wrap && !table_mode;
+            let rows_top = bounds.top()
+                + if table_mode {
+                    metrics.line_height
+                } else {
+                    px(0.)
+                };
             let show_overview = options.view.overview;
             let with_overview = show_overview && !view.filtered && view.filter.is_some();
             let text_left = bounds.left() + gutter_width + GUTTER_PAD / 2.;
@@ -3274,12 +3672,10 @@ impl Element for LogElement {
             });
             // Whole rows only: what is left, less than a row, stays blank
             // above the scrollbar (klogg draws a cut row there).
-            let rows = ((bottom - bounds.top()) / metrics.line_height)
-                .floor()
-                .max(0.);
+            let rows = ((bottom - rows_top) / metrics.line_height).floor().max(0.);
             let text_bounds = Bounds::from_corners(
-                point(text_left, bounds.top()),
-                point(text_right, bounds.top() + metrics.line_height * rows),
+                point(text_left, rows_top),
+                point(text_right, rows_top + metrics.line_height * rows),
             );
             let rows = f64::from(rows);
             view.wrapping = text_wrap;
@@ -3318,6 +3714,46 @@ impl Element for LogElement {
             }
             if view.following {
                 view.viewport.set_top(f64::MAX);
+            }
+            // Table mode: fitted columns grow to the values drawn, and the
+            // first column is frozen when columns are.
+            let mut table_columns: Vec<TableColumn> = Vec::new();
+            if let (Some(log), true) = (view.log.clone(), table_mode) {
+                let lines: Vec<usize> = view
+                    .viewport
+                    .visible_lines()
+                    .filter_map(|r| view.line_of(r, cx))
+                    .collect();
+                let mut grew = false;
+                if let Some(t) = view.table.as_mut() {
+                    for line in lines {
+                        if let Some(bytes) = log.text_line(line) {
+                            grew |= t.grow(&log, &bytes);
+                        }
+                    }
+                    table_columns = t.columns();
+                }
+                if grew {
+                    view.viewport.reset_max_cols_keeping_left();
+                }
+                let starts = table_rows::column_starts(&table_columns);
+                // The time column stays in place when it comes first (#53,
+                // the owner: "the gutter plus the first column"); Frozen
+                // columns keeps whichever column is first.
+                let time_first = table_columns.first().is_some_and(|c| {
+                    view.table.as_ref().is_some_and(|t| {
+                        t.parser()
+                            .columns()
+                            .get(c.field)
+                            .is_some_and(|c| c.kind == kloggr_core::format::Kind::Time)
+                    })
+                });
+                let frozen = if (view.freeze.enabled || time_first) && table_columns.len() > 1 {
+                    starts[1]
+                } else {
+                    0
+                };
+                view.viewport.set_freeze(frozen);
             }
 
             // Visible rows: decode and shape only the visible columns.
@@ -3441,7 +3877,26 @@ impl Element for LogElement {
                     // klogg: lines outside the search limits are drawn in
                     // the disabled text colour, without highlighters.
                     let outside = !view.search_limits.contains(&line);
-                    let (shown_text, seen) = screen_text(&log, &bytes, &vp);
+                    // Table mode: the line's columns drawn as cells.
+                    let trow = if table_mode && part == 0 {
+                        view.table
+                            .as_mut()
+                            .map(|t| t.row(&log, &bytes, &table_columns))
+                    } else {
+                        None
+                    };
+                    let map = |r: std::ops::Range<usize>| -> Vec<std::ops::Range<usize>> {
+                        match &trow {
+                            Some(t) => t.to_table(r),
+                            None => vec![r],
+                        }
+                    };
+                    let (shown_text, seen) = match &trow {
+                        Some(t) => {
+                            screen_text_by(&vp, |from, n| t.window(log.encoding(), &bytes, from, n))
+                        }
+                        None => screen_text(&log, &bytes, &vp),
+                    };
                     if !text_wrap {
                         view.viewport.grow_max_cols(seen);
                     }
@@ -3450,13 +3905,19 @@ impl Element for LogElement {
                     } else {
                         view.selection
                             .portion_of(row)
-                            .map(|cols| vp.screen_ranges(*cols.start()..*cols.end() + 1))
+                            .map(|cols| {
+                                map(*cols.start()..*cols.end() + 1)
+                                    .into_iter()
+                                    .flat_map(|c| vp.screen_ranges(c))
+                                    .collect()
+                            })
                             .unwrap_or_default()
                     };
                     // Visible columns of a matcher's matches in the line.
                     let visible_matches = |m: &Matcher| -> Vec<(usize, usize)> {
                         find::match_columns(&log, m, line)
                             .into_iter()
+                            .flat_map(&map)
                             .flat_map(|c| vp.screen_ranges(c))
                             .collect()
                     };
@@ -3477,7 +3938,7 @@ impl Element for LogElement {
                         && !outside
                         && !view.selection.is_line_selected(row)
                     {
-                        colored_columns(&log, line, &highlighters, &labels, ansi, &vp)
+                        colored_columns(&log, line, &highlighters, &labels, ansi, &vp, &map)
                     } else {
                         (None, Vec::new())
                     };
@@ -3578,7 +4039,7 @@ impl Element for LogElement {
                         colored: spans
                             .iter()
                             .filter_map(|(from, to, c)| Some((*from, *to, hsla(c.back?))))
-                            .chain(note_ranges(&view.notes, line, &vp, note_bg))
+                            .chain(note_ranges(&view.notes, line, &vp, note_bg, &map))
                             .flat_map(|(from, to, c)| {
                                 visual
                                     .visual_ranges(from, to)
@@ -3594,9 +4055,85 @@ impl Element for LogElement {
                         gap,
                         hidden_label,
                         separator,
+                        cells: trow.as_ref().is_some_and(|t| t.split),
                     });
                 }
             }
+
+            // Table mode: the header, and the columns' edges for the mouse.
+            let header_bounds = table_mode
+                .then(|| Bounds::from_corners(bounds.origin, point(text_right, rows_top)));
+            let header = header_bounds.and_then(|hb| {
+                let t = view.table.as_ref()?;
+                let vp = view.viewport;
+                let names = t.header(&table_columns);
+                let (shown, _) = screen_text_by(&vp, |from, n| {
+                    text::window(kloggr_core::Encoding::UTF_8, names.as_bytes(), from, n)
+                });
+                let pieces = text::grid_segments(&shown)
+                    .into_iter()
+                    .map(|(col, bytes)| {
+                        (
+                            col,
+                            metrics.shape(window, shown[bytes].to_owned().into(), fg),
+                        )
+                    })
+                    .collect();
+                let (frozen, left) = (vp.frozen(), vp.left());
+                let screen = |t: usize| -> Option<usize> {
+                    if t < frozen {
+                        Some(t)
+                    } else if t >= frozen + left {
+                        Some(t - left)
+                    } else {
+                        None
+                    }
+                };
+                let x_of = |col: f32| text_left + metrics.char_width * col;
+                let starts = table_rows::column_starts(&table_columns);
+                let n = table_columns.len();
+                let mut rules = Vec::new();
+                view.header_cols.clear();
+                for (i, c) in table_columns.iter().enumerate() {
+                    let last = i + 1 == n;
+                    let right = if last {
+                        text_right
+                    } else {
+                        // The middle of the gap after the cell.
+                        match screen(starts[i] + c.width + 1) {
+                            Some(col) => x_of(col as f32 + 0.5),
+                            None => continue,
+                        }
+                    };
+                    let left_x = screen(starts[i]).map_or(x_of(frozen as f32), |c| x_of(c as f32));
+                    if left_x >= text_right {
+                        break;
+                    }
+                    if !last && right < text_right {
+                        rules.push(right);
+                    }
+                    view.header_cols.push(HeaderCol {
+                        field: c.field,
+                        left: left_x,
+                        right: right.min(text_right),
+                        last,
+                    });
+                }
+                let drop = match view.grab {
+                    Some(MouseGrab::HeaderMove { x0, at, .. })
+                        if (at - x0).abs() > HEADER_EDGE_GRAB =>
+                    {
+                        view.header_drop(at).map(|(x, _)| x)
+                    }
+                    _ => None,
+                };
+                Some(HeaderFrame {
+                    bounds: hb,
+                    text: pieces,
+                    rules,
+                    drop,
+                })
+            });
 
             // Scrollbars: tracks on the right and bottom, thumbs sized by the
             // visible fraction.
@@ -3659,8 +4196,9 @@ impl Element for LogElement {
                 hthumb,
                 overview: overview_bounds,
                 // klogg: no frozen columns with text wrap.
-                separator: (view.freeze.enabled && !text_wrap)
+                separator: (view.freeze.enabled && !text_wrap && !table_mode)
                     .then(|| text_bounds.left() + metrics.char_width * vp.frozen()),
+                header: header_bounds,
             };
             view.layout = Some(layout);
             let overview = overview_bounds.and_then(|bar| {
@@ -3701,6 +4239,7 @@ impl Element for LogElement {
             Frame {
                 hitbox,
                 layout,
+                header,
                 gutter,
                 rows: out,
                 focused,
@@ -3883,6 +4422,72 @@ impl Element for LogElement {
             },
         );
 
+        // Table mode (#53): the header, and rules between the columns.
+        if let Some(h) = &frame.header {
+            window.paint_quad(fill(
+                Bounds::from_corners(
+                    point(bounds.left(), h.bounds.top()),
+                    point(layout.text.right(), h.bounds.bottom()),
+                ),
+                gutter_bg,
+            ));
+            window.with_content_mask(
+                Some(gpui::ContentMask {
+                    bounds: Bounds::from_corners(
+                        point(layout.text.left(), h.bounds.top()),
+                        h.bounds.bottom_right(),
+                    ),
+                }),
+                |window| {
+                    for (col, piece) in &h.text {
+                        piece
+                            .paint(
+                                point(
+                                    layout.text.left() + layout.char_width * *col,
+                                    h.bounds.top(),
+                                ),
+                                lh,
+                                TextAlign::Left,
+                                None,
+                                window,
+                                cx,
+                            )
+                            .ok();
+                    }
+                },
+            );
+            window.paint_quad(fill(
+                Bounds::new(
+                    point(bounds.left(), h.bounds.bottom() - px(1.)),
+                    size(layout.text.right() - bounds.left(), px(1.)),
+                ),
+                border,
+            ));
+            // Across the header and the rows that split (not the lines
+            // drawn whole, like stack traces).
+            let spans = std::iter::once((h.bounds.top(), h.bounds.size.height)).chain(
+                frame
+                    .rows
+                    .iter()
+                    .filter(|r| r.cells && r.y < layout.text.bottom())
+                    .map(|r| (r.y, lh.min(layout.text.bottom() - r.y))),
+            );
+            for (y, height) in spans {
+                for &x in &h.rules {
+                    window.paint_quad(fill(Bounds::new(point(x, y), size(px(1.), height)), border));
+                }
+            }
+            if let Some(x) = h.drop {
+                window.paint_quad(fill(
+                    Bounds::new(
+                        point(x - px(1.), h.bounds.top()),
+                        size(px(2.), layout.text.bottom() - h.bounds.top()),
+                    ),
+                    cx.theme().primary,
+                ));
+            }
+        }
+
         // klogg draws the frozen part and the scrolled part side by side;
         // a line marks where scrolling starts.
         if let Some(x) = layout.separator {
@@ -3906,9 +4511,17 @@ impl Element for LogElement {
 
         if frame.hitbox.is_hovered(window) {
             let over_text = window.mouse_position();
+            let view = self.view.read(cx);
+            let on_edge = layout.header.is_some_and(|h| h.contains(&over_text))
+                && view
+                    .header_col_at(over_text.x)
+                    .is_some_and(|(_, edge)| edge);
             let style = if layout.over_separator(over_text)
-                || matches!(self.view.read(cx).grab, Some(MouseGrab::Separator))
-            {
+                || on_edge
+                || matches!(
+                    view.grab,
+                    Some(MouseGrab::Separator | MouseGrab::HeaderResize { .. })
+                ) {
                 CursorStyle::ResizeLeftRight
             } else if layout.text.contains(&over_text) {
                 CursorStyle::IBeam
@@ -3970,6 +4583,7 @@ fn note_ranges(
     line: usize,
     vp: &Viewport,
     back: Hsla,
+    map: &dyn Fn(std::ops::Range<usize>) -> Vec<std::ops::Range<usize>>,
 ) -> Vec<(usize, usize, Hsla)> {
     notes
         .iter()
@@ -3977,7 +4591,10 @@ fn note_ranges(
         .flat_map(|n| {
             let back = if n.selected { back.opacity(2.) } else { back };
             let ranges = match &n.cols {
-                Some(c) => vp.screen_ranges(c.clone()),
+                Some(c) => map(c.clone())
+                    .into_iter()
+                    .flat_map(|c| vp.screen_ranges(c))
+                    .collect(),
                 None => vec![(0, vp.cols() + 1)],
             };
             ranges.into_iter().map(move |(from, to)| (from, to, back))
@@ -3992,6 +4609,7 @@ fn colored_columns(
     labels: &CompiledSet,
     ansi: Option<AnsiColors>,
     vp: &Viewport,
+    map: &dyn Fn(std::ops::Range<usize>) -> Vec<std::ops::Range<usize>>,
 ) -> (Option<Colors>, Vec<(usize, usize, Colors)>) {
     let Some(text) = log.line_text(line) else {
         return (None, Vec::new());
@@ -4012,8 +4630,9 @@ fn colored_columns(
         .into_vec()
         .into_iter()
         .flat_map(|s| {
-            vp.screen_ranges(s.range)
+            map(s.range)
                 .into_iter()
+                .flat_map(|c| vp.screen_ranges(c))
                 .map(move |(from, to)| (from, to, s.colors))
         })
         .collect();
@@ -4043,16 +4662,25 @@ fn needs_hscrollbar(vp: &Viewport, cols: usize, text_wrap: bool) -> bool {
 }
 
 fn screen_text(log: &LogFile, bytes: &[u8], vp: &Viewport) -> (String, usize) {
+    screen_text_by(vp, |from, n| text::window(log.encoding(), bytes, from, n))
+}
+
+/// [`screen_text`] with `window` giving columns `from..from + n` of the
+/// row (a line, or a table row, #53).
+fn screen_text_by(
+    vp: &Viewport,
+    window: impl Fn(usize, usize) -> text::DisplayWindow,
+) -> (String, usize) {
     let frozen = vp.frozen();
     let start = frozen + vp.left();
-    let scrolled = text::window(log.encoding(), bytes, start, vp.window_end() - start);
+    let scrolled = window(start, vp.window_end() - start);
     let seen = scrolled
         .total_cols
         .unwrap_or(start + text::columns(&scrolled.text) + 1);
     if frozen == 0 {
         return (scrolled.text, seen);
     }
-    let mut out = text::window(log.encoding(), bytes, 0, frozen).text;
+    let mut out = window(0, frozen).text;
     // A wide character cut by the separator would overlap the scrolled part.
     while text::columns(&out) > frozen {
         out.pop();
@@ -4280,7 +4908,7 @@ mod tests {
         vp.set_size(10, 5.0, 99);
         let ansi = Some(AnsiColors { dark: false });
         let empty = CompiledSet::default();
-        let (line, spans) = colored_columns(&log, 0, &empty, &empty, ansi, &vp);
+        let (line, spans) = colored_columns(&log, 0, &empty, &empty, ansi, &vp, &|r| vec![r]);
         assert_eq!(line, None);
         let red = to_color(AnsiColor::Basic(1), false);
         // The tab is 8 columns; "rev" is reversed: white on the text colour.
@@ -4293,7 +4921,7 @@ mod tests {
             ]
         );
         // Off: no colours.
-        let (_, spans) = colored_columns(&log, 0, &empty, &empty, None, &vp);
+        let (_, spans) = colored_columns(&log, 0, &empty, &empty, None, &vp, &|r| vec![r]);
         assert!(spans.is_empty());
         // A highlighter over a part wins there; a whole-line one replaces them.
         let mut set = HighlighterSet::new("s");
@@ -4307,10 +4935,10 @@ mod tests {
             ..Highlighter::default()
         });
         let (compiled, _) = CompiledSet::compile(&set.highlighters);
-        let (_, spans) = colored_columns(&log, 0, &compiled, &empty, ansi, &vp);
+        let (_, spans) = colored_columns(&log, 0, &compiled, &empty, ansi, &vp, &|r| vec![r]);
         let cols: Vec<_> = spans.iter().map(|s| (s.0, s.1)).collect();
         assert_eq!(cols, [(8, 9), (9, 11), (11, 13), (17, 20)]);
-        let (line, spans) = colored_columns(&log, 1, &compiled, &empty, ansi, &vp);
+        let (line, spans) = colored_columns(&log, 1, &compiled, &empty, ansi, &vp, &|r| vec![r]);
         assert!(line.is_some() && spans.is_empty());
     }
 
@@ -5289,21 +5917,53 @@ mod tests {
             v.set_freeze(freeze);
             v
         };
-        let (line, spans) = colored_columns(&log, 0, &compiled, &labels, None, &viewport(0, 99, 0));
+        let (line, spans) = colored_columns(
+            &log,
+            0,
+            &compiled,
+            &labels,
+            None,
+            &viewport(0, 99, 0),
+            &|r| vec![r],
+        );
         assert_eq!(line, None);
         let cols: Vec<_> = spans.iter().map(|s| (s.0, s.1)).collect();
         assert_eq!(cols, [(8, 13), (16, 17)]);
         assert_eq!(spans[1].2, styles[0].colors());
         // Scrolled to column 10, 4 columns wide.
-        let (_, spans) = colored_columns(&log, 0, &compiled, &labels, None, &viewport(10, 3, 0));
+        let (_, spans) = colored_columns(
+            &log,
+            0,
+            &compiled,
+            &labels,
+            None,
+            &viewport(10, 3, 0),
+            &|r| vec![r],
+        );
         let cols: Vec<_> = spans.iter().map(|s| (s.0, s.1)).collect();
         assert_eq!(cols, [(0, 3)]);
         // 6 frozen columns, scrolled by 2: file column 8 is screen column 6.
-        let (_, spans) = colored_columns(&log, 0, &compiled, &labels, None, &viewport(2, 20, 6));
+        let (_, spans) = colored_columns(
+            &log,
+            0,
+            &compiled,
+            &labels,
+            None,
+            &viewport(2, 20, 6),
+            &|r| vec![r],
+        );
         let cols: Vec<_> = spans.iter().map(|s| (s.0, s.1)).collect();
         assert_eq!(cols, [(6, 11), (14, 15)]);
         // A whole-line highlighter.
-        let (line, spans) = colored_columns(&log, 1, &compiled, &labels, None, &viewport(0, 99, 0));
+        let (line, spans) = colored_columns(
+            &log,
+            1,
+            &compiled,
+            &labels,
+            None,
+            &viewport(0, 99, 0),
+            &|r| vec![r],
+        );
         assert_eq!(line, Some(Highlighter::default().colors()));
         assert!(spans.is_empty());
     }

@@ -110,6 +110,8 @@ impl Results {
                     }
                     LogViewEvent::NoteClicked(id) => this.select_note(id, cx),
                     LogViewEvent::EditNote(id) => this.edit_note(id, window, cx),
+                    // The results views are never tables (#53).
+                    LogViewEvent::TableChanged | LogViewEvent::Table(_) => {}
                 },
             ),
             cx.observe(&filter, |_, _, cx| cx.notify()),
@@ -367,7 +369,8 @@ impl Crawler {
     /// the session keeps the searches it amounts to, not a link to its parent.
     pub(crate) fn search_within_results(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let text = self.input.read(cx).value().to_string();
-        if text.is_empty() || !self.can_search_within(cx) {
+        // No results in table mode (#53).
+        if text.is_empty() || !self.can_search_within(cx) || self.is_table_mode() {
             return;
         }
         let Some(parent) = self.last_pattern.clone() else {

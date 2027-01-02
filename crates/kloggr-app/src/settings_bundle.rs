@@ -1,6 +1,6 @@
 //! Tools > Export Settings… and Import Settings… (issue #76): kloggr's
-//! options with the shortcuts, highlighters and predefined filters (and,
-//! if asked, the search history) in one TOML file
+//! options with the shortcuts, highlighters, predefined filters and table
+//! formats (and, if asked, the search history) in one TOML file
 //! ([`kloggr_core::bundle`]).
 //!
 //! Tools > Import from klogg… (#133) shows the same import for klogg's own
@@ -13,6 +13,7 @@ use crate::dialogs::Role;
 use crate::highlighters::Highlighters;
 use crate::preferences::Preferences;
 use crate::saved_searches::{Close, SavedSearches};
+use crate::table::TableFormats;
 use crate::tr;
 use gpui::{
     App, AppContext, Context, EventEmitter, IntoElement, ParentElement, PathPromptOptions, Render,
@@ -96,11 +97,13 @@ impl BundleDialog {
     /// Writes the chosen parts of the current settings to `path`.
     pub(crate) fn export_to(&mut self, path: &Path, cx: &mut Context<Self>) -> bool {
         let searches = SavedSearches::get(cx);
+        let formats = TableFormats::formats(cx);
         let bundle = SettingsBundle::export(
             self.parts,
             Preferences::get(cx),
             &Highlighters::sets(cx),
             &searches,
+            &formats,
         );
         let written = bundle
             .to_toml()
@@ -123,12 +126,14 @@ impl BundleDialog {
         let mut options = Preferences::get(cx).clone();
         let mut sets = Highlighters::sets(cx);
         let mut searches = SavedSearches::get(cx);
+        let mut formats = TableFormats::formats(cx);
         let done = bundle.apply(
             self.parts,
             self.merge,
             &mut options,
             &mut sets,
             &mut searches,
+            &mut formats,
         );
         if done.options {
             Preferences::set(options, window, cx);
@@ -138,6 +143,9 @@ impl BundleDialog {
         }
         if done.filters.is_some() || done.history.is_some() {
             SavedSearches::update(cx, |s| *s = searches);
+        }
+        if done.formats.is_some() {
+            TableFormats::update(cx, |f| *f = formats);
         }
         Some(done)
     }
@@ -177,6 +185,9 @@ fn summary(done: Imported) -> SharedString {
     if let Some(n) = done.history {
         parts.push(tr!("{count} search(es) of the history", count = n));
     }
+    if let Some(n) = done.formats {
+        parts.push(tr!("{count} table format(s)", count = n));
+    }
     let list = parts
         .iter()
         .map(|p| p.as_ref())
@@ -195,6 +206,7 @@ impl Render for BundleDialog {
                     highlighters: true,
                     filters: true,
                     history: true,
+                    formats: true,
                 },
                 tr!("Export…"),
                 tr!("Save these settings in one file, to import them on another computer."),
@@ -233,18 +245,21 @@ impl Render for BundleDialog {
                     Highlighters::sets(cx).sets.len(),
                     searches.filters.len(),
                     searches.history.len(),
+                    TableFormats::formats(cx).formats.len(),
                 )
             }
             Mode::Import { bundle, .. } => (
                 bundle.highlighters.as_ref().map_or(0, |h| h.sets.len()),
                 bundle.filters.as_ref().map_or(0, Vec::len),
                 bundle.history.as_ref().map_or(0, Vec::len),
+                bundle.formats.as_ref().map_or(0, |f| f.formats.len()),
             ),
         };
         let chosen = p.options && available.options
             || p.highlighters && available.highlighters
             || p.filters && available.filters
-            || p.history && available.history;
+            || p.history && available.history
+            || p.formats && available.formats;
         self.can_ok = chosen;
         v_flex()
             .gap_3()
@@ -300,16 +315,25 @@ impl Render for BundleDialog {
                         p.history,
                         |p, v| p.history = v,
                         cx,
+                    ))
+                    .child(self.check(
+                        "bundle-formats",
+                        tr!(
+                            "Table formats and column layouts ({count})",
+                            count = counts.3
+                        ),
+                        available.formats,
+                        p.formats,
+                        |p, v| p.formats = v,
+                        cx,
                     )),
             )
             .children(importing.then(|| {
                 v_flex()
                     .gap_1()
-                    .child(
-                        div()
-                            .text_sm()
-                            .child(tr!("Highlighters, filters and history already here:")),
-                    )
+                    .child(div().text_sm().child(tr!(
+                        "Highlighters, filters, history and formats already here:"
+                    )))
                     .child(
                         RadioGroup::horizontal("bundle-merge")
                             .child(Radio::new("bundle-add").label(tr!("Add the new ones")))
@@ -605,7 +629,8 @@ mod tests {
             assert_eq!(names, ["Mine", "Errors"]);
             assert_eq!(
                 summary(done),
-                "Imported the options and shortcuts, 1 highlighter set(s), 1 predefined filter(s)"
+                "Imported the options and shortcuts, 1 highlighter set(s), \
+                 1 predefined filter(s), 0 table format(s)"
             );
         });
         std::fs::remove_dir_all(&dir).ok();

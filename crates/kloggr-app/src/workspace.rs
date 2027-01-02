@@ -867,6 +867,7 @@ impl Workspace {
         let view = &Preferences::get(cx).view;
         let no_tab = self.crawler().is_none();
         let following = self.crawler().is_some_and(|c| c.read(cx).is_following());
+        let table_mode = self.crawler().is_some_and(|c| c.read(cx).is_table_mode());
         let frozen = self
             .crawler()
             .map(|c| c.read(cx).frozen_columns(cx))
@@ -949,6 +950,10 @@ impl Workspace {
                 )
                 .checked(view.line_numbers_filtered),
                 MenuItem::separator(),
+                // #53.
+                MenuItem::action(tr!("Table Mode"), crate::table::ToggleTableMode)
+                    .checked(table_mode)
+                    .disabled(no_tab),
                 MenuItem::action(tr!("Text Wrap"), ToggleTextWrap).checked(view.text_wrap),
                 // #10.
                 MenuItem::action(tr!("Hide Matching Lines…"), crate::hide::HideMatchingLines)
@@ -995,6 +1000,10 @@ impl Workspace {
                         MenuItem::action(tr!("Scratchpad"), OpenScratchpad),
                         MenuItem::separator(),
                         MenuItem::action(tr!("Highlighters…"), EditHighlighters),
+                        // #53.
+                        MenuItem::action(tr!("Table Formats…"), crate::table::EditTableFormats),
+                        MenuItem::action(tr!("Table Columns…"), crate::table::TableColumns)
+                            .disabled(!table_mode),
                         MenuItem::submenu({
                             // The sets of the current file (#39).
                             let crawler = self.crawler().map(|c| c.read(cx));
@@ -2416,6 +2425,10 @@ impl Workspace {
     fn export_button(&self, cx: &App) -> Option<impl IntoElement + use<>> {
         let crawler = self.crawler().filter(|_| self.error.is_none())?;
         let c = crawler.read(cx);
+        // Table mode has no results (#53); its own export comes with PR 4.
+        if c.is_table_mode() {
+            return None;
+        }
         let view = c.filtered.clone();
         let empty = c.filter.read(cx).row_count() == 0;
         Some(
@@ -3674,6 +3687,20 @@ impl Render for Workspace {
             .on_action(cx.listener(|_, _: &EditPredefinedFilters, window, cx| {
                 crate::saved_searches::edit_filters(window, cx)
             }))
+            .on_action(
+                cx.listener(|this, _: &crate::table::EditTableFormats, window, cx| {
+                    // On the current tab's format, if it is in table mode.
+                    let crawler = this.crawler().cloned();
+                    let id = crawler.as_ref().and_then(|c| {
+                        c.read(cx)
+                            .main_view()
+                            .read(cx)
+                            .table()
+                            .map(|t| t.format().id.clone())
+                    });
+                    crate::table_dialogs::open_formats(id, crawler, window, cx)
+                }),
+            )
             .on_action(cx.listener(|_, _: &ToggleOverview, window, cx| {
                 toggle_view_option(|v| &mut v.overview, window, cx)
             }))
@@ -4963,6 +4990,43 @@ mod tests {
         cx.run_until_parked();
         assert!(!cx.update(|window, cx| window.has_active_dialog(cx)));
         assert_eq!(ws.read_with(cx, |ws, _| ws.tabs.len()), 1, "the tab stays");
+    }
+
+    #[gpui::test]
+    fn table_mode_menu(cx: &mut TestAppContext) {
+        let fx = Fixture::new("table-menu");
+        let path = fx.log("a.log", 3);
+        let (ws, cx) = workspace(cx, fx.config());
+        let item = |ws: &Entity<Workspace>, cx: &mut VisualTestContext| {
+            ws.read_with(cx, |ws, cx| {
+                let view = ws.menus(cx).into_iter().find(|m| m.name == "View").unwrap();
+                view.items.into_iter().find_map(|i| match i {
+                    MenuItem::Action {
+                        name,
+                        action,
+                        checked,
+                        disabled,
+                        ..
+                    } if name == "Table Mode" => {
+                        assert!(action.partial_eq(&crate::table::ToggleTableMode));
+                        Some((checked, disabled))
+                    }
+                    _ => None,
+                })
+            })
+        };
+        assert_eq!(item(&ws, cx), Some((false, true)), "no tab: disabled");
+        ws.update_in(cx, |ws, window, cx| ws.open(path.clone(), window, cx));
+        wait_indexed(&ws, cx);
+        assert_eq!(item(&ws, cx), Some((false, false)));
+        cx.dispatch_action(crate::table::ToggleTableMode);
+        cx.run_until_parked();
+        assert_eq!(item(&ws, cx), Some((true, false)), "checked");
+        assert!(cx.debug_bounds("export-result").is_none(), "no results");
+        cx.dispatch_action(crate::table::ToggleTableMode);
+        cx.run_until_parked();
+        assert_eq!(item(&ws, cx), Some((false, false)));
+        assert!(cx.debug_bounds("export-result").is_some());
     }
 
     #[gpui::test]

@@ -14,6 +14,7 @@
 //! klogg has no log formats or table mode (klogg#510).
 
 pub mod delimited;
+pub mod table;
 pub mod time;
 
 use std::ops::Range;
@@ -559,7 +560,7 @@ pub fn builtin() -> Vec<Format> {
         .collect()
 }
 
-const FORMATS_FILE: &str = "formats.toml";
+pub const FORMATS_FILE: &str = "formats.toml";
 /// The start of the built-in formats' ids.
 pub const BUILTIN_ID: &str = "builtin:";
 
@@ -727,10 +728,16 @@ impl Formats {
         settings::save_toml(self, dir, FORMATS_FILE)
     }
 
+    /// Whether this kloggr reads formats of this version.
+    pub fn known_version(&self) -> bool {
+        self.version <= FORMATS_VERSION
+    }
+
     /// Drops user formats posing as built-in ones, gives formats without
     /// an id one, and renames formats whose name is taken (by a built-in
-    /// format or an earlier one) with " (2)", " (3)", ….
-    fn sanitize(&mut self) {
+    /// format or an earlier one) with " (2)", " (3)", …; keeps one layout
+    /// per format. Done on load, and on formats from a settings bundle.
+    pub fn sanitize(&mut self) {
         self.version = FORMATS_VERSION;
         self.formats.retain(|f| !f.is_builtin());
         let mut taken: Vec<String> = builtin().into_iter().map(|b| b.name).collect();
@@ -826,6 +833,43 @@ impl Formats {
         }
     }
 
+    /// Adds `other`'s formats that aren't here (by id, or the same format
+    /// under the same name), with their layouts; this side's layouts of the
+    /// formats both have stay. Returns the count of formats added.
+    pub fn merge(&mut self, other: &Formats) -> usize {
+        let mut added = 0;
+        for f in &other.formats {
+            let known = self.formats.iter().any(|g| {
+                g.id == f.id
+                    || (g.name == f.name
+                        && Format {
+                            id: String::new(),
+                            ..g.clone()
+                        } == Format {
+                            id: String::new(),
+                            ..f.clone()
+                        })
+            });
+            if known || f.is_builtin() {
+                continue;
+            }
+            let id = self.add(f.clone());
+            if let Some(l) = other.layout(&f.id) {
+                self.set_layout(Layout {
+                    format: id,
+                    ..l.clone()
+                });
+            }
+            added += 1;
+        }
+        for l in &other.layouts {
+            if l.format.starts_with(BUILTIN_ID) && self.layout(&l.format).is_none() {
+                self.set_layout(l.clone());
+            }
+        }
+        added
+    }
+
     /// Deletes a user format and its layout.
     pub fn remove(&mut self, id: &str) -> bool {
         let before = self.formats.len();
@@ -898,10 +942,22 @@ pub fn export_text(formats: &[Format]) -> String {
     toml::to_string_pretty(&shared).expect("formats as TOML")
 }
 
+/// Why [`import_text`] found no formats.
+#[derive(Debug, thiserror::Error)]
+pub enum ImportError {
+    #[error("not a formats file: {0}")]
+    Parse(#[from] toml::de::Error),
+    #[error("made by a newer kloggr (formats version {0})")]
+    NewerVersion(u32),
+}
+
 /// The formats in `text` (from [`export_text`], or a `formats.toml`), each
-/// to be added with [`Formats::add`].
-pub fn import_text(text: &str) -> Result<Vec<Format>, toml::de::Error> {
+/// to be added with [`Formats::add`]. Text from a newer kloggr is refused.
+pub fn import_text(text: &str) -> Result<Vec<Format>, ImportError> {
     let f: Formats = toml::from_str(text)?;
+    if f.version > FORMATS_VERSION {
+        return Err(ImportError::NewerVersion(f.version));
+    }
     Ok(f.formats)
 }
 
@@ -1719,5 +1775,14 @@ format = "builtin:logback-log4j"
         let id = formats.add(back.into_iter().next().unwrap());
         assert_eq!(formats.by_id(&id).unwrap().name, "logback / log4j (2)");
         assert!(import_text("not toml [").is_err());
+        let newer = format!(
+            "version = {}\n{}",
+            FORMATS_VERSION + 1,
+            text.replace("version = 1\n", "")
+        );
+        assert!(
+            matches!(import_text(&newer), Err(ImportError::NewerVersion(_))),
+            "{newer}"
+        );
     }
 }

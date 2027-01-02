@@ -257,6 +257,7 @@ pub fn all() -> Vec<Shortcut> {
     all.extend(crate::notes::shortcuts());
     all.extend(crate::log_view::shortcuts());
     all.extend(crate::highlighters::shortcuts());
+    all.extend(crate::table::shortcuts());
     all
 }
 
@@ -396,6 +397,17 @@ mod tests {
                 .collect::<Vec<_>>()
                 .join(" "),
         )
+    }
+
+    /// View > Table Mode shows Ctrl+Shift+T (Cmd+Shift+T on macOS), the
+    /// owner's choice for #53.
+    #[test]
+    fn table_mode_menu_shows_ctrl_shift_t() {
+        let key = Keystroke::parse("secondary-shift-t").unwrap().unparse();
+        assert_eq!(
+            menu_key(default_bindings(all()), &crate::table::ToggleTableMode),
+            Some(key)
+        );
     }
 
     /// View > Reload shows F5, as the guide and klogg say, and Ctrl+R still

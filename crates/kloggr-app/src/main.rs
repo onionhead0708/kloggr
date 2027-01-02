@@ -33,6 +33,8 @@ mod scratchpad;
 mod settings_bundle;
 mod shortcuts;
 mod switcher;
+mod table;
+mod table_dialogs;
 mod update_check;
 mod watch_list;
 mod workspace;
@@ -191,6 +193,7 @@ fn main() {
         preferences::Preferences::apply_style(None, cx);
         highlighters::Highlighters::init(config_dir.clone(), cx);
         saved_searches::SavedSearches::init(config_dir.clone(), cx);
+        table::TableFormats::init(config_dir.clone(), cx);
         watch_list::WatchLists::init(config_dir.clone(), cx);
         // The watch list's notifications (#30): Windows needs the id, the
         // others show the name.

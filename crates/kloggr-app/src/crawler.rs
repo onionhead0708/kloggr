@@ -35,7 +35,9 @@ use crate::follow::{self, Watch};
 use crate::go_to_line::{self, GoToLine};
 use crate::highlighters::Highlighters;
 use crate::icons::{self, KloggrIcon, Lucide};
-use crate::log_view::{self, LabelOp, LimitOp, LineOp, LogView, LogViewEvent, SearchOp};
+use crate::log_view::{
+    self, LabelOp, LimitOp, LineOp, LogView, LogViewEvent, SearchOp, TableRequest,
+};
 use crate::preferences::Preferences;
 use crate::quick_find::{self, QuickFind, Target};
 use crate::results::Results;
@@ -438,6 +440,8 @@ pub struct Crawler {
     pub(crate) records_popup: Option<crate::records_toggle::RecordsPopup>,
     /// Hide matching lines (#10).
     pub(crate) hide: crate::hide::Hide,
+    /// Table mode (#53): on, with the format chosen (`None`: off).
+    pub(crate) table: Option<kloggr_core::settings::SavedTable>,
     pub(crate) _hide_subscription: Option<Subscription>,
     /// What the last search left out: the hide pattern, unless it searched
     /// hidden lines too.
@@ -649,8 +653,13 @@ impl Crawler {
                     }
                     LogViewEvent::NoteClicked(id) => this.select_note(id, cx),
                     LogViewEvent::EditNote(id) => this.edit_note(id, window, cx),
+                    LogViewEvent::TableChanged => this.save_table_layout(cx),
+                    &LogViewEvent::Table(request) => this.table_request(request, window, cx),
                 },
             ),
+            // Formats edited in Tools > Table Formats (#53), or a layout
+            // changed in another tab.
+            cx.observe_global::<crate::table::TableFormats>(|this, cx| this.apply_table(cx)),
             cx.subscribe(&notes, |this, _, event, cx| match event {
                 crate::notes::NotesEvent::Changed => this.show_notes(cx),
                 &crate::notes::NotesEvent::Reveal(line) => {
@@ -716,6 +725,7 @@ impl Crawler {
             records_press_closes: false,
             records_popup: None,
             hide: Default::default(),
+            table: None,
             _hide_subscription: None,
             searched_skipping: None,
             hidden_matches: 0,
@@ -833,7 +843,112 @@ impl Crawler {
         {
             self.set_encoding(self.encoding, cx);
         }
+        self.apply_table(cx);
         cx.notify();
+    }
+
+    /// Table mode is on (#53).
+    pub(crate) fn is_table_mode(&self) -> bool {
+        self.table.is_some()
+    }
+
+    /// View > Table Mode (#53).
+    pub(crate) fn set_table_mode(&mut self, on: bool, cx: &mut Context<Self>) {
+        if on == self.table.is_some() {
+            return;
+        }
+        self.table = on.then(Default::default);
+        self.apply_table(cx);
+        // No search in table mode until it filters the rows (PR 3): the
+        // search stops and its highlights go, and comes back after.
+        if on {
+            let pattern = self.last_pattern.take();
+            self.clear_search(cx);
+            self.last_pattern = pattern;
+        } else if let Some(pattern) = self.last_pattern.clone() {
+            self.run(pattern, cx);
+        }
+        cx.emit(CrawlerEvent::SessionChanged);
+        cx.emit(CrawlerEvent::Status);
+    }
+
+    /// Format ▾: the format with this id, or Auto (`None`).
+    pub(crate) fn set_table_format(&mut self, id: Option<String>, cx: &mut Context<Self>) {
+        let Some(t) = self.table.as_mut() else { return };
+        if t.format == id {
+            return;
+        }
+        t.format = id;
+        self.apply_table(cx);
+        cx.emit(CrawlerEvent::SessionChanged);
+    }
+
+    /// The table's format, columns and widths, from the file and the saved
+    /// formats (#53).
+    pub(crate) fn apply_table(&mut self, cx: &mut Context<Self>) {
+        // A format chosen in the session that is gone (deleted, or broken):
+        // Auto, and the Format menu says so.
+        if let Some(t) = self.table.as_mut()
+            && let Some(id) = &t.format
+        {
+            let parsers = crate::table::TableFormats::parsers(cx);
+            if !parsers.iter().any(|p| p.format().id == *id) {
+                t.format = None;
+            }
+        }
+        let state = match (&self.table, &self.log) {
+            (Some(t), Some(log)) => {
+                let parsers = crate::table::TableFormats::parsers(cx);
+                crate::table::choose(&parsers, log, t.format.as_deref()).map(|i| {
+                    let id = parsers[i].format().id.clone();
+                    let layout = crate::table::TableFormats::layout(cx, &id);
+                    let mut state =
+                        crate::table::TableState::new(parsers.clone(), i, layout.as_ref(), log);
+                    state.chosen = t.format.as_deref() == Some(id.as_str());
+                    state
+                })
+            }
+            _ => None,
+        };
+        self.main.update(cx, |v, cx| v.set_table(state, cx));
+        cx.notify();
+    }
+
+    /// Keeps the table's column layout for its format (#53).
+    pub(crate) fn save_table_layout(&mut self, cx: &mut Context<Self>) {
+        if let Some(layout) = self.main.read(cx).table_layout() {
+            crate::table::TableFormats::update(cx, |f| f.set_layout(layout));
+        }
+    }
+
+    /// Reset: the format's own columns (#53).
+    pub(crate) fn reset_table_layout(&mut self, cx: &mut Context<Self>) {
+        let id = self.main.read(cx).table().map(|t| t.format().id.clone());
+        if let Some(id) = id {
+            crate::table::TableFormats::update(cx, |f| f.reset_layout(&id));
+        }
+    }
+
+    fn table_request(
+        &mut self,
+        request: TableRequest,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // The dialogs read this crawler: open them once this update ends.
+        let this = cx.entity();
+        match request {
+            TableRequest::Columns => window.defer(cx, move |window, cx| {
+                crate::table_dialogs::open_columns(this, window, cx)
+            }),
+            TableRequest::EditFormat => {
+                let id = self.main.read(cx).table().map(|t| t.format().id.clone());
+                window.defer(cx, move |window, cx| {
+                    crate::table_dialogs::open_formats(id, Some(this), window, cx)
+                })
+            }
+            TableRequest::ResetColumns => self.reset_table_layout(cx),
+        }
     }
 
     /// Set search start / end, Clear search limits (klogg:
@@ -913,6 +1028,10 @@ impl Crawler {
 
     /// Space in a view (klogg: `exitView`): the other view gets the focus.
     pub(crate) fn exit_view(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // Table mode has no other view (#53).
+        if self.is_table_mode() {
+            return;
+        }
         let other = if self.filtered.focus_handle(cx).contains_focused(window, cx) {
             self.main.focus_handle(cx)
         } else {
@@ -957,6 +1076,8 @@ impl Crawler {
         if let Some(pattern) = self.last_pattern.clone() {
             self.run(pattern, cx);
         }
+        // The columns are measured on the text as decoded.
+        self.apply_table(cx);
         cx.emit(CrawlerEvent::Status);
     }
 
@@ -1008,6 +1129,7 @@ impl Crawler {
             part: self.saved_part(),
             watch_paused: !self.watch_this_file,
             hide: self.saved_hide(),
+            table: self.table.clone(),
         }
     }
 
@@ -1053,6 +1175,8 @@ impl Crawler {
         self.set_follow(context.follow, cx);
         self.watch_this_file = !context.watch_paused;
         self.set_saved_hide(context.hide, cx);
+        self.table = context.table;
+        self.apply_table(cx);
         self.set_highlighter_sets(context.highlighter_sets, cx);
         self.color_lines =
             ColorLines::from_pairs(context.color_lines.iter().map(|c| (c.line, c.color)));
@@ -1134,6 +1258,10 @@ impl Crawler {
     /// `replaceCurrentSearch`).
     pub fn start_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.close_suggestions(cx);
+        // Table mode (#53): Search is greyed until it filters the rows.
+        if self.is_table_mode() {
+            return;
+        }
         let text = self.input.read(cx).value().to_string();
         if text.is_empty() {
             self.clear_search(cx);
@@ -1162,7 +1290,7 @@ impl Crawler {
     /// other tabs.
     pub(crate) fn search_all_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let text = self.search_text(cx);
-        if text.is_empty() || !self.other_files {
+        if text.is_empty() || !self.other_files || self.is_table_mode() {
             return;
         }
         let search = AllFilesSearch {
@@ -1184,6 +1312,10 @@ impl Crawler {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // A tab in table mode has no results to add to (#53).
+        if self.is_table_mode() {
+            return;
+        }
         self.options = search.options;
         self.set_search_text(&search.text, window, cx);
         self.show_exclude = !search.without.is_empty();
@@ -1376,6 +1508,13 @@ impl Crawler {
         cx: &mut Context<Self>,
     ) {
         self.stop_search();
+        // Table mode: kept for when it is turned off (see `set_table_mode`).
+        if self.is_table_mode() {
+            self.set_search_highlight(None, cx);
+            self.last_pattern = Some(pattern);
+            cx.notify();
+            return;
+        }
         self.updating = update.is_some();
         let from = update.unwrap_or(0);
         if !self.updating {
@@ -2227,6 +2366,7 @@ impl Crawler {
 
     fn render_search_bar(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let o = self.options;
+        let table_mode = self.is_table_mode();
         let visibility = self.visibility(cx);
         let filtered_focus = self.filtered.focus_handle(cx);
         let pressed = icons::Pressed::of(cx);
@@ -2247,14 +2387,24 @@ impl Crawler {
         } else {
             Button::new("search")
                 .icon(KloggrIcon::Search)
-                .tooltip(tr!("Search (Enter)"))
+                .map(|b| {
+                    // Table mode (#53, the owner): greyed until the search
+                    // filters the rows, with the column filters.
+                    if table_mode {
+                        b.tooltip(tr!("Search in table mode comes with the filters"))
+                            .disabled(true)
+                    } else {
+                        b.tooltip(tr!("Search (Enter)"))
+                    }
+                })
                 .small()
                 .primary()
                 .on_click(cx.listener(|this, _, window, cx| this.start_search(window, cx)))
         };
         // The split Search button (#20, #11): its drop-down has the other
         // ways to search, joined to it with a thin line between the halves.
-        let action_button: gpui::AnyElement = if self.searching {
+        // Table mode: no other ways to search, which make results (#53).
+        let action_button: gpui::AnyElement = if self.searching || table_mode {
             action_button.into_any_element()
         } else {
             let no_text = self.search_text(cx).is_empty();
@@ -2287,7 +2437,7 @@ impl Crawler {
             .flex_none()
             .debug_selector(|| "search-split".into())
             .child(action_button)
-            .when(!self.searching, |d| {
+            .when(!self.searching && !table_mode, |d| {
                 d.child(
                     div()
                         .absolute()
@@ -2328,38 +2478,46 @@ impl Crawler {
             // klogg's order: what is shown, the options, the filters, the
             // pattern, clear, search and keep results; then kloggr's Exclude
             // and Follow (in klogg's toolbar).
-            .child(
-                Button::new("visibility")
-                    .label(crate::i18n::tr(visibility.label()))
-                    .tooltip(tr!("Lines shown below (v / shift-v)"))
-                    .small()
-                    .outline()
-                    // As wide as the longest label, so the buttons after it
-                    // don't move when it changes (klogg's combo box).
-                    .w(visibility_width)
-                    .dropdown_caret(true)
-                    .dropdown_menu(move |menu, _, _| {
-                        // Actions go to the filtered view, the pane they change;
-                        // the menu shows their 1/2/3 shortcuts.
-                        let item = |menu: PopupMenu, v: Visibility, action: Box<dyn Action>| {
-                            menu.menu_with_check(
-                                crate::i18n::tr(v.label()),
-                                v == visibility,
-                                action,
-                            )
-                        };
-                        let menu = menu.action_context(filtered_focus.clone());
-                        let menu = item(
-                            menu,
-                            Visibility::MarksAndMatches,
-                            Box::new(ShowMarksAndMatches),
-                        );
-                        let menu = item(menu, Visibility::Marks, Box::new(ShowMarks));
-                        item(menu, Visibility::Matches, Box::new(ShowMatches))
-                    }),
-            )
-            .child(self.context_fields(cx))
-            .child(self.records_toggle(pressed, cx))
+            .when(!table_mode, |bar| {
+                bar.child(
+                    div().debug_selector(|| "search-bar-lines".into()).child(
+                        Button::new("visibility")
+                            .label(crate::i18n::tr(visibility.label()))
+                            .tooltip(tr!("Lines shown below (v / shift-v)"))
+                            .small()
+                            .outline()
+                            // As wide as the longest label, so the buttons after it
+                            // don't move when it changes (klogg's combo box).
+                            .w(visibility_width)
+                            .dropdown_caret(true)
+                            .dropdown_menu(move |menu, _, _| {
+                                // Actions go to the filtered view, the pane they change;
+                                // the menu shows their 1/2/3 shortcuts.
+                                let item =
+                                    |menu: PopupMenu, v: Visibility, action: Box<dyn Action>| {
+                                        menu.menu_with_check(
+                                            crate::i18n::tr(v.label()),
+                                            v == visibility,
+                                            action,
+                                        )
+                                    };
+                                let menu = menu.action_context(filtered_focus.clone());
+                                let menu = item(
+                                    menu,
+                                    Visibility::MarksAndMatches,
+                                    Box::new(ShowMarksAndMatches),
+                                );
+                                let menu = item(menu, Visibility::Marks, Box::new(ShowMarks));
+                                item(menu, Visibility::Matches, Box::new(ShowMatches))
+                            }),
+                    ),
+                )
+            })
+            // Table mode (#53): no results view, so none of its choices.
+            .when(!table_mode, |bar| {
+                bar.child(self.context_fields(cx))
+                    .child(self.records_toggle(pressed, cx))
+            })
             .child(
                 option(
                     "match-case",
@@ -2468,22 +2626,26 @@ impl Crawler {
                     .children(self.render_suggestions(cx)),
             )
             .child(action_button)
-            .child(
-                option(
-                    "keep-results",
-                    Lucide::Pin.into(),
-                    crate::shortcuts::with_keys(
-                        tr!("Keep these results and show the next search in a new tab"),
-                        "crawler.enable_keep_results",
-                        cx,
+            .when(!table_mode, |bar| {
+                bar.child(
+                    div().debug_selector(|| "search-bar-results".into()).child(
+                        option(
+                            "keep-results",
+                            Lucide::Pin.into(),
+                            crate::shortcuts::with_keys(
+                                tr!("Keep these results and show the next search in a new tab"),
+                                "crawler.enable_keep_results",
+                                cx,
+                            ),
+                            self.keep_results,
+                        )
+                        .on_click(cx.listener(|this, on: &bool, _, cx| {
+                            this.keep_results = *on;
+                            cx.notify();
+                        })),
                     ),
-                    self.keep_results,
                 )
-                .on_click(cx.listener(|this, on: &bool, _, cx| {
-                    this.keep_results = *on;
-                    cx.notify();
-                })),
-            )
+            })
             .child(
                 option(
                     "show-exclude",
@@ -2511,54 +2673,233 @@ impl Crawler {
                 )
                 .on_click(cx.listener(|this, on: &bool, _, cx| this.set_follow(*on, cx))),
             )
-            // kloggr: separators (#48).
-            .child(
-                Button::new("insert-separator")
-                    .icon(Lucide::BetweenHorizontalEnd)
-                    .tooltip(crate::shortcuts::with_keys(
-                        tr!("Add a separator under the last line"),
-                        "crawler.insert_separator",
-                        cx,
-                    ))
-                    .small()
-                    .ghost()
-                    .disabled(self.log.is_none())
-                    .on_click(cx.listener(|this, _, _, cx| this.insert_separator(cx))),
-            )
-            .child(
-                Button::new("previous-separator")
-                    .icon(KloggrIcon::SeparatorPrevious)
-                    .tooltip(crate::shortcuts::with_keys(
-                        tr!("Previous separator"),
-                        "logview.prev_separator",
-                        cx,
-                    ))
-                    .small()
-                    .ghost()
-                    .disabled(self.separators.is_empty())
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.main.update(cx, |v, cx| v.jump_to_separator(false, cx))
-                    })),
-            )
-            .child(
-                Button::new("next-separator")
-                    .icon(KloggrIcon::SeparatorNext)
-                    .tooltip(crate::shortcuts::with_keys(
-                        tr!("Next separator"),
-                        "logview.next_separator",
-                        cx,
-                    ))
-                    .small()
-                    .ghost()
-                    .disabled(self.separators.is_empty())
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.main.update(cx, |v, cx| v.jump_to_separator(true, cx))
-                    })),
-            )
+            // kloggr: separators (#48), not in table mode (#53).
+            .when(!table_mode, |bar| {
+                bar.child(
+                    Button::new("insert-separator")
+                        .icon(Lucide::BetweenHorizontalEnd)
+                        .tooltip(crate::shortcuts::with_keys(
+                            tr!("Add a separator under the last line"),
+                            "crawler.insert_separator",
+                            cx,
+                        ))
+                        .small()
+                        .ghost()
+                        .disabled(self.log.is_none())
+                        .on_click(cx.listener(|this, _, _, cx| this.insert_separator(cx))),
+                )
+                .child(
+                    Button::new("previous-separator")
+                        .icon(KloggrIcon::SeparatorPrevious)
+                        .tooltip(crate::shortcuts::with_keys(
+                            tr!("Previous separator"),
+                            "logview.prev_separator",
+                            cx,
+                        ))
+                        .small()
+                        .ghost()
+                        .disabled(self.separators.is_empty())
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.main.update(cx, |v, cx| v.jump_to_separator(false, cx))
+                        })),
+                )
+                .child(
+                    Button::new("next-separator")
+                        .icon(KloggrIcon::SeparatorNext)
+                        .tooltip(crate::shortcuts::with_keys(
+                            tr!("Next separator"),
+                            "logview.next_separator",
+                            cx,
+                        ))
+                        .small()
+                        .ghost()
+                        .disabled(self.separators.is_empty())
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.main.update(cx, |v, cx| v.jump_to_separator(true, cx))
+                        })),
+                )
+            })
     }
 }
 
 impl Crawler {
+    /// Table mode's strip above the table (#53): the format, the columns,
+    /// and Reset.
+    fn render_table_strip(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        use gpui_component::menu::PopupMenuItem;
+        let this = cx.entity().downgrade();
+        let formats = crate::table::TableFormats::parsers(cx);
+        let state = self.main.read(cx).table();
+        let chosen = self.table.as_ref().and_then(|t| t.format.clone());
+        let current = state.map(|t| t.format().name.clone());
+        let label: gpui::SharedString = match (&current, &chosen) {
+            (Some(name), None) => tr!("Auto: {name}", name = name.clone()),
+            (Some(name), Some(_)) => name.clone().into(),
+            (None, _) => tr!("No format"),
+        };
+        let items: Vec<(String, String, bool)> = formats
+            .iter()
+            .map(|p| {
+                let f = p.format();
+                (f.id.clone(), f.name.clone(), f.is_builtin())
+            })
+            .collect();
+        let set = {
+            let this = this.clone();
+            move |id: Option<String>| {
+                let this = this.clone();
+                move |_: &gpui::ClickEvent, _: &mut Window, cx: &mut gpui::App| {
+                    if let Some(c) = this.upgrade() {
+                        c.update(cx, |c, cx| c.set_table_format(id.clone(), cx));
+                    }
+                }
+            }
+        };
+        let format_button = Button::new("table-format")
+            .label(label)
+            .tooltip(tr!("The format that splits the lines into columns"))
+            .small()
+            .outline()
+            .dropdown_caret(true)
+            .dropdown_menu({
+                let this = this.clone();
+                move |menu, _, _| {
+                    let mut menu = menu.max_h(px(480.)).item(
+                        PopupMenuItem::new(tr!("Auto"))
+                            .checked(chosen.is_none())
+                            .on_click(set(None)),
+                    );
+                    // Yours, then the built-in ones.
+                    let mut builtin_seen = false;
+                    let mut first = true;
+                    for (id, name, builtin) in &items {
+                        if first || (*builtin && !builtin_seen) {
+                            menu = menu.separator();
+                        }
+                        first = false;
+                        builtin_seen |= *builtin;
+                        menu = menu.item(
+                            PopupMenuItem::new(name.clone())
+                                .checked(chosen.as_deref() == Some(id.as_str()))
+                                .on_click(set(Some(id.clone()))),
+                        );
+                    }
+                    let this = this.clone();
+                    menu.separator()
+                        .item(PopupMenuItem::new(tr!("Manage Formats…")).on_click(
+                            move |_, window, cx| {
+                                if let Some(c) = this.upgrade() {
+                                    let id = c
+                                        .read(cx)
+                                        .main
+                                        .read(cx)
+                                        .table()
+                                        .map(|t| t.format().id.clone());
+                                    crate::table_dialogs::open_formats(id, Some(c), window, cx);
+                                }
+                            },
+                        ))
+                }
+            });
+        let columns: Vec<(usize, String, bool)> = state
+            .map(|t| {
+                let names = t.names();
+                t.order()
+                    .iter()
+                    .map(|&(k, hidden)| (k, names[k].to_owned(), hidden))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let shown = columns.iter().filter(|c| !c.2).count();
+        let columns_button = Button::new("table-columns")
+            .label(tr!("Columns"))
+            .tooltip(tr!("Show, hide and order the columns"))
+            .small()
+            .outline()
+            .dropdown_caret(true)
+            .disabled(state.is_none())
+            .dropdown_menu({
+                let this = this.clone();
+                move |menu, _, _| {
+                    let mut menu = menu.max_h(px(480.));
+                    for (k, name, hidden) in &columns {
+                        let (k, hidden, this) = (*k, *hidden, this.clone());
+                        menu = menu.item(
+                            PopupMenuItem::new(name.clone())
+                                .checked(!hidden)
+                                // The last shown column stays.
+                                .disabled(!hidden && shown <= 1)
+                                .on_click(move |_, _, cx| {
+                                    if let Some(c) = this.upgrade() {
+                                        c.update(cx, |c, cx| c.set_column_hidden(k, !hidden, cx));
+                                    }
+                                }),
+                        );
+                    }
+                    let this = this.clone();
+                    menu.separator()
+                        .item(PopupMenuItem::new(tr!("Table Columns…")).on_click(
+                            move |_, window, cx| {
+                                if let Some(c) = this.upgrade() {
+                                    crate::table_dialogs::open_columns(c, window, cx);
+                                }
+                            },
+                        ))
+                }
+            });
+        let reset = Button::new("table-reset")
+            .label(tr!("Reset"))
+            .tooltip(tr!("The format's own columns, order and widths"))
+            .small()
+            .ghost()
+            .disabled(state.is_none_or(|t| t.is_default_layout()))
+            .on_click(cx.listener(|this, _, _, cx| this.reset_table_layout(cx)));
+        let note = state.is_none().then(|| {
+            div()
+                .text_sm()
+                .text_color(cx.theme().muted_foreground)
+                .child(if self.log.is_some() {
+                    tr!("No format matches this file: choose one in the Format menu.")
+                } else {
+                    tr!("Loading…")
+                })
+        });
+        // The search bar in the strip, the table below (#53, the owner).
+        let search = div()
+            .flex_1()
+            .min_w_0()
+            .child(self.render_search_bar(window, cx));
+        gpui_component::v_flex()
+            .id("table-strip")
+            .debug_selector(|| "table-strip".into())
+            .flex_none()
+            .border_b_1()
+            .border_color(cx.theme().border)
+            .child(
+                gpui_component::h_flex()
+                    .gap_1()
+                    .pl_1()
+                    .child(div().text_sm().child(tr!("Format:")))
+                    .child(format_button)
+                    .child(columns_button)
+                    .child(reset)
+                    .children(note)
+                    .child(search),
+            )
+            .children(self.render_exclude_row(cx))
+    }
+
+    /// Columns ▾: shows or hides column `field` (#53).
+    pub(crate) fn set_column_hidden(&mut self, field: usize, hidden: bool, cx: &mut Context<Self>) {
+        let mut changed = false;
+        self.main.update(cx, |v, cx| {
+            v.update_table(|t| changed = t.set_hidden(field, hidden), cx)
+        });
+        if changed {
+            self.save_table_layout(cx);
+        }
+    }
+
     /// The Exclude field under the search box, while it is shown.
     fn render_exclude_row(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
         self.show_exclude.then(|| {
@@ -2703,16 +3044,19 @@ impl Render for Crawler {
         let hide_bar = self.render_hide_bar(window, cx);
         let theme = cx.theme();
         let border = theme.border;
-        let bottom = div()
-            .size_full()
-            .flex()
-            .flex_col()
-            .border_t_1()
-            .border_color(border)
-            .child(self.render_search_bar(window, cx))
-            .children(self.render_exclude_row(cx))
-            .children(self.render_results_tabs(cx))
-            .child(div().flex_1().min_h_0().child(self.filtered.clone()));
+        let bottom = (!self.is_table_mode()).then(|| {
+            div()
+                .debug_selector(|| "results-panel".into())
+                .size_full()
+                .flex()
+                .flex_col()
+                .border_t_1()
+                .border_color(border)
+                .child(self.render_search_bar(window, cx))
+                .children(self.render_exclude_row(cx))
+                .children(self.render_results_tabs(cx))
+                .child(div().flex_1().min_h_0().child(self.filtered.clone()))
+        });
         div()
             .id("crawler")
             .key_context(CONTEXT)
@@ -2773,6 +3117,10 @@ impl Render for Crawler {
                 this.change_top_view_size(-1., window, cx)
             }))
             .on_action(cx.listener(|this, _: &ToggleKeepResults, _, cx| {
+                // No results in table mode (#53).
+                if this.is_table_mode() {
+                    return;
+                }
                 this.keep_results = !this.keep_results;
                 cx.notify();
             }))
@@ -2881,24 +3229,52 @@ impl Render for Crawler {
             .on_action(cx.listener(|this, _: &go_to_line::Open, window, cx| {
                 this.open_go_to_line(window, cx)
             }))
+            .on_action(
+                cx.listener(|this, _: &crate::table::ToggleTableMode, window, cx| {
+                    let on = !this.is_table_mode();
+                    this.set_table_mode(on, cx);
+                    // The results view it hides can't keep the focus.
+                    if on && this.filtered.focus_handle(cx).contains_focused(window, cx) {
+                        let focus = this.main.focus_handle(cx);
+                        window.focus(&focus, cx);
+                    }
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &crate::table::TableColumns, window, cx| {
+                    this.table_request(TableRequest::Columns, window, cx)
+                }),
+            )
             .flex()
             .flex_col()
             .child({
-                let views = v_resizable("crawler-split")
-                    .with_state(&self.split)
-                    .child(
-                        resizable_panel().child(
-                            gpui_component::v_flex()
-                                .size_full()
-                                .children(hide_bar)
-                                .child(div().flex_1().min_h_0().child(self.main.clone())),
-                        ),
-                    )
-                    .child(
-                        resizable_panel()
-                            .size(px(self.filtered_height))
-                            .child(bottom),
-                    );
+                let table_mode = self.is_table_mode();
+                // Table mode (#53): only the table, the search bar below.
+                let views = if table_mode {
+                    gpui_component::v_flex()
+                        .size_full()
+                        .child(self.render_table_strip(window, cx))
+                        .children(hide_bar)
+                        .child(div().flex_1().min_h_0().child(self.main.clone()))
+                        .into_any_element()
+                } else {
+                    v_resizable("crawler-split")
+                        .with_state(&self.split)
+                        .child(
+                            resizable_panel().child(
+                                gpui_component::v_flex()
+                                    .size_full()
+                                    .children(hide_bar)
+                                    .child(div().flex_1().min_h_0().child(self.main.clone())),
+                            ),
+                        )
+                        .child(
+                            resizable_panel()
+                                .size(px(self.filtered_height))
+                                .children(bottom),
+                        )
+                        .into_any_element()
+                };
                 // View > Notes: the notes panel on the right (#56).
                 let content = if crate::notes::mode(cx) {
                     h_resizable("notes-split")
@@ -2972,6 +3348,15 @@ mod tests {
                     _ => format!("line {i} a.b\n"),
                 })
                 .collect();
+            std::fs::write(&path, text).unwrap();
+            Self(path)
+        }
+    }
+
+    impl TempLog {
+        fn with_text(name: &str, text: &str) -> Self {
+            let path =
+                std::env::temp_dir().join(format!("kloggr-crawler-{}-{name}", std::process::id()));
             std::fs::write(&path, text).unwrap();
             Self(path)
         }
@@ -5101,6 +5486,515 @@ mod tests {
         assert_eq!(
             cx.update(|_, cx| SavedSearches::get(cx).history),
             ["ERROR", r"a\.b"]
+        );
+    }
+
+    const LOGBACK: &str = "\
+2027-01-02 09:58:00.158 [main] INFO  c.e.Api - started
+2027-01-02 09:58:00.392 [worker-1] ERROR c.e.Orders - failed
+java.lang.IllegalStateException: boom
+\tat c.e.Orders.place(Orders.java:88)
+2027-01-02 09:58:01.000 [main] WARN  c.e.Api - slow
+";
+
+    /// Table mode (#53): picks the format, draws the table, and off again
+    /// gives the lines back; the strip shows only in table mode.
+    #[gpui::test]
+    fn table_mode_on_and_off(cx: &mut TestAppContext) {
+        let log = TempLog::with_text("table-on", LOGBACK);
+        let (crawler, cx) = crawler(cx, &log);
+        cx.update(|_, cx| crate::table::TableFormats::init(None, cx));
+        crawler.update(cx, |c, cx| c.set_table_mode(true, cx));
+        cx.run_until_parked();
+        crawler.read_with(cx, |c, cx| {
+            assert!(c.is_table_mode());
+            let t = c.main.read(cx).table().expect("a table");
+            assert_eq!(t.format().id, "builtin:logback-log4j");
+            assert!(!t.chosen, "Auto");
+            let names: Vec<_> = t.columns().iter().map(|c| t.names()[c.field]).collect();
+            assert_eq!(
+                names,
+                ["time", "level", "logger", "message"],
+                "thread hidden"
+            );
+        });
+        assert!(cx.debug_bounds("table-strip").is_some());
+        // Select All and copy: the original lines, not the cells.
+        let copied = crawler.update(cx, |c, cx| {
+            c.main.update(cx, |v, cx| {
+                v.select_all(cx);
+                v.selected_text_for_test(cx)
+            })
+        });
+        assert_eq!(copied.as_deref(), Some(LOGBACK.trim_end()));
+        crawler.update(cx, |c, cx| c.set_table_mode(false, cx));
+        cx.run_until_parked();
+        crawler.read_with(cx, |c, cx| assert!(c.main.read(cx).table().is_none()));
+        assert!(cx.debug_bounds("table-strip").is_none());
+    }
+
+    /// Until the search filters the rows (PR 3), table mode has no search
+    /// (the owner): the bar is in the strip above the table with Search
+    /// greyed, nothing runs or is highlighted, there are no results, and
+    /// the last search comes back with the lines.
+    #[gpui::test]
+    fn no_search_in_table_mode(cx: &mut TestAppContext) {
+        let log = TempLog::with_text("table-search", LOGBACK);
+        let (crawler, cx) = crawler(cx, &log);
+        cx.update(|_, cx| crate::table::TableFormats::init(None, cx));
+        assert_eq!(
+            search(&crawler, cx, "main", SearchOptions::default()),
+            [0, 4]
+        );
+        let highlighted = |crawler: &Entity<Crawler>, cx: &mut VisualTestContext| {
+            crawler.read_with(cx, |c, cx| c.main.read(cx).has_search_highlight())
+        };
+        assert!(highlighted(&crawler, cx));
+        let below = cx.debug_bounds("search-split").unwrap();
+        assert!(cx.debug_bounds("table-strip").is_none());
+
+        crawler.update(cx, |c, cx| c.set_table_mode(true, cx));
+        cx.run_until_parked();
+        assert!(!highlighted(&crawler, cx));
+        // The search bar is in the strip, above the table.
+        let strip = cx.debug_bounds("table-strip").unwrap();
+        let split = cx.debug_bounds("search-split").unwrap();
+        assert!(strip.contains(&split.center()), "{strip:?} {split:?}");
+        assert!(split.top() < below.top());
+        // Keep results is hidden, and its shortcut does nothing.
+        cx.dispatch_action(ToggleKeepResults);
+        assert!(!crawler.read_with(cx, |c, _| c.keep_results));
+        // No "2 matches found", and no results to export.
+        assert_eq!(matches(&crawler, cx), Vec::<usize>::new());
+        assert_eq!(info(&crawler, cx).text, "");
+        // Enter, or a search started anyway (auto-refresh), doesn't run.
+        let before = info(&crawler, cx);
+        search(&crawler, cx, "ERROR", SearchOptions::default());
+        crawler.update_in(cx, |c, window, cx| {
+            c.run(c.options.pattern("ERROR"), cx);
+            c.search_within_results(window, cx);
+        });
+        cx.run_until_parked();
+        assert!(!crawler.read_with(cx, |c, _| c.is_searching()));
+        assert!(!highlighted(&crawler, cx));
+        assert_eq!(info(&crawler, cx).text, before.text);
+
+        // Off again: the last search (the one started in table mode) runs.
+        crawler.update(cx, |c, cx| c.set_table_mode(false, cx));
+        cx.run_until_parked();
+        assert_eq!(matches(&crawler, cx), [1]);
+        assert!(highlighted(&crawler, cx));
+        assert!(cx.debug_bounds("table-strip").is_none());
+    }
+
+    /// A layout change made in another tab (a column resized there) or a
+    /// save that changes nothing keeps this tab's sideways scroll; another
+    /// format starts at the left again.
+    #[gpui::test]
+    fn layout_changes_keep_the_scroll(cx: &mut TestAppContext) {
+        let wide = format!(
+            "{LOGBACK}2027-01-02 09:58:02.000 [main] INFO  c.e.Api - {}\n",
+            "wide ".repeat(200)
+        );
+        let log = TempLog::with_text("table-scroll", &wide);
+        let (crawler, cx) = crawler(cx, &log);
+        cx.update(|_, cx| crate::table::TableFormats::init(None, cx));
+        crawler.update(cx, |c, cx| c.set_table_mode(true, cx));
+        cx.run_until_parked();
+        let left = |crawler: &Entity<Crawler>, cx: &mut VisualTestContext| {
+            crawler.read_with(cx, |c, cx| c.main.read(cx).viewport().left())
+        };
+        crawler.update(cx, |c, cx| c.main.update(cx, |v, _| v.set_left_for_test(7)));
+        assert_eq!(left(&crawler, cx), 7);
+        // Nothing changed: nothing rebuilt.
+        cx.update(|_, cx| crate::table::TableFormats::update(cx, |_| {}));
+        cx.run_until_parked();
+        assert_eq!(left(&crawler, cx), 7);
+        // The level column made wider elsewhere: rebuilt, same place.
+        cx.update(|_, cx| {
+            let parsers = crate::table::TableFormats::parsers(cx);
+            let p = parsers
+                .iter()
+                .find(|p| p.format().id == "builtin:logback-log4j")
+                .unwrap();
+            let mut layout =
+                crate::table::TableFormats::layout(cx, &p.format().id).unwrap_or_else(|| {
+                    kloggr_core::format::Layout {
+                        format: p.format().id.clone(),
+                        columns: Vec::new(),
+                    }
+                });
+            layout.columns.push(kloggr_core::format::LayoutColumn {
+                name: "level".into(),
+                width: Some(12),
+                ..Default::default()
+            });
+            crate::table::TableFormats::update(cx, |f| f.set_layout(layout));
+        });
+        cx.run_until_parked();
+        crawler.read_with(cx, |c, cx| {
+            let t = c.main.read(cx).table().unwrap();
+            let level = t.names().iter().position(|n| *n == "level").unwrap();
+            assert_eq!(t.width(level), 12, "the new layout is used");
+        });
+        assert_eq!(left(&crawler, cx), 7);
+        // Another format: back to the start.
+        crawler.update(cx, |c, cx| {
+            c.set_table_format(Some("builtin:iso-8601".into()), cx)
+        });
+        cx.run_until_parked();
+        assert_eq!(left(&crawler, cx), 0);
+    }
+
+    /// Quick find in table mode scrolls to where the match is in the table
+    /// (cells are padded, the thread column is hidden), and not at all for
+    /// a match in a hidden column.
+    #[gpui::test]
+    fn quick_find_scrolls_in_table_columns(cx: &mut TestAppContext) {
+        let head = "2027-01-02 09:58:00.158 [main] INFO  c.e.Api - ";
+        let text = format!("{head}{}needle{}\n", "a ".repeat(300), " b".repeat(300));
+        let log = TempLog::with_text("table-find", &text);
+        let (crawler, cx) = crawler(cx, &log);
+        cx.update(|_, cx| crate::table::TableFormats::init(None, cx));
+        crawler.update(cx, |c, cx| c.set_table_mode(true, cx));
+        cx.run_until_parked();
+        let at = text.find("needle").unwrap();
+        let found = kloggr_core::search::find::Found {
+            row: 0,
+            cols: at..at + 6,
+        };
+        let (table_cols, left, cols) = crawler.update(cx, |c, cx| {
+            c.main.update(cx, |v, cx| {
+                v.show_found(&found, cx);
+                let log = c.log.clone().unwrap();
+                let t = v.table().unwrap();
+                let row = t.row_once(&log, &log.text_line(0).unwrap());
+                let vp = v.viewport();
+                (
+                    row.to_table(found.cols.clone())[0].clone(),
+                    vp.left(),
+                    vp.cols(),
+                )
+            })
+        });
+        assert_ne!(table_cols.start, at, "cells moved it");
+        // Scrolled just enough: the match's table columns end at the right.
+        assert_eq!(left + cols, table_cols.end, "{table_cols:?} from {left}");
+        // "main" is in the hidden thread column: no scroll.
+        let main = text.find("main").unwrap();
+        let after = crawler.update(cx, |c, cx| {
+            c.main.update(cx, |v, cx| {
+                v.show_found(
+                    &kloggr_core::search::find::Found {
+                        row: 0,
+                        cols: main..main + 4,
+                    },
+                    cx,
+                );
+                v.viewport().left()
+            })
+        });
+        assert_eq!(after, left);
+    }
+
+    /// The header's mouse gestures (#53): drag an edge to resize, double-
+    /// click it to fit, drag a name to move (Escape puts it back), and the
+    /// right-click menu.
+    #[gpui::test]
+    fn header_gestures(cx: &mut TestAppContext) {
+        use gpui::{Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, point};
+        let log = TempLog::with_text("table-header", LOGBACK);
+        let (crawler, cx) = crawler(cx, &log);
+        cx.update(|_, cx| crate::table::TableFormats::init(None, cx));
+        crawler.update(cx, |c, cx| c.set_table_mode(true, cx));
+        cx.run_until_parked();
+        let main = crawler.read_with(cx, |c, _| c.main.clone());
+        let header = |cx: &mut VisualTestContext| main.read_with(cx, |v, _| v.header_for_test());
+        let names = |cx: &mut VisualTestContext| {
+            main.read_with(cx, |v, _| {
+                let t = v.table().unwrap();
+                t.columns()
+                    .iter()
+                    .map(|c| t.names()[c.field].to_owned())
+                    .collect::<Vec<_>>()
+            })
+        };
+        let width = |cx: &mut VisualTestContext, name: &str| {
+            main.read_with(cx, |v, _| {
+                let t = v.table().unwrap();
+                t.width(t.names().iter().position(|n| *n == name).unwrap())
+            })
+        };
+        let press = |cx: &mut VisualTestContext, x: Pixels, y: Pixels, clicks: usize| {
+            cx.simulate_event(MouseDownEvent {
+                button: MouseButton::Left,
+                position: point(x, y),
+                modifiers: Modifiers::none(),
+                click_count: clicks,
+                first_mouse: false,
+            });
+        };
+        let drag = |cx: &mut VisualTestContext, x: Pixels, y: Pixels| {
+            cx.simulate_event(MouseMoveEvent {
+                position: point(x, y),
+                pressed_button: Some(MouseButton::Left),
+                modifiers: Modifiers::none(),
+            });
+        };
+        let release = |cx: &mut VisualTestContext, x: Pixels, y: Pixels| {
+            cx.simulate_event(MouseUpEvent {
+                button: MouseButton::Left,
+                position: point(x, y),
+                modifiers: Modifiers::none(),
+                click_count: 1,
+            });
+            cx.run_until_parked();
+        };
+        assert_eq!(names(cx), ["time", "level", "logger", "message"]);
+        // The time column comes first: it is frozen.
+        let time_cols = width(cx, "time") + kloggr_core::format::table::GAP;
+        assert_eq!(main.read_with(cx, |v, _| v.viewport().frozen()), time_cols);
+        let (cols, y) = header(cx);
+        assert!(y > px(0.) && cols.len() == 4, "{cols:?}");
+
+        // Resize: drag the level column's right edge 10 characters wider.
+        let level = width(cx, "level");
+        let (_, _, right) = cols[1];
+        let char_w = main.read_with(cx, |v, _| v.char_width_for_test());
+        press(cx, right, y, 1);
+        drag(cx, right + char_w * 10., y);
+        release(cx, right + char_w * 10., y);
+        assert_eq!(width(cx, "level"), level + 10);
+        let saved =
+            cx.update(|_, cx| crate::table::TableFormats::layout(cx, "builtin:logback-log4j"));
+        assert!(saved.is_some(), "the resize is kept for the format");
+        // Double-click the edge: fitted again.
+        let (cols, _) = header(cx);
+        press(cx, cols[1].2, y, 2);
+        release(cx, cols[1].2, y);
+        assert_eq!(width(cx, "level"), level);
+
+        // Move: drag "logger" before "time", but Escape puts it back.
+        let (cols, _) = header(cx);
+        let logger = (cols[2].1 + cols[2].2) / 2.;
+        let target = cols[0].1 + px(2.);
+        press(cx, logger, y, 1);
+        drag(cx, target, y);
+        cx.simulate_keystrokes("escape");
+        release(cx, target, y);
+        assert_eq!(names(cx), ["time", "level", "logger", "message"]);
+        // Without Escape, it moves.
+        press(cx, logger, y, 1);
+        drag(cx, target, y);
+        release(cx, target, y);
+        assert_eq!(names(cx), ["logger", "time", "level", "message"]);
+        // The time column was frozen while first; now nothing is.
+        assert_eq!(main.read_with(cx, |v, _| v.viewport().frozen()), 0);
+
+        // The right-click menu opens on the header.
+        let (cols, _) = header(cx);
+        cx.simulate_event(MouseDownEvent {
+            button: MouseButton::Right,
+            position: point((cols[1].1 + cols[1].2) / 2., y),
+            modifiers: Modifiers::none(),
+            click_count: 1,
+            first_mouse: false,
+        });
+        cx.run_until_parked();
+        assert_eq!(main.read_with(cx, |v, _| v.header_menus_for_test()), 1);
+    }
+
+    /// A table with no format (the file had no lines to go by) finds one
+    /// when lines are appended.
+    #[gpui::test]
+    fn table_format_found_when_the_file_grows(cx: &mut TestAppContext) {
+        let log = TempLog::with_text("table-grow", "starting\n");
+        let (crawler, cx) = crawler(cx, &log);
+        cx.update(|_, cx| crate::table::TableFormats::init(None, cx));
+        crawler.update(cx, |c, cx| c.set_table_mode(true, cx));
+        cx.run_until_parked();
+        let format = |crawler: &Entity<Crawler>, cx: &mut VisualTestContext| {
+            crawler.read_with(cx, |c, cx| {
+                c.main.read(cx).table().map(|t| t.format().id.clone())
+            })
+        };
+        assert_eq!(format(&crawler, cx), None);
+        append(&log, &LOGBACK.repeat(4));
+        file_changed(&crawler, cx);
+        assert!(line_count(&crawler, cx) > 1);
+        assert_eq!(
+            format(&crawler, cx).as_deref(),
+            Some("builtin:logback-log4j")
+        );
+    }
+
+    /// Table mode: Ctrl+Shift+T (Cmd+Shift+T on macOS), as typed; no
+    /// results view or results tabs, and the search bar's results controls
+    /// gone; a click gives the line's column, not the table's.
+    #[gpui::test]
+    fn table_mode_by_key_and_what_it_shows(cx: &mut TestAppContext) {
+        use gpui::{Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, point};
+        let log = TempLog::with_text("table-key", LOGBACK);
+        let (crawler, cx) = crawler(cx, &log);
+        cx.update(|_, cx| {
+            crate::table::TableFormats::init(None, cx);
+            cx.bind_keys(crate::shortcuts::default_bindings(crate::shortcuts::all()));
+        });
+        assert!(cx.debug_bounds("results-panel").is_some());
+        assert!(cx.debug_bounds("search-bar-lines").is_some());
+        assert!(cx.debug_bounds("search-bar-results").is_some());
+        cx.simulate_keystrokes("secondary-shift-t");
+        cx.run_until_parked();
+        assert!(crawler.read_with(cx, |c, _| c.is_table_mode()));
+        assert!(cx.debug_bounds("results-panel").is_none());
+        assert!(cx.debug_bounds("search-bar-lines").is_none());
+        assert!(cx.debug_bounds("search-bar-results").is_none());
+
+        // A click on the first character of the message cell: the line's
+        // column of that character.
+        let main = crawler.read_with(cx, |c, _| c.main.clone());
+        let (cols, y) = main.read_with(cx, |v, _| v.header_for_test());
+        let char_w = main.read_with(cx, |v, _| v.char_width_for_test());
+        let message = cols.last().unwrap().1 + char_w * 0.5;
+        let row_y = y + char_w * 4.;
+        for event in [true, false] {
+            if event {
+                cx.simulate_event(MouseDownEvent {
+                    button: MouseButton::Left,
+                    position: point(message, row_y),
+                    modifiers: Modifiers::none(),
+                    click_count: 1,
+                    first_mouse: false,
+                });
+            } else {
+                cx.simulate_event(MouseUpEvent {
+                    button: MouseButton::Left,
+                    position: point(message, row_y),
+                    modifiers: Modifiers::none(),
+                    click_count: 1,
+                });
+            }
+        }
+        cx.run_until_parked();
+        // The second row ("failed" comes later on its line than "started"
+        // on the first: the cells line them up).
+        let second = LOGBACK.lines().nth(1).unwrap();
+        let column = second.find("failed").unwrap() + 1;
+        let status = cx.update(|_, cx| main.read(cx).position_status(cx));
+        assert_eq!(status, Some(format!("Line 2, column {column}")));
+
+        cx.simulate_keystrokes("secondary-shift-t");
+        cx.run_until_parked();
+        assert!(!crawler.read_with(cx, |c, _| c.is_table_mode()));
+        assert!(cx.debug_bounds("results-panel").is_some());
+    }
+
+    /// A session's chosen format that was deleted since: Auto.
+    #[gpui::test]
+    fn a_deleted_format_falls_back_to_auto(cx: &mut TestAppContext) {
+        let log = TempLog::with_text("table-gone", LOGBACK);
+        let (crawler, cx) = crawler(cx, &log);
+        cx.update(|_, cx| crate::table::TableFormats::init(None, cx));
+        crawler.update(cx, |c, cx| {
+            c.table = Some(Default::default());
+            if let Some(t) = c.table.as_mut() {
+                t.format = Some("gone-id".into());
+            }
+            c.apply_table(cx);
+        });
+        cx.run_until_parked();
+        crawler.read_with(cx, |c, cx| {
+            assert_eq!(c.table.as_ref().unwrap().format, None, "Auto");
+            let t = c.main.read(cx).table().unwrap();
+            assert_eq!(t.format().id, "builtin:logback-log4j");
+            assert!(!t.chosen);
+        });
+    }
+
+    /// Table mode (#53): the hidden results view never has the focus, so
+    /// the keys keep working.
+    #[gpui::test]
+    fn table_mode_keeps_the_focus_in_the_table(cx: &mut TestAppContext) {
+        let log = TempLog::with_text("table-focus", LOGBACK);
+        let (crawler, cx) = crawler(cx, &log);
+        cx.update(|_, cx| crate::table::TableFormats::init(None, cx));
+        let focused = |crawler: &Entity<Crawler>, cx: &mut VisualTestContext| {
+            crawler.update_in(cx, |c, window, cx| {
+                (
+                    c.main.focus_handle(cx).contains_focused(window, cx),
+                    c.filtered.focus_handle(cx).contains_focused(window, cx),
+                )
+            })
+        };
+        // The results view has the focus when table mode goes on.
+        crawler.update_in(cx, |c, window, cx| {
+            let focus = c.filtered.focus_handle(cx);
+            window.focus(&focus, cx);
+        });
+        assert_eq!(focused(&crawler, cx), (false, true));
+        cx.dispatch_action(crate::table::ToggleTableMode);
+        cx.run_until_parked();
+        assert_eq!(focused(&crawler, cx), (true, false));
+        // Space (exit view) stays in the table.
+        crawler.update_in(cx, |c, window, cx| c.exit_view(window, cx));
+        assert_eq!(focused(&crawler, cx), (true, false));
+        // A search with "focus the results" doesn't move it either.
+        cx.update(|_, cx| {
+            let mut o = Preferences::get(cx).clone();
+            o.search.focus_results = true;
+            Preferences::set(o, None, cx);
+        });
+        search(&crawler, cx, "main", SearchOptions::default());
+        assert_eq!(focused(&crawler, cx), (true, false));
+    }
+
+    /// The session keeps table mode and the chosen format; a hidden column
+    /// is kept for the format, and Reset drops it.
+    #[gpui::test]
+    fn table_mode_is_kept(cx: &mut TestAppContext) {
+        let log = TempLog::with_text("table-kept", LOGBACK);
+        let (crawler, cx) = crawler(cx, &log);
+        cx.update(|_, cx| crate::table::TableFormats::init(None, cx));
+        crawler.update(cx, |c, cx| {
+            c.set_table_mode(true, cx);
+            c.set_table_format(Some("builtin:logback-log4j".into()), cx);
+        });
+        let context = crawler.read_with(cx, |c, cx| c.context(cx));
+        assert_eq!(
+            context.table.as_ref().and_then(|t| t.format.as_deref()),
+            Some("builtin:logback-log4j")
+        );
+        crawler.update(cx, |c, cx| {
+            c.set_table_mode(false, cx);
+            c.set_context(context, cx);
+        });
+        cx.run_until_parked();
+        crawler.read_with(cx, |c, cx| {
+            let t = c.main.read(cx).table().expect("restored");
+            assert!(t.chosen);
+        });
+        // Hide "level" (field 2): kept for the format.
+        crawler.update(cx, |c, cx| c.set_column_hidden(2, true, cx));
+        cx.run_until_parked();
+        let layout =
+            cx.update(|_, cx| crate::table::TableFormats::layout(cx, "builtin:logback-log4j"));
+        let level = layout
+            .unwrap()
+            .columns
+            .into_iter()
+            .find(|c| c.name == "level");
+        assert!(level.unwrap().hidden);
+        crawler.read_with(cx, |c, cx| {
+            assert!(!c.main.read(cx).table().unwrap().is_default_layout())
+        });
+        crawler.update(cx, |c, cx| c.reset_table_layout(cx));
+        cx.run_until_parked();
+        crawler.read_with(cx, |c, cx| {
+            assert!(c.main.read(cx).table().unwrap().is_default_layout())
+        });
+        assert!(
+            cx.update(|_, cx| crate::table::TableFormats::layout(cx, "builtin:logback-log4j"))
+                .is_none()
         );
     }
 }

@@ -137,6 +137,19 @@ pub struct FileContext {
     pub watch_paused: bool,
     /// Hide matching lines (#10): the pattern and whether it is on.
     pub hide: Option<SavedHide>,
+    /// Table mode (#53): on, with the format chosen; `None`: off.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub table: Option<SavedTable>,
+}
+
+/// Table mode's state kept per file (#53).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SavedTable {
+    /// The id of the format chosen in Format ▾; `None`: Auto (by file
+    /// name, else detected).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub format: Option<String>,
 }
 
 /// The main view's hide pattern (#10), kept per file.
@@ -249,6 +262,7 @@ impl Default for FileContext {
             part: None,
             watch_paused: false,
             hide: None,
+            table: None,
         }
     }
 }

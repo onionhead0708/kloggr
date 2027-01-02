@@ -769,6 +769,90 @@ the noise.
 "Hidden" is used only for these lines. The header of a tab showing part of
 a file says "earlier lines not shown" instead (see Showing part of a file).
 
+## Table mode
+
+**View > Table Mode** (**Ctrl+Shift+T**, Cmd+Shift+T on macOS) shows the
+main view as a table: each line's time, level, logger and message in
+columns under a header. kloggr picks the format from the file's lines (or
+from a format's file patterns), and the strip above the table says which,
+next to the search bar:
+
+```
+ Format: [Auto: logback / log4j ▾]  [Columns ▾]  [Reset]  [search bar   ]
+        time                     level  logger                 message
+   1202 2026-12-30 10:02:11.120  INFO   c.e.api.OrderController GET /api/orders 200 12ms
+   1203 2026-12-30 10:02:11.502  ERROR  c.e.db.Pool            Timeout after 30000 ms
+   1204 java.lang.IllegalStateException: pool exhausted
+   1205     at c.e.db.Pool.take(Pool.java:88)
+```
+
+![Table mode: the sample log in time, level and message columns, with quick find's "timeout" highlighted in a cell and a stack trace across the columns](screenshots/table-mode.png)
+
+- **Lines that don't split**, such as a stack trace, belong to the row
+  above and are drawn whole, across the columns.
+- **Format ▾** chooses another format, or **Auto**. **Manage Formats…**
+  opens the Table Formats dialog (below).
+- **Columns ▾** shows or hides columns. **Table Columns…** (also in the
+  Tools menu) sets their order and widths. **Reset** gives back the
+  format's own columns.
+- In the header, drag a column's right edge to change its width, and
+  double-click the edge to fit it to the values. Drag a column name to move
+  the column. Right-click the header to hide a column, fit its width, edit
+  its format or reset the columns.
+- The columns, their order and widths are kept per format, for every file
+  in that format. Table mode and the format chosen are kept per file in the
+  session.
+- Table mode has no results view or Export result. The search bar moves
+  into the strip, but **Search** is greyed there for now: a search in
+  table mode will filter the rows, with filters on the columns, in a
+  coming version. Your search is kept and runs again when you turn table
+  mode off. Quick find (Ctrl+F), marks, highlighters and notes work on the
+  table as on the lines. Selecting and copying give the original lines,
+  in the file's order.
+- The time column stays in place when it comes first, as the line
+  numbers do; **Frozen Columns** keeps whichever column is first. Text wrap
+  is off in table mode.
+- A format chosen for a file that was deleted since goes back to Auto.
+
+kloggr comes with formats for logback and log4j, Python's logging, Android
+logcat, HTTP access logs, syslog and journalctl, and lines starting with
+an ISO 8601 time. `kloggr-grep --csv` and `--tsv` print the same columns
+from the command line.
+
+### Table formats
+
+**Tools > Table Formats…** lists your formats first, then kloggr's. You
+can't change kloggr's formats (they show a lock), but **Duplicate** makes
+an editable copy. **Add** starts a new format, and **Delete** removes one
+of yours.
+
+- **Files**: glob patterns such as `**/orders*.log`. A file that matches
+  always gets this format; other files are detected from their lines.
+- **Columns from**:
+  - **Regular expression**: each named group is a column, as in
+    `^(?P<time>\S+ \S+) (?P<level>\w+) (?P<message>.*)$`.
+  - **Separator**: a text such as `|` or `\t` (a tab) between the columns.
+  - **Runs of spaces**: spaces and tabs between the columns.
+
+  With a separator or spaces, give the number of columns: the last one
+  keeps the rest of the line. A format has at most 64 columns.
+- **Lines that don't split** belong to the row above, or are rows of their
+  own.
+- Each column has a type. **Time** columns take a layout such as
+  `yyyy-MM-dd HH:mm:ss.SSS` or `epoch-ms`; with none, the usual layouts are
+  recognized. **Hidden** columns aren't shown until you show them.
+- The preview below shows how the open file's first lines split, as you
+  type. An error, such as a regular expression without named groups, is
+  shown in red, and OK stays greyed until it is fixed. A time layout that
+  can't read some of the values is only a warning, shown in yellow.
+- **Import…** adds the formats of a TOML file. **Export…** saves this
+  format or all of yours.
+
+![The Table Formats dialog on the built-in ISO 8601 format, with its columns and a preview of the file's lines](screenshots/table-formats.png)
+
+Changes apply on OK. The formats are saved in `formats.toml` in the
+settings folder.
+
 ## Notes
 
 A note is a text you attach to lines of a file, or to part of a line.
@@ -1019,17 +1103,18 @@ windows).
 ### Moving settings to another computer
 
 **Tools > Export Settings…** saves the options with the shortcuts, the
-highlighters with the color label and Color Lines styles, and the
-predefined filters in one file (`kloggr-settings.toml`). Uncheck the parts
+highlighters with the color label and Color Lines styles, the
+predefined filters, and the table formats with their column layouts in one
+file (`kloggr-settings.toml`). Uncheck the parts
 to leave out; the search history can be added, and is left out unless
 checked. The session is never included: it names this computer's files.
 
 **Tools > Import Settings…** reads such a file and shows what it holds, with
 a check box per part (the search history is unchecked unless you check it).
 The options and shortcuts are replaced. For
-highlighters, filters and the history, choose **Add the new ones** (a set
-whose name or id is already there, or a filter with the same pattern, is
-skipped) or **Replace them**. The settings take effect at once.
+highlighters, filters, the history and table formats, choose **Add the new
+ones** (a set whose name or id is already there, a filter with the same
+pattern, or a format already there, is skipped) or **Replace them**. The settings take effect at once.
 
 ### Moving from klogg
 

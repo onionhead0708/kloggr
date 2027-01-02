@@ -5,12 +5,14 @@
 //! A bundle holds any of: the options with the shortcuts (`settings.toml`),
 //! the highlighters with the color label and Color Lines styles
 //! (`highlighters.toml`), the predefined filters and the search history
-//! (`searches.toml`). Each part is stored as the file stores it, so a
+//! (`searches.toml`), the table formats with the column layouts
+//! (`formats.toml`, #53). Each part is stored as the file stores it, so a
 //! bundle reads like those files. The session (open files, recent files,
 //! favorites, windows) is never included: it names this computer's files.
 
 use serde::{Deserialize, Serialize};
 
+use crate::format::Formats;
 use crate::highlight::HighlighterSets;
 use crate::options::Options;
 use crate::searches::{PredefinedFilter, Searches};
@@ -25,6 +27,8 @@ pub struct Parts {
     pub highlighters: bool,
     pub filters: bool,
     pub history: bool,
+    /// The user's table formats and the column layouts (#53).
+    pub formats: bool,
 }
 
 impl Default for Parts {
@@ -35,13 +39,14 @@ impl Default for Parts {
             highlighters: true,
             filters: true,
             history: false,
+            formats: true,
         }
     }
 }
 
 impl Parts {
     pub fn any(&self) -> bool {
-        self.options || self.highlighters || self.filters || self.history
+        self.options || self.highlighters || self.filters || self.history || self.formats
     }
 }
 
@@ -56,6 +61,7 @@ pub struct SettingsBundle {
     pub history: Option<Vec<String>>,
     pub options: Option<Options>,
     pub highlighters: Option<HighlighterSets>,
+    pub formats: Option<Formats>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -88,6 +94,8 @@ pub struct Imported {
     pub highlighter_sets: Option<usize>,
     pub filters: Option<usize>,
     pub history: Option<usize>,
+    /// Table formats added (or, replacing, now there).
+    pub formats: Option<usize>,
 }
 
 impl SettingsBundle {
@@ -97,10 +105,12 @@ impl SettingsBundle {
         options: &Options,
         highlighters: &HighlighterSets,
         searches: &Searches,
+        formats: &Formats,
     ) -> Self {
         Self {
             version: VERSION,
             kloggr_version: env!("CARGO_PKG_VERSION").to_owned(),
+            formats: parts.formats.then(|| formats.clone()),
             options: parts.options.then(|| options.clone()),
             highlighters: parts.highlighters.then(|| highlighters.clone()),
             filters: parts.filters.then(|| searches.filters.clone()),
@@ -122,6 +132,7 @@ impl SettingsBundle {
             highlighters,
             filters,
             history,
+            formats: None,
         }
     }
 
@@ -148,6 +159,13 @@ impl SettingsBundle {
             tracing::warn!("settings bundle: highlighters in an unknown format, skipped");
             bundle.highlighters = None;
         }
+        if bundle.formats.as_ref().is_some_and(|f| !f.known_version()) {
+            tracing::warn!("settings bundle: table formats in an unknown format, skipped");
+            bundle.formats = None;
+        }
+        if let Some(f) = &mut bundle.formats {
+            f.sanitize();
+        }
         if let Some(o) = &mut bundle.options {
             o.sanitize();
         }
@@ -167,6 +185,7 @@ impl SettingsBundle {
             highlighters: self.highlighters.is_some(),
             filters: self.filters.is_some(),
             history: self.history.is_some(),
+            formats: self.formats.is_some(),
         }
     }
 
@@ -178,6 +197,7 @@ impl SettingsBundle {
         options: &mut Options,
         highlighters: &mut HighlighterSets,
         searches: &mut Searches,
+        formats: &mut Formats,
     ) -> Imported {
         let mut done = Imported::default();
         if parts.options
@@ -258,6 +278,17 @@ impl SettingsBundle {
                 Merge::Add => searches.history.len().saturating_sub(before),
             });
         }
+        if parts.formats
+            && let Some(imported) = &self.formats
+        {
+            done.formats = Some(match merge {
+                Merge::Replace => {
+                    *formats = imported.clone();
+                    formats.formats.len()
+                }
+                Merge::Add => formats.merge(imported),
+            });
+        }
         done
     }
 }
@@ -300,7 +331,13 @@ mod tests {
     #[test]
     fn round_trip() {
         let (options, highlighters, searches) = settings();
-        let bundle = SettingsBundle::export(Parts::default(), &options, &highlighters, &searches);
+        let bundle = SettingsBundle::export(
+            Parts::default(),
+            &options,
+            &highlighters,
+            &searches,
+            &Formats::default(),
+        );
         let text = bundle.to_toml().unwrap();
         assert!(text.contains("kloggr_version"), "{text}");
         let read = SettingsBundle::parse(&text).unwrap();
@@ -314,9 +351,10 @@ mod tests {
             history: true,
             ..Parts::default()
         };
-        let text = SettingsBundle::export(all, &options, &highlighters, &searches)
-            .to_toml()
-            .unwrap();
+        let text =
+            SettingsBundle::export(all, &options, &highlighters, &searches, &Formats::default())
+                .to_toml()
+                .unwrap();
         let read = SettingsBundle::parse(&text).unwrap();
         assert_eq!(read.history.as_deref(), Some(&["timeout".to_owned()][..]));
     }
@@ -329,9 +367,16 @@ mod tests {
         let only_highlighters = Parts {
             options: false,
             filters: false,
+            formats: false,
             ..Parts::default()
         };
-        let bundle = SettingsBundle::export(only_highlighters, &options, &highlighters, &searches);
+        let bundle = SettingsBundle::export(
+            only_highlighters,
+            &options,
+            &highlighters,
+            &searches,
+            &Formats::default(),
+        );
         let bundle = SettingsBundle::parse(&bundle.to_toml().unwrap()).unwrap();
 
         let mut mine = (
@@ -350,6 +395,7 @@ mod tests {
             &mut mine.0,
             &mut mine.1,
             &mut mine.2,
+            &mut Formats::default(),
         );
         assert_eq!(
             done,
@@ -370,6 +416,7 @@ mod tests {
             &mut mine.0,
             &mut mine.1,
             &mut mine.2,
+            &mut Formats::default(),
         );
         assert_eq!(again.highlighter_sets, Some(0));
 
@@ -381,6 +428,7 @@ mod tests {
             &options,
             &highlighters,
             &searches,
+            &Formats::default(),
         );
         let mut other = Searches::default();
         other.filters.push(filter("Errors", "ERROR|FATAL"));
@@ -388,7 +436,14 @@ mod tests {
         other.add_recent("mine");
         let mut o = Options::default();
         let mut h = HighlighterSets::default();
-        let done = full.apply(Parts::default(), Merge::Add, &mut o, &mut h, &mut other);
+        let done = full.apply(
+            Parts::default(),
+            Merge::Add,
+            &mut o,
+            &mut h,
+            &mut other,
+            &mut Formats::default(),
+        );
         assert!(done.options);
         assert_eq!(o.view.font_size, Some(15.0));
         assert_eq!(done.filters, Some(0), "same pattern already there");
@@ -402,6 +457,7 @@ mod tests {
             &mut o,
             &mut h,
             &mut other,
+            &mut Formats::default(),
         );
         assert_eq!(done.history, Some(1));
         assert_eq!(other.history, ["mine", "timeout"]);
@@ -415,11 +471,97 @@ mod tests {
             &mut o,
             &mut h,
             &mut other,
+            &mut Formats::default(),
         );
         assert_eq!(done.filters, Some(1));
         assert_eq!(other.filters, searches.filters);
         assert_eq!(other.history, ["timeout"]);
         assert_eq!(h, highlighters);
+    }
+
+    /// Table formats (#53): Add keeps the formats here and adds the new
+    /// ones with their layouts; a built-in format's layout here stays.
+    #[test]
+    fn formats_are_added_or_replaced() {
+        use crate::format::{Format, Layout, LayoutColumn};
+        let (options, highlighters, searches) = settings();
+        let mut theirs = Formats::default();
+        let id = theirs.add(Format {
+            name: "Pipes".into(),
+            separator: Some("|".into()),
+            max_columns: Some(3),
+            ..Format::default()
+        });
+        let layout = |format: &str, width| Layout {
+            format: format.into(),
+            columns: vec![LayoutColumn {
+                name: "column 1".into(),
+                hidden: false,
+                width: Some(width),
+            }],
+        };
+        theirs.set_layout(layout(&id, 9));
+        theirs.set_layout(layout("builtin:logback-log4j", 30));
+        let bundle = SettingsBundle::export(
+            Parts::default(),
+            &options,
+            &highlighters,
+            &searches,
+            &theirs,
+        );
+        let text = bundle.to_toml().unwrap();
+        let bundle = SettingsBundle::parse(&text).unwrap();
+        assert_eq!(bundle.formats.as_ref(), Some(&theirs));
+        // A newer kloggr's formats are skipped; a format posing as a
+        // built-in one is dropped, as on load.
+        let mut newer = bundle.clone();
+        newer.formats.as_mut().unwrap().version = crate::format::FORMATS_VERSION + 1;
+        let parsed = SettingsBundle::parse(&newer.to_toml().unwrap()).unwrap();
+        assert!(parsed.formats.is_none() && parsed.options.is_some());
+        let mut posing = bundle.clone();
+        posing.formats.as_mut().unwrap().formats.push(Format {
+            id: "builtin:logback-log4j".into(),
+            name: "Fake".into(),
+            ..Format::default()
+        });
+        let parsed = SettingsBundle::parse(&posing.to_toml().unwrap()).unwrap();
+        assert_eq!(parsed.formats.as_ref(), Some(&theirs));
+
+        let mut mine = Formats::default();
+        mine.set_layout(layout("builtin:logback-log4j", 12));
+        let only = Parts {
+            options: false,
+            highlighters: false,
+            filters: false,
+            history: false,
+            formats: true,
+        };
+        let apply = |merge, mine: &mut Formats| {
+            bundle.apply(
+                only,
+                merge,
+                &mut Options::default(),
+                &mut HighlighterSets::default(),
+                &mut Searches::default(),
+                mine,
+            )
+        };
+        assert_eq!(apply(Merge::Add, &mut mine).formats, Some(1));
+        assert_eq!(mine.formats[0].name, "Pipes");
+        assert_eq!(mine.layout(&id).unwrap().columns[0].width, Some(9));
+        let builtin = mine.layout("builtin:logback-log4j").unwrap();
+        assert_eq!(
+            builtin.columns[0].width,
+            Some(12),
+            "this side's layout stays"
+        );
+        assert_eq!(
+            apply(Merge::Add, &mut mine).formats,
+            Some(0),
+            "already here"
+        );
+        assert_eq!(apply(Merge::Replace, &mut mine).formats, Some(1));
+        assert_eq!(mine, theirs);
     }
 
     /// Unknown fields are ignored; a newer format, a part in a newer
