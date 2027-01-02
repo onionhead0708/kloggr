@@ -693,6 +693,7 @@ name = "繁體中文 (draft)"
 "{file} — indexing {percent}%" = "{file} — 正在建立索引 {percent}%"  # new
 "{file} — indexing…" = "{file} — 正在建立索引…"  # new
 "{file} — saving {percent}%" = "{file} — 正在儲存 {percent}%"  # new
+"{file} — {size}{modified} — 1 line — {encoding}" = "{file} — {size}{modified} — 1 行 — {encoding}"  # new
 "{file} — {size}{modified} — {count} lines — {encoding}" = "{file} — {size}{modified} — {count} 行 — {encoding}"  # new
 "{file}: watch \"{pattern}\"" = "{file}：監看「{pattern}」"  # new
 "{first}\n\nThe report is saved in {saved}.{others} Report issue opens a new GitHub issue with it, and copies it to the clipboard." = "{first}\n\n報告已儲存在 {saved}。{others}「回報問題」會用它建立一個 GitHub issue，並將其複製到剪貼簿。"  # new

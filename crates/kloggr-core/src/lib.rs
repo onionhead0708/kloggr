@@ -57,6 +57,7 @@ pub mod searches;
 pub mod selection;
 pub mod settings;
 pub mod stdin;
+pub mod temp_root;
 pub mod text;
 pub mod version_check;
 pub mod viewport;
