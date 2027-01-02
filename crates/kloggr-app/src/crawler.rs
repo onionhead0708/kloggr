@@ -5630,6 +5630,57 @@ java.lang.IllegalStateException: boom
         assert_eq!(left(&crawler, cx), 0);
     }
 
+    /// Quick find in table mode scrolls to where the match is in the table
+    /// (cells are padded, the thread column is hidden), and not at all for
+    /// a match in a hidden column.
+    #[gpui::test]
+    fn quick_find_scrolls_in_table_columns(cx: &mut TestAppContext) {
+        let head = "2027-01-02 09:58:00.158 [main] INFO  c.e.Api - ";
+        let text = format!("{head}{}needle{}\n", "a ".repeat(300), " b".repeat(300));
+        let log = TempLog::with_text("table-find", &text);
+        let (crawler, cx) = crawler(cx, &log);
+        cx.update(|_, cx| crate::table::TableFormats::init(None, cx));
+        crawler.update(cx, |c, cx| c.set_table_mode(true, cx));
+        cx.run_until_parked();
+        let at = text.find("needle").unwrap();
+        let found = kloggr_core::search::find::Found {
+            row: 0,
+            cols: at..at + 6,
+        };
+        let (table_cols, left, cols) = crawler.update(cx, |c, cx| {
+            c.main.update(cx, |v, cx| {
+                v.show_found(&found, cx);
+                let log = c.log.clone().unwrap();
+                let t = v.table().unwrap();
+                let row = t.row_once(&log, &log.text_line(0).unwrap());
+                let vp = v.viewport();
+                (
+                    row.to_table(found.cols.clone())[0].clone(),
+                    vp.left(),
+                    vp.cols(),
+                )
+            })
+        });
+        assert_ne!(table_cols.start, at, "cells moved it");
+        // Scrolled just enough: the match's table columns end at the right.
+        assert_eq!(left + cols, table_cols.end, "{table_cols:?} from {left}");
+        // "main" is in the hidden thread column: no scroll.
+        let main = text.find("main").unwrap();
+        let after = crawler.update(cx, |c, cx| {
+            c.main.update(cx, |v, cx| {
+                v.show_found(
+                    &kloggr_core::search::find::Found {
+                        row: 0,
+                        cols: main..main + 4,
+                    },
+                    cx,
+                );
+                v.viewport().left()
+            })
+        });
+        assert_eq!(after, left);
+    }
+
     /// Table mode (#53): the hidden results view never has the focus, so
     /// the keys keep working.
     #[gpui::test]

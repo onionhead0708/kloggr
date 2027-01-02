@@ -1297,11 +1297,30 @@ impl LogView {
         if log.line(line).is_none_or(|b| b.len() > MAX_HIGHLIGHT_LINE) {
             return;
         }
-        if let Some(cols) = find::match_columns(log, matcher, line).first() {
-            let last = cols.end.max(cols.start + 1) - 1;
-            self.viewport.reveal_col(last);
-            self.viewport.reveal_col(cols.start);
+        if let Some(cols) = find::match_columns(log, matcher, line).first().cloned() {
+            let row = self.cursor;
+            self.reveal_cols(row, cols, cx);
         }
+    }
+
+    /// Scrolls sideways to show line columns `cols` of view row `row`: in
+    /// table mode, where they are in the table (#53); not at all when they
+    /// are in a hidden column.
+    fn reveal_cols(&mut self, row: usize, cols: std::ops::Range<usize>, cx: &App) {
+        let cols = if self.table.is_some() {
+            let Some(shown) = self
+                .table_row_of(row, cx)
+                .and_then(|r| r.to_table(cols).into_iter().next())
+            else {
+                return;
+            };
+            shown
+        } else {
+            cols
+        };
+        let last = cols.end.max(cols.start + 1) - 1;
+        self.viewport.reveal_col(last);
+        self.viewport.reveal_col(cols.start);
     }
 
     #[cfg(test)]
@@ -1948,8 +1967,7 @@ impl LogView {
         let last = found.cols.end.max(found.cols.start + 1) - 1;
         self.select(Selection::portion(found.row, found.cols.start, last), cx);
         self.viewport.reveal_line(found.row);
-        self.viewport.reveal_col(last);
-        self.viewport.reveal_col(found.cols.start);
+        self.reveal_cols(found.row, found.cols.clone(), cx);
         self.check_follow(cx);
         cx.notify();
     }
@@ -2259,11 +2277,16 @@ impl LogView {
     /// Widest of `rows`, in display columns (expanded).
     fn rows_width(&self, rows: std::ops::Range<usize>, cx: &App) -> usize {
         let Some(log) = &self.log else { return 0 };
-        rows.filter_map(|r| self.line_of(r, cx))
-            .filter_map(|l| log.line_text(l))
-            .map(|l| text::columns(&l))
-            .max()
-            .unwrap_or(0)
+        rows.filter_map(|r| {
+            let cols = text::columns(&log.line_text(self.line_of(r, cx)?)?);
+            // Table mode (#53): the row's width in the table.
+            Some(match &self.table {
+                Some(_) => self.table_row_of(r, cx)?.table_cols(cols),
+                None => cols,
+            })
+        })
+        .max()
+        .unwrap_or(0)
     }
 
     fn selection_width(&self, cx: &App) -> usize {

@@ -330,6 +330,16 @@ pub struct FormatsEditor {
     /// Inputs are being filled from the format: their Change events
     /// mustn't write back.
     loading: bool,
+    /// The errors and the preview, worked out again only when the formats
+    /// or the selection change, not on every redraw.
+    computed: Option<Computed>,
+}
+
+struct Computed {
+    formats: Formats,
+    selected: String,
+    errors: Vec<(String, String)>,
+    preview: Option<Result<Preview, String>>,
 }
 
 impl EventEmitter<Close> for FormatsEditor {}
@@ -385,6 +395,7 @@ impl FormatsEditor {
             message: None,
             _subscriptions: subs,
             loading: false,
+            computed: None,
         };
         this.select(selected, window, cx);
         this
@@ -785,6 +796,23 @@ impl FormatsEditor {
     }
 
     /// The errors of the user's formats, the selected one's first.
+    /// Fills [`Self::computed`] for the current formats and selection.
+    fn compute(&mut self) -> &Computed {
+        let fresh = self
+            .computed
+            .as_ref()
+            .is_some_and(|c| c.formats == self.formats && c.selected == self.selected);
+        if !fresh {
+            self.computed = Some(Computed {
+                formats: self.formats.clone(),
+                selected: self.selected.clone(),
+                errors: self.errors(),
+                preview: self.current().map(|f| preview(f, &self.lines)),
+            });
+        }
+        self.computed.as_ref().expect("just filled")
+    }
+
     fn errors(&self) -> Vec<(String, String)> {
         let mut out: Vec<(String, String)> = self
             .formats
@@ -865,6 +893,17 @@ struct Preview {
     bad_times: Vec<(String, String)>,
 }
 
+/// The preview shows this much of a line or a cell: enough for its columns,
+/// and a huge line isn't shaped whole.
+const PREVIEW_CHARS: usize = 300;
+
+fn shown(text: &str) -> String {
+    match text.char_indices().nth(PREVIEW_CHARS) {
+        Some((i, _)) => format!("{}…", &text[..i]),
+        None => text.to_owned(),
+    }
+}
+
 fn preview(f: &Format, lines: &[String]) -> Result<Preview, String> {
     let parser = Parser::new(f.clone()).map_err(|e| e.to_string())?;
     let names: Vec<String> = parser.columns().iter().map(|c| c.name.clone()).collect();
@@ -884,7 +923,7 @@ fn preview(f: &Format, lines: &[String]) -> Result<Preview, String> {
                     && c.time_key(&line.as_bytes()[r.clone()]).is_none()
                     && !bad_times.iter().any(|(n, _)| *n == c.name)
                 {
-                    bad_times.push((c.name.clone(), line[r.clone()].to_owned()));
+                    bad_times.push((c.name.clone(), shown(&line[r.clone()])));
                 }
             }
         }
@@ -892,10 +931,10 @@ fn preview(f: &Format, lines: &[String]) -> Result<Preview, String> {
             let cells = ok.then(|| {
                 fields
                     .iter()
-                    .map(|r| r.clone().map_or(String::new(), |r| line[r].to_owned()))
+                    .map(|r| r.clone().map_or(String::new(), |r| shown(&line[r])))
                     .collect()
             });
-            rows.push((line.clone(), cells));
+            rows.push((shown(line), cells));
         }
     }
     Ok(Preview {
@@ -919,7 +958,7 @@ impl Render for FormatsEditor {
         );
         let editable = self.is_user(&self.selected);
         let current = self.current().cloned();
-        let errors = self.errors();
+        let errors = self.compute().errors.clone();
         // The list: the user's formats, then the built-in ones.
         let item = |f: &Format, builtin: bool, cx: &mut Context<Self>| {
             let id = f.id.clone();
@@ -1129,7 +1168,15 @@ impl FormatsEditor {
                 .flex_1()
                 .child(Input::new(input).small().disabled(!editable))
         };
-        let preview = preview(f, &self.lines);
+        let computed = self.computed.as_ref().and_then(|c| c.preview.as_ref());
+        let owned;
+        let preview = match computed {
+            Some(p) => p,
+            None => {
+                owned = preview(f, &self.lines);
+                &owned
+            }
+        };
         let error = errors
             .iter()
             .find(|(id, _)| *id == f.id)
@@ -1247,7 +1294,7 @@ impl FormatsEditor {
                     }))
                 })
         });
-        let preview_el = match &preview {
+        let preview_el = match preview {
             Ok(p) => {
                 // Each column as wide as its values (at most 32
                 // characters), the last one taking the rest.
@@ -1506,6 +1553,25 @@ mod tests {
             TableFormats::init(None, cx);
         });
         cx.add_window_view(|window, cx| FormatsEditor::new(id, lines(), window, cx))
+    }
+
+    /// A huge line's cells and text are cut for the preview.
+    #[test]
+    fn preview_cuts_huge_lines() {
+        let f = format::builtin()
+            .into_iter()
+            .find(|f| f.id == "builtin:logback-log4j")
+            .unwrap();
+        let long = format!(
+            "2027-01-02 09:58:00.158 [main] INFO  c.e.Api - {}",
+            "x".repeat(60_000)
+        );
+        let p = preview(&f, &[long.clone(), "y".repeat(60_000)]).unwrap();
+        let (line, cells) = &p.rows[0];
+        let message = cells.as_ref().unwrap().last().unwrap();
+        assert_eq!(message.chars().count(), PREVIEW_CHARS + 1, "cut, with …");
+        assert!(line.chars().count() <= PREVIEW_CHARS + 1);
+        assert!(p.rows[1].0.chars().count() <= PREVIEW_CHARS + 1);
     }
 
     /// The preview splits the lines and counts those that don't.

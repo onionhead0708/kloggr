@@ -184,6 +184,16 @@ impl TableRow {
         self.fixed_cols
     }
 
+    /// The row's width in table columns, for a line `line_cols` wide: the
+    /// cells before the last, then the last one's part of the line.
+    pub fn table_cols(&self, line_cols: usize) -> usize {
+        match self.last {
+            None => self.fixed_cols,
+            Some((from, Some(to))) => self.fixed_cols + to - from,
+            Some((from, None)) => self.fixed_cols + line_cols.saturating_sub(from),
+        }
+    }
+
     /// The segments, with the last column's (`to` unbounded as
     /// `usize::MAX`).
     fn all_segments(&self) -> impl Iterator<Item = Segment> + '_ {
@@ -286,15 +296,21 @@ impl TableRow {
     }
 }
 
+/// The first [`PARSE_LIMIT`] bytes of a line, in whole code units of
+/// `encoding`: all that splitting a line into columns reads, so a huge line
+/// costs no more than that.
+pub fn line_head(encoding: Encoding, bytes: &[u8]) -> &[u8] {
+    let mut end = bytes.len().min(PARSE_LIMIT);
+    let unit = usize::from(encoding.line_feed().width.max(1));
+    end -= end % unit;
+    &bytes[..end]
+}
+
 /// The first [`PARSE_LIMIT`] bytes of a line, decoded, and whether the
 /// line is longer.
 fn decoded_head(encoding: Encoding, bytes: &[u8]) -> (std::borrow::Cow<'_, str>, bool) {
     let cut = bytes.len() > PARSE_LIMIT;
-    let mut end = bytes.len().min(PARSE_LIMIT);
-    // Whole characters of a multi-byte encoding.
-    let unit = usize::from(encoding.line_feed().width.max(1));
-    end -= end % unit;
-    (encoding.decode(&bytes[..end]), cut)
+    (encoding.decode(line_head(encoding, bytes)), cut)
 }
 
 /// The header: each column's name cut or padded to its width.
@@ -438,6 +454,10 @@ mod tests {
         assert_eq!(r.fixed_cols(), 5 + GAP + 4 + GAP);
         let w = r.window(Encoding::UTF_8, line.as_bytes(), 0, 1000);
         assert_eq!(w.total_cols, Some(15 + 16));
+        // End scrolls to this width: the padded cells, then the message.
+        assert_eq!(r.table_cols(text::columns(line)), w.total_cols.unwrap());
+        let whole = row("no fields", &ALL);
+        assert_eq!(whole.table_cols(9), 9);
     }
 
     #[test]

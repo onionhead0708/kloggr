@@ -132,17 +132,28 @@ impl TableFormats {
 
 /// The lines used to pick a format and to fit the columns: the file's
 /// first lines and some from its middle, as shown.
+/// Each line's start only ([`table::line_head`]): a file of 10 MB lines
+/// costs 400 × 64 KiB at most.
 fn sample(log: &LogFile) -> Vec<Vec<u8>> {
     format::detect_sample(log.line_count())
-        .filter_map(|n| log.text_line(n).map(|l| l.into_owned()))
+        .filter_map(|n| {
+            log.text_line(n)
+                .map(|l| table::line_head(log.encoding(), &l).to_vec())
+        })
         .collect()
 }
 
 /// The lines the Table Formats dialog previews (#53): the file's first
-/// lines, decoded.
+/// lines, decoded, each its start only as in [`sample`].
 pub fn preview_lines(log: &LogFile) -> Vec<String> {
     (0..log.line_count().min(format::DETECT_LINES))
-        .filter_map(|n| log.line_text(n).map(|l| l.into_owned()))
+        .filter_map(|n| {
+            log.text_line(n).map(|l| {
+                log.encoding()
+                    .decode(table::line_head(log.encoding(), &l))
+                    .into_owned()
+            })
+        })
         .collect()
 }
 
@@ -485,6 +496,34 @@ mod tests {
 
     fn shown(t: &TableState) -> Vec<&str> {
         t.columns().iter().map(|c| t.names()[c.field]).collect()
+    }
+
+    /// A file of huge lines: picking the format, building the table and the
+    /// preview read each line's start only, fast.
+    #[test]
+    fn huge_lines() {
+        let path = std::env::temp_dir().join(format!("kloggr-table-{}-huge", std::process::id()));
+        let mut text = String::new();
+        for i in 0..3 {
+            text.push_str(&format!(
+                "2027-01-02 09:58:0{i}.158 [main] INFO  c.e.Api - "
+            ));
+            text.push_str(&"x".repeat(10 * 1024 * 1024));
+            text.push('\n');
+        }
+        std::fs::write(&path, text).unwrap();
+        let log = LogFile::open(&path).unwrap();
+        let (parsers, _) = Formats::default().parsers();
+        let parsers: Arc<[Parser]> = parsers.into();
+        let start = std::time::Instant::now();
+        let i = choose(&parsers, &log, None).unwrap();
+        let t = TableState::new(parsers, i, None, &log);
+        let lines = preview_lines(&log);
+        assert!(start.elapsed() < std::time::Duration::from_secs(1));
+        assert_eq!(t.format().id, "builtin:logback-log4j");
+        assert_eq!(lines.len(), 3);
+        assert!(lines.iter().all(|l| l.len() == table::PARSE_LIMIT), "cut");
+        let _ = std::fs::remove_file(path);
     }
 
     /// Hiding, moving and widening columns make a layout that a new
