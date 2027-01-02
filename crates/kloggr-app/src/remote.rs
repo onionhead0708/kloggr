@@ -30,6 +30,7 @@ use kloggr_core::download;
 use kloggr_core::remote::{Control, Event, Fetch};
 
 use crate::archives;
+use crate::dialogs::Role;
 use crate::preferences::Preferences;
 use crate::tr;
 
@@ -427,20 +428,24 @@ pub fn open_dialog(
                 h_flex()
                     .justify_end()
                     .gap_2()
-                    .child(
-                        Button::new("url-cancel")
-                            .label(tr!("Cancel"))
-                            .small()
-                            .on_click(|_, window, cx| window.close_dialog(cx)),
-                    )
-                    .child(
-                        Button::new("url-ok")
-                            .label(tr!("Open"))
-                            .small()
-                            .primary()
-                            .disabled(!accepted)
-                            .on_click(on_ok),
-                    ),
+                    .children(crate::dialogs::ordered(vec![
+                        (
+                            Role::Cancel,
+                            Button::new("url-cancel")
+                                .label(tr!("Cancel"))
+                                .small()
+                                .on_click(|_, window, cx| window.close_dialog(cx)),
+                        ),
+                        (
+                            Role::Ok,
+                            Button::new("url-ok")
+                                .label(tr!("Open"))
+                                .small()
+                                .primary()
+                                .disabled(!accepted)
+                                .on_click(on_ok),
+                        ),
+                    ])),
             )
     });
 }

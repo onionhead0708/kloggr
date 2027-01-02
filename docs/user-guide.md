@@ -974,6 +974,13 @@ it. Ctrl+N adds a tab; the text of the current tab has the keyboard focus.
   the key in effect, and "Reload" or the action's name when it has none. On
   macOS keys are written with the menus' symbols: ⌘W, ⇧⌘F, ⌃⇧1.
 
+**OK** applies the changes and closes the window, **Apply** applies them and
+keeps it open, and **Cancel** (or Escape) closes it without applying; Enter is
+OK. The buttons are in the order of the system: OK, Cancel, Apply on Windows,
+and Cancel, Apply, OK on macOS and Linux. The same goes for the other dialogs
+(highlighters, predefined filters, the watch list) and for questions such as
+Edit > Clear File, where Escape answers Cancel and Enter the highlighted button.
+
 Each colour option shows the colour in use; **Default** goes back to the
 style's own colour. Settings that only apply when another is on (the log
 levels, extracting without asking, the watch interval) are greyed out while

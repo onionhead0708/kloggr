@@ -387,25 +387,29 @@ impl Crawler {
                         h_flex()
                             .justify_end()
                             .gap_2()
-                            .child(
-                                Button::new("records-cancel")
-                                    .label(tr!("Cancel"))
-                                    .small()
-                                    .outline()
-                                    .on_click(
-                                        cx.listener(|this, _, _, cx| this.close_records_popup(cx)),
-                                    ),
-                            )
-                            .child(
-                                Button::new("records-show")
-                                    .label(tr!("Show records"))
-                                    .small()
-                                    .primary()
-                                    .disabled(error.is_some())
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.show_records(window, cx)
-                                    })),
-                            ),
+                            .children(crate::dialogs::ordered(vec![
+                                (
+                                    crate::dialogs::Role::Cancel,
+                                    Button::new("records-cancel")
+                                        .label(tr!("Cancel"))
+                                        .small()
+                                        .outline()
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.close_records_popup(cx)
+                                        })),
+                                ),
+                                (
+                                    crate::dialogs::Role::Ok,
+                                    Button::new("records-show")
+                                        .label(tr!("Show records"))
+                                        .small()
+                                        .primary()
+                                        .disabled(error.is_some())
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.show_records(window, cx)
+                                        })),
+                                ),
+                            ])),
                     ),
             )
             .with_priority(1),

@@ -5,6 +5,8 @@
 //! Recent, or by dropping them on the window, each in its tab. Recent files
 //! are kept in the session file (see [`kloggr_core::settings`]).
 
+use crate::dialogs::AlertButtons as _;
+use gpui::PromptButton;
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -1118,12 +1120,14 @@ impl Workspace {
                     this.save_named_session(&name, cx);
                     return;
                 }
-                let (yes, no) = (tr!("Replace"), tr!("Cancel"));
                 let answer = window.prompt(
                     PromptLevel::Warning,
                     &tr!("A session called {name} exists. Replace it?", name = name),
                     None,
-                    &[yes.as_ref(), no.as_ref()],
+                    &[
+                        PromptButton::new(tr!("Replace")),
+                        PromptButton::cancel(tr!("Cancel")),
+                    ],
                     cx,
                 );
                 cx.spawn_in(window, async move |this, cx| {
@@ -1296,8 +1300,7 @@ impl Workspace {
                             "Extract {file} to a temporary folder?",
                             file = file_name(&path),
                         ))
-                        .show_cancel(true)
-                        .ok_text(tr!("Extract"))
+                        .platform_buttons(tr!("Extract"), Some(tr!("Cancel")))
                         .on_ok(move |_, window, cx| {
                             let path = path.clone();
                             this.update(cx, |ws, cx| ws.extract(path, kind, window, cx))
@@ -2790,7 +2793,6 @@ impl Workspace {
             self.open(path, window, cx);
             return;
         }
-        let (yes, no) = (tr!("Yes"), tr!("No"));
         let answer = window.prompt(
             PromptLevel::Warning,
             &tr!(
@@ -2798,7 +2800,10 @@ impl Workspace {
                 file = path.display(),
             ),
             None,
-            &[yes.as_ref(), no.as_ref()],
+            &[
+                PromptButton::new(tr!("Remove")),
+                PromptButton::cancel(tr!("Keep")),
+            ],
             cx,
         );
         cx.spawn_in(window, async move |this, cx| {
@@ -2820,7 +2825,6 @@ impl Workspace {
             self.open(path, window, cx);
             return;
         }
-        let (yes, no) = (tr!("Yes"), tr!("No"));
         let answer = window.prompt(
             PromptLevel::Warning,
             &tr!(
@@ -2828,7 +2832,10 @@ impl Workspace {
                 file = path.display(),
             ),
             None,
-            &[yes.as_ref(), no.as_ref()],
+            &[
+                PromptButton::new(tr!("Remove")),
+                PromptButton::cancel(tr!("Keep")),
+            ],
             cx,
         );
         cx.spawn_in(window, async move |this, cx| {
@@ -2934,9 +2941,7 @@ impl Workspace {
                 .description(tr!(
                     "Open in Editor asked the system to open the file, and the system opened it in kloggr. Set the editor to use in Options > File > External editor."
                 ))
-                .show_cancel(true)
-                .ok_text(tr!("Options…"))
-                .cancel_text(tr!("Close"))
+                .platform_buttons(tr!("Options…"), Some(tr!("Close")))
                 .on_ok(|_, window, cx| {
                     window.dispatch_action(Box::new(ShowOptions), cx);
                     true
@@ -2955,7 +2960,6 @@ impl Workspace {
         }
         // #61: Clear View Only hides the lines and keeps the file, for
         // users who expect Ctrl+X to clear the screen.
-        let (view_only, clear, cancel) = (tr!("Clear View Only"), tr!("Clear"), tr!("Cancel"));
         let answer = window.prompt(
             PromptLevel::Warning,
             &tr!(
@@ -2963,7 +2967,11 @@ impl Workspace {
                 file = tab.path.display(),
             ),
             None,
-            &[view_only.as_ref(), clear.as_ref(), cancel.as_ref()],
+            &[
+                PromptButton::new(tr!("Clear View Only")),
+                PromptButton::new(tr!("Clear")),
+                PromptButton::cancel(tr!("Cancel")),
+            ],
             cx,
         );
         cx.spawn_in(window, async move |_, cx| {
@@ -2978,9 +2986,14 @@ impl Workspace {
             let task = crawler.update(cx, |c, cx| c.clear_file(cx));
             if let Err(e) = task.await {
                 let message = tr!("Cannot clear the file: {error}", error = e);
-                let ok = tr!("OK");
                 if let Ok(shown) = cx.update(|window, cx| {
-                    window.prompt(PromptLevel::Critical, &message, None, &[ok.as_ref()], cx)
+                    window.prompt(
+                        PromptLevel::Critical,
+                        &message,
+                        None,
+                        &[PromptButton::ok(tr!("OK"))],
+                        cx,
+                    )
                 }) {
                     shown.await.ok();
                 }
@@ -3224,20 +3237,24 @@ impl Workspace {
                         .flex()
                         .justify_end()
                         .gap_2()
-                        .child(
-                            Button::new("prompt-cancel")
-                                .label(tr!("Cancel"))
-                                .small()
-                                .on_click(|_, window, cx| window.close_dialog(cx)),
-                        )
-                        .child(
-                            Button::new("prompt-ok")
-                                .label(ok.clone())
-                                .small()
-                                .primary()
-                                .disabled(!accepted)
-                                .on_click(on_ok),
-                        ),
+                        .children(crate::dialogs::ordered(vec![
+                            (
+                                crate::dialogs::Role::Cancel,
+                                Button::new("prompt-cancel")
+                                    .label(tr!("Cancel"))
+                                    .small()
+                                    .on_click(|_, window, cx| window.close_dialog(cx)),
+                            ),
+                            (
+                                crate::dialogs::Role::Ok,
+                                Button::new("prompt-ok")
+                                    .label(ok.clone())
+                                    .small()
+                                    .primary()
+                                    .disabled(!accepted)
+                                    .on_click(on_ok),
+                            ),
+                        ])),
                 )
         });
     }
@@ -3609,9 +3626,9 @@ impl Render for Workspace {
                 }
                 this.update_menus(cx);
             }))
-            .on_action(
-                cx.listener(|_, _: &ShowOptions, window, cx| options_dialog::open(window, cx)),
-            )
+            .on_action(cx.listener(|_, _: &ShowOptions, window, cx| {
+                options_dialog::open(window, cx);
+            }))
             .on_action(
                 cx.listener(|_, _: &OpenScratchpad, _, cx| {
                     crate::scratchpad::show(cx, |_, _, _| {})
@@ -4410,7 +4427,7 @@ mod tests {
         std::fs::remove_file(&b).unwrap();
         cx.dispatch_action(OpenRecent { path: b.clone() });
         assert!(cx.has_pending_prompt());
-        cx.simulate_prompt_answer("Yes");
+        cx.simulate_prompt_answer("Remove");
         cx.run_until_parked();
         assert_eq!(recent(&ws, cx), std::slice::from_ref(&a));
         assert_eq!(Session::load(&fx.config()).recent_files.files(), [a]);
@@ -4815,6 +4832,57 @@ mod tests {
         assert!(ws.read_with(cx, |ws, _| ws.status().contains("indexing 0%")));
         cx.simulate_keystrokes("escape");
         assert_eq!(ws.read_with(cx, |ws, _| ws.tabs.len()), 0);
+    }
+
+    /// Tools > Options… opened from the menu answers Escape (Cancel) and
+    /// Enter (OK) (#182).
+    #[gpui::test]
+    fn options_dialog_answers_escape_and_enter(cx: &mut TestAppContext) {
+        let fx = Fixture::new("options-keys");
+        let (ws, cx) = workspace(cx, fx.config());
+        // Opens the dialog and turns the overview off in it.
+        let open = |cx: &mut VisualTestContext| {
+            // As from the Tools menu: the focus goes back after the action.
+            let editor = ws.update_in(cx, |ws, window, cx| {
+                let editor = options_dialog::open(window, cx);
+                window.focus(&ws.focus, cx);
+                editor
+            });
+            cx.run_until_parked();
+            assert!(cx.update(|window, cx| window.has_active_dialog(cx)));
+            editor.update(cx, |e, _| e.options_mut().view.overview = false);
+        };
+        let dialog_open =
+            |cx: &mut VisualTestContext| cx.update(|window, cx| window.has_active_dialog(cx));
+        let overview =
+            |cx: &mut VisualTestContext| cx.update(|_, cx| Preferences::get(cx).view.overview);
+        assert!(overview(cx));
+        // Escape: closed, nothing applied.
+        open(cx);
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert!(!dialog_open(cx));
+        assert!(overview(cx));
+        // Enter: OK (it applies, then closes).
+        open(cx);
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert!(!dialog_open(cx));
+        assert!(!overview(cx));
+    }
+
+    /// The Options buttons stay in a small window: the tabs scroll (#182).
+    #[gpui::test]
+    fn options_footer_fits_a_small_window(cx: &mut TestAppContext) {
+        let fx = Fixture::new("options-small");
+        let (ws, cx) = workspace(cx, fx.config());
+        cx.simulate_resize(gpui::size(px(900.), px(480.)));
+        ws.update_in(cx, |_, window, cx| {
+            options_dialog::open(window, cx);
+        });
+        cx.run_until_parked();
+        let footer = cx.debug_bounds("options-footer").expect("drawn");
+        assert!(footer.bottom() <= px(480.), "{footer:?}");
     }
 
     /// Escape closes Help > About, as it closes the other dialogs (issue #90).
@@ -5713,7 +5781,7 @@ mod tests {
         std::fs::remove_file(&b).unwrap();
         cx.dispatch_action(OpenFavorite { path: b.clone() });
         assert!(cx.has_pending_prompt());
-        cx.simulate_prompt_answer("Yes");
+        cx.simulate_prompt_answer("Remove");
         cx.run_until_parked();
         assert!(Session::load(&fx.config()).favorites.is_empty());
         assert!(ws.read_with(cx, |ws, _| ws.session.favorites.is_empty()));

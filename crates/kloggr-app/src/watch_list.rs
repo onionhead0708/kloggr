@@ -10,6 +10,7 @@ use std::sync::atomic::AtomicBool;
 
 use crate::background;
 use crate::crawler::{Crawler, CrawlerEvent, NewMatches, WatchNotice};
+use crate::dialogs::Role;
 use crate::icons::Lucide;
 use crate::tr;
 use gpui::prelude::FluentBuilder as _;
@@ -349,6 +350,13 @@ impl WatchListEditor {
         cx.notify();
     }
 
+    /// OK, or Enter (#182).
+    pub fn ok(&mut self, cx: &mut Context<Self>) -> bool {
+        self.apply(cx);
+        cx.emit(Close);
+        false
+    }
+
     pub fn apply(&mut self, cx: &mut Context<Self>) {
         let list = self.list(cx);
         WatchLists::set(list, cx);
@@ -560,22 +568,25 @@ impl Render for WatchListEditor {
                             .truncate()
                             .children(self.message.clone()),
                     )
-                    .child(
-                        Button::new("watch-cancel")
-                            .label(tr!("Cancel"))
-                            .small()
-                            .on_click(cx.listener(|_, _, _, cx| cx.emit(Close))),
-                    )
-                    .child(
-                        Button::new("watch-ok")
-                            .label(tr!("OK"))
-                            .small()
-                            .primary()
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.apply(cx);
-                                cx.emit(Close);
-                            })),
-                    ),
+                    .children(crate::dialogs::ordered(vec![
+                        (
+                            Role::Cancel,
+                            Button::new("watch-cancel")
+                                .label(tr!("Cancel"))
+                                .small()
+                                .on_click(cx.listener(|_, _, _, cx| cx.emit(Close))),
+                        ),
+                        (
+                            Role::Ok,
+                            Button::new("watch-ok")
+                                .label(tr!("OK"))
+                                .small()
+                                .primary()
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.ok(cx);
+                                })),
+                        ),
+                    ])),
             )
     }
 }
@@ -588,12 +599,14 @@ pub fn edit_watch_list(window: &mut Window, cx: &mut App) {
             window.close_dialog(cx)
         })
         .detach();
-    window.open_dialog(cx, move |dialog, _, _| {
-        dialog
-            .title(tr!("Watch list"))
-            .w(px(1080.))
-            .child(editor.clone())
-    });
+    crate::dialogs::open_editor(
+        tr!("Watch list"),
+        1080.,
+        editor,
+        |e, _, cx| e.update(cx, |e, cx| e.ok(cx)),
+        window,
+        cx,
+    );
 }
 
 #[cfg(test)]
