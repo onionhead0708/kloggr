@@ -340,6 +340,10 @@ pub struct View {
     /// Table mode (#53): the most rows a column sort keeps. With more rows,
     /// the table shows the first this many in that order (the top N).
     pub table_sort_limit: usize,
+    /// Table mode's CSV/TSV export (#53): `'` before cells a spreadsheet
+    /// could run as a formula (`=`, `+`, `-`, `@`), unless they are
+    /// numbers. Log text is untrusted.
+    pub table_formula_guard: bool,
 }
 
 impl Default for View {
@@ -366,6 +370,7 @@ impl Default for View {
             view_background: None,
             view_foreground: None,
             table_sort_limit: crate::format::rows::DEFAULT_SORT_LIMIT,
+            table_formula_guard: true,
         }
     }
 }

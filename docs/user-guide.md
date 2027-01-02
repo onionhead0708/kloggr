@@ -806,7 +806,8 @@ next to the search bar:
 - The columns, their order and widths are kept per format, for every file
   in that format. Table mode and the format chosen are kept per file in the
   session.
-- Table mode has no results view or Export result. The search bar moves
+- Table mode has no results view: **Export result ▾** in the status line
+  exports the table instead (below). The search bar moves
   into the strip, and a search **keeps the rows** with a match in any of
   their lines (a stack trace line too), together with the column filters
   below. Clearing the search box (its ×) shows every row again. Quick find
@@ -865,6 +866,36 @@ sorts by its bytes, with capitals first.
 - While the file is followed, new rows are filtered and sorted into place.
 
 The filters, the sort and the fold are kept per file in the session.
+
+### Exporting the table
+
+**Export result ▾** at the end of the status line writes the table as CSV
+or TSV, for a spreadsheet:
+
+- **Export Table as CSV…** and **Export Table as TSV…** ask for a file;
+  **Copy Table as TSV** puts the table on the clipboard, ready to paste
+  into a spreadsheet.
+- **Export Selected Rows as CSV…** and **Copy Selected Rows as TSV** do
+  the same for the rows selected.
+
+What is written is what the table shows: a header line with the columns
+shown, in their order, then the rows the search and the filters keep, in
+the table's order (sorted, newest first or the file's). A row's stack
+trace lines go into its message column with line breaks, folded or not.
+Hidden lines are left out.
+
+- **CSV** follows RFC 4180 (quotes around cells with commas, quotes or
+  line breaks) and starts with a UTF-8 byte order mark, so that Excel
+  reads the text right. **TSV** writes tabs and line breaks in a cell as
+  `\t` and `\n`, so each row stays on one line.
+- A log's text is untrusted: a cell starting with `=`, `+`, `-` or `@`
+  could run as a formula in a spreadsheet. kloggr writes `'` before such
+  cells, unless they are numbers. **Tools > Options > View > Keep formulas
+  from running in exports** turns this off.
+- The export runs in the background, with its progress in the status line
+  (**View > Stop** ends it, leaving the file as it was). A copy of more
+  than 64 MiB asks first, and more than 1 GiB isn't copied: export to a
+  file instead.
 
 kloggr comes with formats for logback and log4j, Python's logging, Android
 logcat, HTTP access logs, syslog and journalctl, and lines starting with

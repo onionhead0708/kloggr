@@ -2422,12 +2422,12 @@ impl Workspace {
 
     /// Export result ▾ at the end of the status bar (#147): the results
     /// view's rows, or its selected lines, to the clipboard or a file.
-    fn export_button(&self, cx: &App) -> Option<impl IntoElement + use<>> {
+    fn export_button(&self, cx: &App) -> Option<gpui::AnyElement> {
         let crawler = self.crawler().filter(|_| self.error.is_none())?;
         let c = crawler.read(cx);
-        // Table mode has no results (#53); its own export comes with PR 4.
+        // Table mode has no results view: the table's own export (#53).
         if c.is_table_mode() {
-            return None;
+            return Some(Self::table_export_button(crawler.clone()).into_any_element());
         }
         let view = c.filtered.clone();
         let empty = c.filter.read(cx).row_count() == 0;
@@ -2478,8 +2478,71 @@ impl Workspace {
                         )
                         .disabled(lines == 0),
                     )
-                }),
+                })
+                .into_any_element(),
         )
+    }
+
+    /// Table mode's Export result ▾ (#53): the table, or its selected
+    /// rows, as CSV or TSV, to a file or the clipboard.
+    fn table_export_button(crawler: Entity<Crawler>) -> impl IntoElement {
+        use crate::table_export::Target;
+        use kloggr_core::format::delimited::Delimited;
+        Button::new("export-result")
+            .label(tr!("Export result"))
+            .xsmall()
+            .ghost()
+            .dropdown_caret(true)
+            .debug_selector(|| "export-table".into())
+            .dropdown_menu_with_anchor(gpui::Anchor::BottomRight, move |menu, _, cx| {
+                let rows = crawler.read(cx).selected_table_rows(cx);
+                let count = match rows {
+                    None => String::new(),
+                    Some(1) => tr!(" (1 row)").to_string(),
+                    Some(n) => {
+                        tr!(" ({count} rows)", count = crate::table_rows::group(n)).to_string()
+                    }
+                };
+                let item = |label: String, target: fn() -> Target, selected: bool| {
+                    let crawler = crawler.clone();
+                    PopupMenuItem::new(label).on_click(move |_, window, cx| {
+                        crawler.update(cx, |c, cx| match target() {
+                            Target::File(_, kind) => {
+                                c.export_table_file(kind, selected, window, cx)
+                            }
+                            Target::Clipboard => {
+                                c.export_table_to(Target::Clipboard, selected, window, cx)
+                            }
+                        })
+                    })
+                };
+                let csv = || Target::File(PathBuf::new(), Delimited::Csv);
+                let tsv = || Target::File(PathBuf::new(), Delimited::Tsv);
+                menu.item(item(tr!("Export Table as CSV…").to_string(), csv, false))
+                    .item(item(tr!("Export Table as TSV…").to_string(), tsv, false))
+                    .item(item(
+                        tr!("Copy Table as TSV").to_string(),
+                        || Target::Clipboard,
+                        false,
+                    ))
+                    .separator()
+                    .item(
+                        item(
+                            format!("{}{count}…", tr!("Export Selected Rows as CSV")),
+                            csv,
+                            true,
+                        )
+                        .disabled(rows.is_none()),
+                    )
+                    .item(
+                        item(
+                            format!("{}{count}", tr!("Copy Selected Rows as TSV")),
+                            || Target::Clipboard,
+                            true,
+                        )
+                        .disabled(rows.is_none()),
+                    )
+            })
     }
 
     /// The status bar's "● 3 new matches" (#30): shows the first one.
@@ -5022,11 +5085,14 @@ mod tests {
         cx.dispatch_action(crate::table::ToggleTableMode);
         cx.run_until_parked();
         assert_eq!(item(&ws, cx), Some((true, false)), "checked");
+        // No results: Export result ▾ gives the table's export.
         assert!(cx.debug_bounds("export-result").is_none(), "no results");
+        assert!(cx.debug_bounds("export-table").is_some());
         cx.dispatch_action(crate::table::ToggleTableMode);
         cx.run_until_parked();
         assert_eq!(item(&ws, cx), Some((false, false)));
         assert!(cx.debug_bounds("export-result").is_some());
+        assert!(cx.debug_bounds("export-table").is_none());
     }
 
     #[gpui::test]

@@ -1102,6 +1102,17 @@ impl LogView {
         &self.selection
     }
 
+    #[cfg(test)]
+    pub fn table_mut_for_test(&mut self) -> Option<&mut TableState> {
+        self.table.as_mut()
+    }
+
+    /// Selects rows `first` to `last`.
+    #[cfg(test)]
+    pub fn select_rows_for_test(&mut self, first: usize, last: usize, cx: &mut Context<Self>) {
+        self.select(Selection::range(first, last), cx);
+    }
+
     /// Window points in the margin and in the text of screen row `row`.
     #[cfg(test)]
     pub fn margin_and_text_points(&self, row: f32) -> (Point<Pixels>, Point<Pixels>) {
@@ -1123,7 +1134,7 @@ impl LogView {
         self.viewport
     }
 
-    fn row_count(&self, cx: &App) -> usize {
+    pub(crate) fn row_count(&self, cx: &App) -> usize {
         match (&self.order, self.filtered) {
             (Some(crate::table::RowOrder::Sorted(s)), false) => s.row_count(),
             _ => self.base_row_count(cx),
@@ -1812,6 +1823,147 @@ impl LogView {
     pub fn cancel_save(&mut self) {
         if let Some(cancel) = self.save_cancel.take() {
             cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+
+    /// The file lines of the selected rows, in the view's order (table
+    /// mode's Export Selected Rows, #53). At most `max`: `None` past it.
+    pub(crate) fn selected_lines_up_to(&self, max: usize, cx: &App) -> Option<Vec<usize>> {
+        (self.selection.line_count() <= max).then(|| self.selected_file_lines(cx))
+    }
+
+    /// Table mode's export (#53): `export` written on a worker thread, with
+    /// the progress in the status line and Stop, as Save to file.
+    pub(crate) fn start_table_export(
+        &mut self,
+        export: crate::table_export::Export,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use crate::table_export::Target;
+        if let Target::File(path, _) = &export.target {
+            let same = |a: &Path, b: &Path| {
+                a == b || std::fs::canonicalize(a).ok() == std::fs::canonicalize(b).ok()
+            };
+            if path.exists() && same(path, export.log.path()) {
+                window.open_alert_dialog(cx, |alert, _, _| {
+                    alert
+                        .title(tr!("Export Table"))
+                        .description(tr!("The open file can't be saved over itself."))
+                });
+                return;
+            }
+        }
+        self.cancel_save();
+        let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        self.save_cancel = Some(cancel.clone());
+        enum Event {
+            Progress(u8),
+            Done(std::io::Result<Option<String>>),
+        }
+        let (tx, rx) = async_channel::unbounded();
+        let target = export.target.clone();
+        let max = self.limits.max;
+        crate::background::spawn_blocking(
+            "kloggr-export",
+            move || {
+                let progress = |p| {
+                    tx.send_blocking(Event::Progress(p)).ok();
+                };
+                let result = export.run(max, &cancel, progress);
+                tx.send_blocking(Event::Done(result)).ok();
+            },
+            cx,
+        );
+        cx.emit(LogViewEvent::Saving(Some(0)));
+        cx.spawn_in(window, async move |this, cx| {
+            while let Ok(event) = rx.recv().await {
+                let alive = this.update_in(cx, |v, window, cx| match event {
+                    Event::Progress(p) => cx.emit(LogViewEvent::Saving(Some(p))),
+                    Event::Done(result) => {
+                        v.save_cancel = None;
+                        cx.emit(LogViewEvent::Saving(None));
+                        match result {
+                            Ok(Some(text)) => {
+                                cx.write_to_clipboard(ClipboardItem::new_string(text))
+                            }
+                            Ok(None) => {}
+                            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                            Err(e) if e.kind() == std::io::ErrorKind::FileTooLarge => too_large(
+                                max + 1,
+                                max,
+                                msg!("The table is over {max}, the most that can be copied."),
+                                window,
+                                cx,
+                            ),
+                            Err(e) => {
+                                let message = match &target {
+                                    Target::File(path, _) => tr!(
+                                        "Cannot save {file}: {error}",
+                                        file = path.display(),
+                                        error = e
+                                    ),
+                                    Target::Clipboard => {
+                                        tr!("Cannot copy the table: {error}", error = e)
+                                    }
+                                };
+                                window.open_alert_dialog(cx, move |alert, _, _| {
+                                    alert
+                                        .title(tr!("Export Table"))
+                                        .description(message.clone())
+                                });
+                            }
+                        }
+                    }
+                });
+                if alive.is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    /// Copy Table as TSV (#53): the size guessed from the rows and the
+    /// file's mean line length; above [`CopyLimits::ask`] it asks first,
+    /// above [`CopyLimits::max`] it refuses, as Copy does.
+    pub(crate) fn copy_table(
+        &mut self,
+        export: crate::table_export::Export,
+        rows: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let lines = export.log.line_count().max(1);
+        let bytes = (export.log.byte_len() as u64 / lines as u64).saturating_mul(rows as u64);
+        if bytes <= self.limits.ask {
+            self.start_table_export(export, window, cx);
+        } else if bytes > self.limits.max {
+            too_large(
+                bytes,
+                self.limits.max,
+                msg!("The table is about {size}. At most {max} can be copied."),
+                window,
+                cx,
+            );
+        } else {
+            let this = cx.entity().downgrade();
+            window.open_alert_dialog(cx, move |alert, _, _| {
+                let (this, export) = (this.clone(), export.clone());
+                alert
+                    .title(tr!("Copy"))
+                    .description(tr!(
+                        "The table is about {size}. Copy it to the clipboard?",
+                        size = human_size(bytes),
+                    ))
+                    .platform_buttons(tr!("Copy"), Some(tr!("Cancel")))
+                    .on_ok(move |_, window, cx| {
+                        let export = export.clone();
+                        this.update(cx, |v, cx| v.start_table_export(export, window, cx))
+                            .ok();
+                        true
+                    })
+            });
         }
     }
 

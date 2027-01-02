@@ -538,7 +538,7 @@ impl Crawler {
         cx.notify();
     }
 
-    fn table_order(&self, _cx: &gpui::App) -> Option<RowOrder> {
+    pub(crate) fn table_order(&self, _cx: &gpui::App) -> Option<RowOrder> {
         if !self.is_table_mode() {
             return None;
         }

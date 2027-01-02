@@ -5886,6 +5886,98 @@ java.lang.IllegalStateException: boom
         );
     }
 
+    /// Table mode's export (#53, PR 4): the columns shown, the rows the
+    /// filter keeps in the sort's order with their stack traces, the byte
+    /// order mark and the formula guard; the selected rows; the clipboard.
+    #[gpui::test]
+    fn exports_the_table(cx: &mut TestAppContext) {
+        use crate::table_export::Target;
+        use kloggr_core::format::delimited::Delimited;
+        let text = LOGBACK.replace("slow", "=HYPERLINK(1)");
+        let log = TempLog::with_text("table-export", &text);
+        let (crawler, cx) = crawler(cx, &log);
+        cx.update(|_, cx| crate::table::TableFormats::init(None, cx));
+        crawler.update(cx, |c, cx| c.set_table_mode(true, cx));
+        cx.run_until_parked();
+        let column = |name: &str, cx: &mut VisualTestContext| {
+            crawler.read_with(cx, |c, cx| {
+                let main = c.main.read(cx);
+                let t = main.table().unwrap();
+                t.parser()
+                    .columns()
+                    .iter()
+                    .position(|c| c.name == name)
+                    .unwrap()
+            })
+        };
+        let (level, message) = (column("level", cx), column("message", cx));
+        // Only level and message shown, message first.
+        crawler.update(cx, |c, cx| {
+            c.main.update(cx, |v, cx| {
+                let t = v.table_mut_for_test().unwrap();
+                let order: Vec<(usize, bool)> = t
+                    .order()
+                    .iter()
+                    .map(|&(k, _)| (k, k != level && k != message))
+                    .collect();
+                let mut order = order;
+                order.sort_by_key(|&(k, _)| (k != message, k != level));
+                t.set_order(order);
+                cx.notify();
+            });
+            c.set_table_filter(level, "ERROR|WARN", cx);
+            c.table_header_clicked(level, cx);
+            c.table_header_clicked(level, cx);
+        });
+        cx.run_until_parked();
+        let target = log.0.with_extension("csv");
+        let export = |target: Target, selected: bool, cx: &mut VisualTestContext| {
+            crawler.update_in(cx, |c, window, cx| {
+                c.export_table_to(target, selected, window, cx)
+            });
+            cx.run_until_parked();
+        };
+        export(Target::File(target.clone(), Delimited::Csv), false, cx);
+        assert_eq!(
+            std::fs::read_to_string(&target).unwrap(),
+            "\u{feff}message,level\r\n\
+             '=HYPERLINK(1),WARN\r\n\
+             \"failed\njava.lang.IllegalStateException: boom\n\tat c.e.Orders.place(Orders.java:88)\",ERROR\r\n"
+        );
+        // The selected rows: the stack trace line selected with its row
+        // gives the row once. TSV has no byte order mark.
+        crawler.update(cx, |c, cx| {
+            c.main.update(cx, |v, cx| {
+                v.select_rows_for_test(1, 2, cx);
+            })
+        });
+        assert_eq!(
+            crawler.read_with(cx, |c, cx| c.selected_table_rows(cx)),
+            Some(1)
+        );
+        let tsv = target.with_extension("tsv");
+        export(Target::File(tsv.clone(), Delimited::Tsv), true, cx);
+        assert_eq!(
+            std::fs::read_to_string(&tsv).unwrap(),
+            "message\tlevel\nfailed\\njava.lang.IllegalStateException: boom\\n\\tat c.e.Orders.place(Orders.java:88)\tERROR\n"
+        );
+        // The clipboard gets the whole table as TSV; without the formula
+        // guard the cell is as written.
+        cx.update(|window, cx| {
+            let mut o = Preferences::get(cx).clone();
+            o.view.table_formula_guard = false;
+            Preferences::set(o, Some(window), cx);
+        });
+        export(Target::Clipboard, false, cx);
+        let copied = cx.update(|_, cx| cx.read_from_clipboard().and_then(|c| c.text()));
+        assert_eq!(
+            copied.as_deref().and_then(|t| t.lines().nth(1)),
+            Some("=HYPERLINK(1)\tWARN")
+        );
+        std::fs::remove_file(target).ok();
+        std::fs::remove_file(tsv).ok();
+    }
+
     /// Table mode (#53): a column filter, the sort by each header click,
     /// newest first and fold, in the session; a growing file's new rows
     /// are filtered and slot into the sort.
