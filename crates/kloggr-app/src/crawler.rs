@@ -2288,7 +2288,11 @@ impl Crawler {
                 option(
                     "match-case",
                     KloggrIcon::MatchCase.into(),
-                    tr!("Match case (Alt+4)"),
+                    crate::shortcuts::with_keys(
+                        tr!("Match case"),
+                        "crawler.enable_case_matching",
+                        cx,
+                    ),
                     o.match_case,
                 )
                 .on_click(
@@ -2299,7 +2303,7 @@ impl Crawler {
                 option(
                     "regex",
                     KloggrIcon::Regex.into(),
-                    tr!("Use regex (Alt+5)"),
+                    crate::shortcuts::with_keys(tr!("Use regex"), "crawler.enable_regex", cx),
                     o.regex,
                 )
                 .on_click(cx.listener(|this, on: &bool, _, cx| this.toggle(|o| o.regex = *on, cx))),
@@ -2308,7 +2312,11 @@ impl Crawler {
                 option(
                     "inverse",
                     KloggrIcon::Inverse.into(),
-                    tr!("Inverse match (Alt+6)"),
+                    crate::shortcuts::with_keys(
+                        tr!("Inverse match"),
+                        "crawler.enable_inverse_matching",
+                        cx,
+                    ),
                     o.inverse,
                 )
                 .on_click(
@@ -2319,7 +2327,11 @@ impl Crawler {
                 option(
                     "boolean",
                     Lucide::Ampersands.into(),
-                    tr!("Combine patterns with and, or, not (Alt+7)"),
+                    crate::shortcuts::with_keys(
+                        tr!("Combine patterns with and, or, not"),
+                        "crawler.enable_regex_combining",
+                        cx,
+                    ),
                     o.boolean,
                 )
                 .on_click(
@@ -2330,7 +2342,11 @@ impl Crawler {
                 option(
                     "auto-refresh",
                     KloggrIcon::AutoRefresh.into(),
-                    tr!("Auto-refresh: search new lines (Alt+8)"),
+                    crate::shortcuts::with_keys(
+                        tr!("Auto-refresh: search new lines"),
+                        "crawler.enable_auto_refresh",
+                        cx,
+                    ),
                     o.auto_refresh,
                 )
                 .on_click(cx.listener(|this, on: &bool, _, cx| {
@@ -2366,7 +2382,11 @@ impl Crawler {
                 option(
                     "keep-results",
                     Lucide::Pin.into(),
-                    tr!("Keep these results and show the next search in a new tab (Alt+9)"),
+                    crate::shortcuts::with_keys(
+                        tr!("Keep these results and show the next search in a new tab"),
+                        "crawler.enable_keep_results",
+                        cx,
+                    ),
                     self.keep_results,
                 )
                 .on_click(cx.listener(|this, on: &bool, _, cx| {
@@ -2391,7 +2411,11 @@ impl Crawler {
                 icons::option_toggle(
                     "follow",
                     KloggrIcon::Follow,
-                    tr!("Follow the end of the file (f, F10)"),
+                    crate::shortcuts::with_keys(
+                        tr!("Follow the end of the file"),
+                        "mainwindow.follow_file",
+                        cx,
+                    ),
                     self.following,
                     pressed,
                 )
@@ -2401,7 +2425,11 @@ impl Crawler {
             .child(
                 Button::new("insert-separator")
                     .icon(Lucide::BetweenHorizontalEnd)
-                    .tooltip(tr!("Add a separator under the last line (Ctrl+Enter)"))
+                    .tooltip(crate::shortcuts::with_keys(
+                        tr!("Add a separator under the last line"),
+                        "crawler.insert_separator",
+                        cx,
+                    ))
                     .small()
                     .ghost()
                     .disabled(self.log.is_none())
@@ -2410,7 +2438,11 @@ impl Crawler {
             .child(
                 Button::new("previous-separator")
                     .icon(KloggrIcon::SeparatorPrevious)
-                    .tooltip(tr!("Previous separator ({key})", key = "{"))
+                    .tooltip(crate::shortcuts::with_keys(
+                        tr!("Previous separator"),
+                        "logview.prev_separator",
+                        cx,
+                    ))
                     .small()
                     .ghost()
                     .disabled(self.separators.is_empty())
@@ -2421,7 +2453,11 @@ impl Crawler {
             .child(
                 Button::new("next-separator")
                     .icon(KloggrIcon::SeparatorNext)
-                    .tooltip(tr!("Next separator ({key})", key = "}"))
+                    .tooltip(crate::shortcuts::with_keys(
+                        tr!("Next separator"),
+                        "logview.next_separator",
+                        cx,
+                    ))
                     .small()
                     .ghost()
                     .disabled(self.separators.is_empty())
@@ -3776,7 +3812,7 @@ mod tests {
         });
         cx.run_until_parked();
         assert_eq!(shown(cx), kept);
-        let text = crawler.read_with(cx, |c, _| c.hidden_text());
+        let text = crawler.read_with(cx, |c, cx| c.hidden_text(cx));
         assert_eq!(text, "4 lines hidden");
         // Selecting a hidden line selects the next shown one; copy maps
         // rows to lines.
@@ -3803,6 +3839,25 @@ mod tests {
         cx.run_until_parked();
         assert_eq!(shown(cx), every);
         assert_eq!(matches(&crawler, cx), every);
+        // The bar names the key, and follows a change of it (#186).
+        let text = crawler.read_with(cx, |c, cx| c.hidden_text(cx));
+        let key = crate::shortcuts::display("ctrl-h");
+        assert_eq!(text, format!("every line shown ({key} hides them)"));
+        cx.update(|_, cx| {
+            let mut o = Preferences::get(cx).clone();
+            o.shortcuts
+                .insert("crawler.toggle_hidden_lines".into(), vec!["alt-h".into()]);
+            Preferences::set(o, None, cx);
+        });
+        let text = crawler.read_with(cx, |c, cx| c.hidden_text(cx));
+        let key = crate::shortcuts::display("alt-h");
+        assert_eq!(text, format!("every line shown ({key} hides them)"));
+        cx.dispatch_action(crate::hide::ToggleHiddenLines);
+        cx.run_until_parked();
+        assert_eq!(shown(cx), kept);
+        cx.dispatch_action(crate::hide::ToggleHiddenLines);
+        cx.run_until_parked();
+        assert_eq!(shown(cx), every);
         cx.dispatch_action(crate::hide::ToggleHiddenLines);
         cx.run_until_parked();
         assert_eq!(shown(cx), kept);
@@ -3828,7 +3883,7 @@ mod tests {
         assert_eq!(shown(cx).len(), 14);
         assert!(
             crawler
-                .read_with(cx, |c, _| c.hidden_text())
+                .read_with(cx, |c, cx| c.hidden_text(cx))
                 .starts_with("Error")
         );
         // ✕: every line, the bar closed.

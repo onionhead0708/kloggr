@@ -317,12 +317,16 @@ impl Crawler {
     }
 
     /// "N lines hidden", or what is being done.
-    pub(crate) fn hidden_text(&self) -> String {
+    pub(crate) fn hidden_text(&self, cx: &gpui::App) -> String {
         if let Some(e) = &self.hide.error {
             return tr!("Error in expression: {error}", error = e).to_string();
         }
         if !self.hide.saved.on {
-            return tr!("every line shown (Ctrl+H hides them)").to_string();
+            return match crate::shortcuts::keys_text(&["crawler.toggle_hidden_lines"], cx) {
+                Some(keys) => tr!("every line shown ({keys} hides them)", keys = keys),
+                None => tr!("every line shown"),
+            }
+            .to_string();
         }
         if self.hide.busy {
             return tr!("finding the lines to hide…").to_string();
@@ -429,7 +433,7 @@ impl Crawler {
                         .selected(hiding)
                         .when(hiding, |b| b.primary())
                         .when(!hiding, |b| b.outline())
-                        .tooltip(tr!("Hide the matching lines (Ctrl+H)"))
+                        .tooltip(crate::shortcuts::with_keys(tr!("Hide the matching lines"), "crawler.toggle_hidden_lines", cx))
                         .on_click(cx.listener(move |this, _, window, cx| {
                             let text = input.read(cx).value().to_string();
                             if text != this.hide.saved.text {
@@ -448,7 +452,7 @@ impl Crawler {
                         .whitespace_nowrap()
                         .text_sm()
                         .text_color(if error { danger } else { muted })
-                        .child(self.hidden_text()),
+                        .child(self.hidden_text(cx)),
                 )
                 .child(
                     Button::new("hide-close")
