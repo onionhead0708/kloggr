@@ -14,6 +14,7 @@
 //! klogg has no log formats or table mode (klogg#510).
 
 pub mod delimited;
+pub mod table;
 pub mod time;
 
 use std::ops::Range;
