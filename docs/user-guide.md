@@ -863,6 +863,10 @@ sorts by its bytes, with capitals first.
 - **File Order**, in the strip or the menu, goes back to the file's
   order.
 - While the file is followed, new rows are filtered and sorted into place.
+  A line still being written joins the table once it ends. With a search,
+  new rows appear once the search has read them: turn on the search bar's
+  **Auto-refresh**, or they wait for the next search, as the results do in
+  lines mode.
 
 The filters, the sort and the fold are kept per file in the session.
 

@@ -517,7 +517,7 @@ pub struct Crawler {
     /// file grows.
     pub(crate) searched: Option<(usize, usize)>,
     /// Lines and bytes of the file snapshot the running search covers.
-    search_covers: (usize, usize),
+    pub(crate) search_covers: (usize, usize),
     /// The running search only adds the lines appended to the file.
     pub(crate) updating: bool,
     /// Matches an auto-refresh found since the user last looked (#30): the
@@ -5977,6 +5977,64 @@ java.lang.IllegalStateException: boom
         file_changed(&crawler, cx);
         cx.run_until_parked();
         assert_eq!(shown(cx), [1, 2, 3, 5, 0]);
+        // A line still being written isn't a row yet (#216 review): once
+        // it ends, it is filtered and sorted as a whole.
+        append(&log, "2027-01-02 09:58:04.000 [main] ER");
+        file_changed(&crawler, cx);
+        cx.run_until_parked();
+        assert_eq!(shown(cx), [1, 2, 3, 5, 0]);
+        append(&log, "ROR c.e.Api - late\n");
+        file_changed(&crawler, cx);
+        cx.run_until_parked();
+        assert_eq!(shown(cx), [1, 2, 3, 5, 7, 0]);
+    }
+
+    /// #216 review: a pass reads the rows only as far as the search
+    /// covered. With auto-refresh, a new row with a match shows once the
+    /// search has read it; without it, the new rows wait for the next
+    /// search, as the results do in lines mode.
+    #[gpui::test]
+    fn new_rows_wait_for_the_search(cx: &mut TestAppContext) {
+        let log = TempLog::with_text("table-search-grow", LOGBACK);
+        let (crawler, cx) = crawler(cx, &log);
+        cx.update(|_, cx| crate::table::TableFormats::init(None, cx));
+        crawler.update(cx, |c, cx| c.set_table_mode(true, cx));
+        cx.run_until_parked();
+        let shown = |cx: &mut VisualTestContext| {
+            crawler.read_with(cx, |c, cx| c.main.read(cx).shown_lines(cx))
+        };
+        let on = SearchOptions {
+            auto_refresh: true,
+            ..SearchOptions::default()
+        };
+        search(&crawler, cx, "boom|again", on);
+        assert_eq!(shown(cx), [1, 2, 3]);
+        append(
+            &log,
+            "2027-01-02 09:58:02.000 [main] ERROR c.e.Api - again\n",
+        );
+        file_changed(&crawler, cx);
+        cx.run_until_parked();
+        assert_eq!(shown(cx), [1, 2, 3, 5]);
+        // Auto-refresh off: the new row waits for the next search.
+        crawler.update(cx, |c, _| c.options.auto_refresh = false);
+        append(
+            &log,
+            "2027-01-02 09:58:03.000 [main] INFO  c.e.Api - again\n2027-01-02 09:58:04.000 [main] INFO  c.e.Api - other\n",
+        );
+        file_changed(&crawler, cx);
+        cx.run_until_parked();
+        assert_eq!(shown(cx), [1, 2, 3, 5]);
+        // Auto-refresh on again: the next growth's search reads the lines
+        // since, and line 6's row shows (it wasn't left out while unread).
+        crawler.update(cx, |c, _| c.options.auto_refresh = true);
+        append(
+            &log,
+            "2027-01-02 09:58:05.000 [main] INFO  c.e.Api - last\n",
+        );
+        file_changed(&crawler, cx);
+        cx.run_until_parked();
+        assert_eq!(shown(cx), [1, 2, 3, 5, 6]);
     }
 
     /// Table mode (#53): text typed in a column's filter box filters the

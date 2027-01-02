@@ -156,11 +156,14 @@ pub struct Progress {
 }
 
 impl TableRows {
-    /// Reads `log`'s lines for `query`, from the start.
+    /// Reads `log`'s lines for `query`, from the start up to line `upto`
+    /// (the lines the query's inputs cover: complete lines, searched and
+    /// checked by the hide pattern).
     pub fn build(
         log: &LogFile,
         parser: &Parser,
         query: &Query,
+        upto: usize,
         cancel: &AtomicBool,
         progress: impl FnMut(Progress),
     ) -> Result<Self, Cancelled> {
@@ -169,7 +172,7 @@ impl TableRows {
             sort: query.sort,
             ..TableRows::default()
         };
-        rows.extend(log, parser, query, cancel, progress)?;
+        rows.extend(log, parser, query, upto, cancel, progress)?;
         Ok(rows)
     }
 
@@ -213,22 +216,25 @@ impl TableRows {
         self.records.as_deref()
     }
 
-    /// Reads the lines added since (a growing file): they join the last
-    /// row, or are new rows, filtered and sorted in.
+    /// Reads on up to line `upto` (a growing file, or inputs covering more
+    /// lines): the new lines join the last row, or are new rows, filtered
+    /// and sorted in. The last row is read again from its first line, as
+    /// the query's inputs may know more of it now.
     pub fn extend(
         &mut self,
         log: &LogFile,
         parser: &Parser,
         query: &Query,
+        upto: usize,
         cancel: &AtomicBool,
         mut progress: impl FnMut(Progress),
     ) -> Result<(), Cancelled> {
-        let count = log.line_count();
-        if count < self.lines {
-            // A truncated file is read again by the caller.
+        let count = upto.min(log.line_count());
+        if count <= self.lines && self.lines > 0 {
+            // Nothing new (a truncated file is read again by the caller).
             return Ok(());
         }
-        self.reopen(query);
+        self.reopen();
         let total = count - self.lines;
         let batch = BLOCK_LINES * rayon::current_num_threads().max(1) * 4;
         let start = self.lines;
@@ -258,27 +264,28 @@ impl TableRows {
         Ok(())
     }
 
-    /// Undoes what the last pass counted for its open row, which the next
-    /// lines may still join.
-    fn reopen(&mut self, query: &Query) {
-        let (Some(open), Some(counted)) = (&self.open, self.open_counted.take()) else {
+    /// Undoes what the last pass counted for its open row, and goes back
+    /// to its first line: the next pass reads the whole row again, with
+    /// the lines that may join it.
+    fn reopen(&mut self) {
+        let Some(open) = self.open.take() else {
             return;
         };
-        self.total -= 1;
-        if counted {
-            self.kept -= 1;
-            if let Some(records) = &mut self.records
-                && let Some(i) = records.iter().rposition(|r| r.head == open.head)
-            {
-                records.remove(i);
-            }
-        } else {
-            for l in open.head..open.end {
-                // Lines the user hides stay in the set only as the rows'.
-                self.left_out.remove(l);
+        if let Some(counted) = self.open_counted.take() {
+            self.total -= 1;
+            if counted {
+                self.kept -= 1;
+                if let Some(records) = &mut self.records
+                    && let Some(i) = records.iter().rposition(|r| r.head == open.head)
+                {
+                    records.remove(i);
+                }
+            } else {
+                self.left_out.remove_range(open.head..open.end);
             }
         }
-        let _ = query;
+        self.continuations.remove_range(open.head..open.end);
+        self.lines = open.head;
     }
 
     /// Takes the first lines found in the lines up to `to`, in order.
@@ -685,7 +692,15 @@ java.lang.Exception: NullPointer here
     }
 
     fn rows(log: &LogFile, query: &Query) -> TableRows {
-        TableRows::build(log, &parser(), query, &AtomicBool::new(false), |_| {}).unwrap()
+        TableRows::build(
+            log,
+            &parser(),
+            query,
+            usize::MAX,
+            &AtomicBool::new(false),
+            |_| {},
+        )
+        .unwrap()
     }
 
     fn filter(column: usize, text: &str) -> RowFilter {
@@ -875,8 +890,15 @@ java.lang.Exception: NullPointer here
             .unwrap();
         drop(f);
         let grown = LogFile::open(&path).unwrap();
-        r.extend(&grown, &parser(), &q, &AtomicBool::new(false), |_| {})
-            .unwrap();
+        r.extend(
+            &grown,
+            &parser(),
+            &q,
+            usize::MAX,
+            &AtomicBool::new(false),
+            |_| {},
+        )
+        .unwrap();
         assert_eq!(r.line_count(), 11);
         assert_eq!(r.kept(), 1, "the last row took the new lines");
         assert_eq!(r.total(), rows(&grown, &Query::default()).total());
@@ -893,14 +915,125 @@ java.lang.Exception: NullPointer here
             ..Query::default()
         };
         let mut r = rows(&log, &q);
-        r.extend(&grown, &parser(), &q, &AtomicBool::new(false), |_| {})
-            .unwrap();
+        r.extend(
+            &grown,
+            &parser(),
+            &q,
+            usize::MAX,
+            &AtomicBool::new(false),
+            |_| {},
+        )
+        .unwrap();
         assert_eq!(sorted_heads(&r), vec![5, 0, 1, 4, 10, 7]);
         assert_eq!(
             r.records().unwrap().last().unwrap().end,
             10,
             "line 7's row grew"
         );
+        std::fs::remove_file(path).ok();
+    }
+
+    /// What a pass found, to compare a pass read on with a fresh one.
+    fn summary(
+        r: &TableRows,
+    ) -> (
+        usize,
+        usize,
+        usize,
+        Vec<usize>,
+        Vec<usize>,
+        Vec<(usize, usize)>,
+    ) {
+        (
+            r.line_count(),
+            r.kept(),
+            r.total(),
+            r.left_out().iter().collect(),
+            r.continuations().iter().collect(),
+            r.records()
+                .map(|rs| rs.iter().map(|x| (x.head, x.end)).collect())
+                .unwrap_or_default(),
+        )
+    }
+
+    /// Reads `log` up to `first`, then on up to `second` with `later`'s
+    /// inputs, and compares with a fresh pass of `later` up to `second`.
+    fn read_on_is_fresh(
+        log: &LogFile,
+        grown: &LogFile,
+        early: &Query,
+        later: &Query,
+        first: usize,
+        second: usize,
+    ) {
+        let no = AtomicBool::new(false);
+        let mut r = TableRows::build(log, &parser(), early, first, &no, |_| {}).unwrap();
+        assert_eq!(r.line_count(), first);
+        r.extend(grown, &parser(), later, second, &no, |_| {})
+            .unwrap();
+        let fresh = TableRows::build(grown, &parser(), later, second, &no, |_| {}).unwrap();
+        assert_eq!(summary(&r), summary(&fresh));
+    }
+
+    /// #216 review (a): an incomplete last line isn't read until it ends,
+    /// so text appended to it makes a row, as a fresh pass does.
+    #[test]
+    fn an_incomplete_last_line_waits() {
+        let text = "2027-01-02 10:00:00 INFO 1 a\n2027-01-02 10:00:01 ER";
+        let (path, log) = log_of("partial", text);
+        let q = Query {
+            filter: filter(1, "ERROR"),
+            ..Query::default()
+        };
+        let mut f = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .unwrap();
+        f.write_all(b"ROR 2 b\n").unwrap();
+        drop(f);
+        let grown = LogFile::open(&path).unwrap();
+        // The caller's limit: the complete lines.
+        read_on_is_fresh(&log, &grown, &q, &q, 1, 2);
+        let fresh = rows(&grown, &q);
+        assert_eq!(fresh.kept(), 1);
+        std::fs::remove_file(path).ok();
+    }
+
+    /// #216 review (b, c): a pass reads only the lines the search and the
+    /// hide pattern cover; read on once they cover more, it gives what a
+    /// fresh pass does, the last row read again from its first line.
+    #[test]
+    fn a_pass_reads_only_what_the_search_and_hide_cover() {
+        let (path, log) = log_of("cover", LOG);
+        let set = |lines: &[usize]| Some(Arc::new(lines.iter().copied().collect::<LineSet>()));
+        // The search covered lines 0..3 (line 1 matches), then all (line 6
+        // matches too, a stack trace line of row 5).
+        let early = Query {
+            matches: set(&[1]),
+            ..Query::default()
+        };
+        let later = Query {
+            matches: set(&[1, 6]),
+            ..Query::default()
+        };
+        read_on_is_fresh(&log, &log, &early, &later, 3, LOG.lines().count());
+        read_on_is_fresh(&log, &log, &early, &later, 6, LOG.lines().count());
+        // Hidden lines checked up to 5, then all: line 7 is hidden later.
+        let early = Query {
+            hidden: set(&[2]),
+            sort: Some(Sort {
+                column: 2,
+                descending: false,
+                limit: 100,
+            }),
+            ..Query::default()
+        };
+        let later = Query {
+            hidden: set(&[2, 7]),
+            ..early.clone()
+        };
+        read_on_is_fresh(&log, &log, &early, &later, 5, LOG.lines().count());
+        read_on_is_fresh(&log, &log, &early, &later, 7, LOG.lines().count());
         std::fs::remove_file(path).ok();
     }
 
@@ -912,11 +1045,16 @@ java.lang.Exception: NullPointer here
             filter: filter(1, "INFO"),
             ..Query::default()
         };
-        assert!(TableRows::build(&log, &parser(), &q, &cancel, |_| {}).is_err());
+        assert!(TableRows::build(&log, &parser(), &q, usize::MAX, &cancel, |_| {}).is_err());
         let mut seen = Vec::new();
-        TableRows::build(&log, &parser(), &q, &AtomicBool::new(false), |p| {
-            seen.push(p)
-        })
+        TableRows::build(
+            &log,
+            &parser(),
+            &q,
+            usize::MAX,
+            &AtomicBool::new(false),
+            |p| seen.push(p),
+        )
         .unwrap();
         assert_eq!(seen.last(), Some(&Progress { done: 8, total: 8 }));
         std::fs::remove_file(path).ok();
