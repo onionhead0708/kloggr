@@ -1275,7 +1275,12 @@ impl HighlightersEditor {
             .child(div().w(px(120.)).child(tr!("Sample")))
             .child(div().w(px(90.)).child(tr!("Foreground")))
             .child(div().w(px(90.)).child(tr!("Background")))
-            .child(div().w(px(90.)).child(tr!("Ctrl+D cycle")))
+            .child(div().w(px(90.)).child(
+                match crate::shortcuts::keys_text(&["logview.add_next_color_label"], cx) {
+                    Some(keys) => tr!("{keys} cycle", keys = keys),
+                    None => tr!("Cycle"),
+                },
+            ))
             .child(div().child(tr!("Whole words")));
         let rows = (0..COLOR_LABELS).map(|i| {
             let (fore, back) = &self.label_colors[i];
@@ -1344,7 +1349,12 @@ impl HighlightersEditor {
             .child(div().w(px(120.)).child(tr!("Sample")))
             .child(div().w(px(90.)).child(tr!("Foreground")))
             .child(div().w(px(90.)).child(tr!("Background")))
-            .child(div().child(tr!("Alt+Shift+D cycle")));
+            .child(div().child(
+                match crate::shortcuts::keys_text(&["logview.color_lines_next"], cx) {
+                    Some(keys) => tr!("{keys} cycle", keys = keys),
+                    None => tr!("Cycle"),
+                },
+            ));
         let rows = (0..COLOR_LINES).map(|i| {
             let (fore, back) = &self.line_colors[i];
             let cycle = self.sets.color_lines[i].cycle;

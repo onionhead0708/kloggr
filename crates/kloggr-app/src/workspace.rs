@@ -3324,7 +3324,11 @@ impl Workspace {
                                     .label("×")
                                     .xsmall()
                                     .ghost()
-                                    .tooltip(tr!("Close (Ctrl+W)"))
+                                    .tooltip(crate::shortcuts::with_keys(
+                                        tr!("Close"),
+                                        "mainwindow.close_file",
+                                        cx,
+                                    ))
                                     .on_click(cx.listener(move |this, _, window, cx| {
                                         this.close_tab(index, window, cx);
                                     })),

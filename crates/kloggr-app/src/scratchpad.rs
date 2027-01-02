@@ -21,8 +21,11 @@ actions!(scratchpad, [NewTab]);
 const CONTEXT: &str = "Scratchpad";
 
 /// klogg: Ctrl+N adds a tab.
+/// Ctrl+N (Cmd+N on macOS): a new tab.
+const NEW_TAB_KEY: &str = "secondary-n";
+
 pub fn key_bindings() -> Vec<KeyBinding> {
-    vec![KeyBinding::new("secondary-n", NewTab, Some(CONTEXT))]
+    vec![KeyBinding::new(NEW_TAB_KEY, NewTab, Some(CONTEXT))]
 }
 
 struct PadTab {
@@ -239,7 +242,10 @@ impl Render for Scratchpad {
                     .label("+")
                     .xsmall()
                     .ghost()
-                    .tooltip(tr!("New tab (Ctrl+N)"))
+                    .tooltip(tr!(
+                        "New tab ({keys})",
+                        keys = crate::shortcuts::display(NEW_TAB_KEY)
+                    ))
                     .on_click(cx.listener(|this, _, window, cx| this.add_tab(window, cx))),
             )
             .on_click(cx.listener(|this, index: &usize, window, cx| {

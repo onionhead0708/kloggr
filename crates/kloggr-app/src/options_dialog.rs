@@ -972,7 +972,10 @@ impl OptionsEditor {
             ))
             .child(self.check(
                 "tabs-mru",
-                tr!("Ctrl+Tab: most recently used first"),
+                match crate::shortcuts::keys_text(&["mainwindow.next_tab"], cx) {
+                    Some(keys) => tr!("{keys}: most recently used first", keys = keys),
+                    None => tr!("Next tab: most recently used first"),
+                },
                 o.general.tabs_mru,
                 |o, v| o.general.tabs_mru = v,
                 cx,

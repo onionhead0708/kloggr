@@ -18,11 +18,13 @@
 //! key with Shift and a digit is also bound as the US layout's symbol
 //! (docs/decisions.md).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
+use std::sync::OnceLock;
 
 use gpui::{
     Action, App, DummyKeyboardMapper, KeyBinding, KeyBindingContextPredicate, Keystroke, NoAction,
+    SharedString,
 };
 
 use crate::log_view;
@@ -225,6 +227,41 @@ pub fn all() -> Vec<Shortcut> {
     all
 }
 
+/// The default keys of every shortcut, by id (built once).
+fn default_keys() -> &'static HashMap<&'static str, Vec<String>> {
+    static KEYS: OnceLock<HashMap<&'static str, Vec<String>>> = OnceLock::new();
+    KEYS.get_or_init(|| all().into_iter().map(|s| (s.id, s.keys)).collect())
+}
+
+/// The keys in effect for the shortcuts `ids`, with the user's changes, as
+/// the Shortcuts tab shows them and joined with ", " ("F, F10"); `None` when
+/// none has a key (#186). Texts that name a key use this, so they show Cmd
+/// on macOS and follow a changed key.
+pub fn keys_text(ids: &[&str], cx: &App) -> Option<String> {
+    let overrides = &crate::preferences::Preferences::get(cx).shortcuts;
+    let keys: Vec<String> = ids
+        .iter()
+        .flat_map(|id| {
+            overrides
+                .get(*id)
+                .or_else(|| default_keys().get(id))
+                .cloned()
+                .unwrap_or_default()
+        })
+        .map(|k| display(&k))
+        .collect();
+    (!keys.is_empty()).then(|| keys.join(", "))
+}
+
+/// `text` followed by the keys of the shortcut `id` in brackets, or `text`
+/// alone when it has none: "Close (Ctrl+W)".
+pub fn with_keys(text: SharedString, id: &str, cx: &App) -> SharedString {
+    match keys_text(&[id], cx) {
+        Some(keys) => crate::tr!("{text} ({keys})", text = text, keys = keys),
+        None => text,
+    }
+}
+
 /// Binds every shortcut, with the user's changes (at startup).
 pub fn bind_all(overrides: &BTreeMap<String, Vec<String>>, cx: &mut App) {
     let bindings: Vec<KeyBinding> = all()
@@ -296,6 +333,56 @@ fn bind(bindings: Vec<KeyBinding>, cx: &mut App) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[gpui::test]
+    fn key_texts_follow_the_keymap(cx: &mut gpui::TestAppContext) {
+        use crate::preferences::Preferences;
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            Preferences::init(None, cx);
+        });
+        let secondary = if cfg!(target_os = "macos") {
+            "Cmd"
+        } else {
+            "Ctrl"
+        };
+        cx.update(|cx| {
+            assert_eq!(
+                with_keys("Close".into(), "mainwindow.close_file", cx),
+                format!("Close ({secondary}+W)")
+            );
+            assert_eq!(
+                keys_text(&["mainwindow.follow_file"], cx).as_deref(),
+                Some("F, F10")
+            );
+            assert_eq!(
+                keys_text(&["logview.qf_next", "qf.find_next"], cx),
+                Some(format!("N, F3, {secondary}+G"))
+            );
+            // No key: the text alone.
+            assert_eq!(keys_text(&["mainwindow.close_all"], cx), None);
+            assert_eq!(
+                with_keys("Close all".into(), "mainwindow.close_all", cx),
+                "Close all"
+            );
+        });
+        // A changed key, and a removed one.
+        cx.update(|cx| {
+            let mut o = Preferences::get(cx).clone();
+            o.shortcuts
+                .insert("mainwindow.close_file".into(), vec!["alt-w".into()]);
+            o.shortcuts
+                .insert("mainwindow.follow_file".into(), Vec::new());
+            Preferences::set(o, None, cx);
+        });
+        cx.update(|cx| {
+            assert_eq!(
+                with_keys("Close".into(), "mainwindow.close_file", cx),
+                "Close (Alt+W)"
+            );
+            assert_eq!(keys_text(&["mainwindow.follow_file"], cx), None);
+        });
+    }
 
     #[test]
     fn ids_are_unique_and_defaults_valid() {
