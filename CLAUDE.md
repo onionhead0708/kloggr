@@ -196,6 +196,11 @@ check new shortcuts in the real app too (see `docs/decisions/20261110-070215-col
   - A `deferred` absolute popup with no height limit can stretch down over the window.
     Wrap it in `anchored().anchor(Anchor::TopRight)` inside an absolute `top_full().right_0()`
     box: it is then as high as its contents.
+- **Narrow `Input`s** (#202): `Input::new(..).small().px(px(4.))` overrides its side
+  padding (its style refinement comes after the size's padding). Check the width
+  focused with the caret at the end: an `Input` scrolls to keep the caret in view, so
+  "99" that fits unfocused can show as "9". Two digits with an arrow prefix need 52 px
+  with 4 px padding.
 - **Layout checks**: `debug_selector` on the pieces, plus `cx.debug_bounds` asserts on
   their edges (the ▾ at the box's end, the same height). Such a test catches a collapsed
   button that a screenshot crop can hide; a crop that is too narrow once hid that a menu
@@ -370,6 +375,12 @@ check new shortcuts in the real app too (see `docs/decisions/20261110-070215-col
   events may have changed the state (another tab's `share`, another kloggr's save).
   Act on what the prompt showed: keep its ids and delete only those (Clear all, #167),
   and test it by changing the state while the prompt is pending.
+- **Messages between sessions can arrive late**: one came 50–60 minutes after it was
+  queued, after later messages that had overtaken it. Read the notification's "queued at"
+  time, and before acting on an instruction, check it against the PRs' state and the
+  newer messages (#195's "0–99" had already been decided the other way, then changed
+  again). A push cancels the CI run on the older head: its "cancelled" jobs aren't
+  failures; wait for the new head's run.
 - **Owner decisions relayed by another session**: auto mode may refuse to record them on
   GitHub (e.g. editing a triage comment to add a `**Decision (owner, …)**` line). Ask the
   owner in this session, or give the coordinator the exact text to add.
