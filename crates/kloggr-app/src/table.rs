@@ -103,20 +103,22 @@ impl TableFormats {
         cx.global::<Self>().parsers.clone()
     }
 
-    /// Changes the formats or layouts, saves them and redraws.
+    /// Changes the formats or layouts, saves them and redraws. Only a real
+    /// change notifies the tabs: each rebuilds its table then.
     pub fn update(cx: &mut App, f: impl FnOnce(&mut Formats)) {
         Self::ensure(cx);
-        let this = cx.global_mut::<Self>();
-        let mut formats = this.formats.clone();
+        let mut formats = cx.global::<Self>().formats.clone();
         f(&mut formats);
-        if formats != this.formats {
-            let dir = this.config_dir.take();
-            *this = Self::with(formats, dir);
-            if let Some(dir) = &this.config_dir
-                && let Err(e) = this.formats.save(dir)
-            {
-                tracing::warn!("cannot save table formats: {e}");
-            }
+        if formats == cx.global::<Self>().formats {
+            return;
+        }
+        let this = cx.global_mut::<Self>();
+        let dir = this.config_dir.take();
+        *this = Self::with(formats, dir);
+        if let Some(dir) = &this.config_dir
+            && let Err(e) = this.formats.save(dir)
+        {
+            tracing::warn!("cannot save table formats: {e}");
         }
         cx.refresh_windows();
     }
@@ -318,6 +320,32 @@ impl TableState {
             }
         }
         changed
+    }
+
+    /// The same format built again (its layout or the formats changed):
+    /// fitted columns keep the widths they grew to in `old`.
+    pub fn keep_grown(&mut self, old: &TableState) {
+        if self.format().id != old.format().id {
+            return;
+        }
+        let names = |t: &TableState| -> Vec<String> {
+            t.parser()
+                .columns()
+                .iter()
+                .map(|c| c.name.clone())
+                .collect()
+        };
+        let (new_names, old_names) = (names(self), names(old));
+        for (k, w) in self.widths.iter_mut().enumerate() {
+            if w.1 {
+                continue;
+            }
+            if let Some(j) = old_names.iter().position(|n| *n == new_names[k])
+                && let Some(&(was, false)) = old.widths.get(j)
+            {
+                w.0 = w.0.max(was);
+            }
+        }
     }
 
     /// Sets column `field`'s width by hand.

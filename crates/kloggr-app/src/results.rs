@@ -369,7 +369,8 @@ impl Crawler {
     /// the session keeps the searches it amounts to, not a link to its parent.
     pub(crate) fn search_within_results(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let text = self.input.read(cx).value().to_string();
-        if text.is_empty() || !self.can_search_within(cx) {
+        // No results in table mode (#53).
+        if text.is_empty() || !self.can_search_within(cx) || self.is_table_mode() {
             return;
         }
         let Some(parent) = self.last_pattern.clone() else {

@@ -149,6 +149,14 @@ impl Viewport {
         self.max_cols = 0;
     }
 
+    /// Like [`reset_max_cols`](Self::reset_max_cols) when the lines' widths
+    /// changed but the view should stay where it is (a table's columns
+    /// resized or moved): the width starts at what is shown, and the rows
+    /// drawn next grow it.
+    pub fn reset_max_cols_keeping_left(&mut self) {
+        self.max_cols = self.left + self.cols;
+    }
+
     /// Largest valid `top`: the last line is at the bottom of the view.
     pub fn max_top(&self) -> f64 {
         (self.line_count as f64 - self.rows.floor()).max(0.0)
@@ -232,6 +240,20 @@ impl Viewport {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reset_keeping_left() {
+        let mut v = Viewport::default();
+        v.set_size(10, 5.0, 80);
+        v.grow_max_cols(500);
+        v.set_left(100);
+        v.reset_max_cols_keeping_left();
+        v.set_size(10, 5.0, 80);
+        assert_eq!(v.left(), 100);
+        v.reset_max_cols();
+        v.set_size(10, 5.0, 80);
+        assert_eq!(v.left(), 0);
+    }
 
     fn vp(lines: usize, rows: f64) -> Viewport {
         let mut v = Viewport::default();

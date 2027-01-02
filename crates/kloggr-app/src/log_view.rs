@@ -1649,6 +1649,15 @@ impl LogView {
     /// Table mode (#53): draws the rows as a table of `table`'s columns;
     /// `None` draws lines again.
     pub fn set_table(&mut self, table: Option<TableState>, cx: &mut Context<Self>) {
+        let mut table = table;
+        let same = match (&self.table, table.as_mut()) {
+            (None, None) => return,
+            (Some(old), Some(new)) => {
+                new.keep_grown(old);
+                old.format().id == new.format().id
+            }
+            _ => false,
+        };
         let was = self.table.is_some();
         self.table = table;
         self.header_cols.clear();
@@ -1656,9 +1665,12 @@ impl LogView {
             // The frozen columns of lines again.
             self.set_freeze(self.freeze, cx);
         }
-        // Columns differ from the line's: scroll back to the start.
-        self.viewport.set_left(0);
-        self.viewport.reset_max_cols();
+        // Another format, or lines again: columns differ, so scroll back to
+        // the start. The same format keeps its place.
+        if !same {
+            self.viewport.set_left(0);
+        }
+        self.viewport.reset_max_cols_keeping_left();
         cx.notify();
     }
 
@@ -1666,11 +1678,17 @@ impl LogView {
         self.table.as_ref()
     }
 
+    #[cfg(test)]
+    pub fn set_left_for_test(&mut self, left: usize) {
+        self.viewport.grow_max_cols(left + 1000);
+        self.viewport.set_left(left);
+    }
+
     /// Changes the table's columns (the Table Columns dialog).
     pub fn update_table(&mut self, f: impl FnOnce(&mut TableState), cx: &mut Context<Self>) {
         if let Some(t) = self.table.as_mut() {
             f(t);
-            self.viewport.reset_max_cols();
+            self.viewport.reset_max_cols_keeping_left();
             cx.notify();
         }
     }
@@ -1757,7 +1775,7 @@ impl LogView {
             false
         };
         if changed {
-            self.viewport.reset_max_cols();
+            self.viewport.reset_max_cols_keeping_left();
             cx.emit(LogViewEvent::TableChanged);
             cx.notify();
         }
@@ -2604,7 +2622,7 @@ impl LogView {
                     && t.width(field) != width.max(table_rows::MIN_WIDTH)
                 {
                     t.set_width(field, width);
-                    self.viewport.reset_max_cols();
+                    self.viewport.reset_max_cols_keeping_left();
                     cx.notify();
                 }
             }
@@ -2758,7 +2776,16 @@ impl LogView {
                 }
             }
             Some(MouseGrab::Separator) => cx.emit(LogViewEvent::FreezeChanged(self.freeze)),
-            Some(MouseGrab::HeaderResize { .. }) => cx.emit(LogViewEvent::TableChanged),
+            // A press on an edge with no drag changes nothing.
+            Some(MouseGrab::HeaderResize { field, width0, .. }) => {
+                if self
+                    .table
+                    .as_ref()
+                    .is_some_and(|t| t.width(field) != width0)
+                {
+                    cx.emit(LogViewEvent::TableChanged);
+                }
+            }
             Some(MouseGrab::HeaderMove { field, x0, .. }) => {
                 let x = event.position.x;
                 if (x - x0).abs() > HEADER_EDGE_GRAB
@@ -2766,7 +2793,7 @@ impl LogView {
                     && let Some(t) = self.table.as_mut()
                     && t.move_column(field, before)
                 {
-                    self.viewport.reset_max_cols();
+                    self.viewport.reset_max_cols_keeping_left();
                     cx.emit(LogViewEvent::TableChanged);
                 }
             }
@@ -3634,7 +3661,7 @@ impl Element for LogElement {
                     table_columns = t.columns();
                 }
                 if grew {
-                    view.viewport.reset_max_cols();
+                    view.viewport.reset_max_cols_keeping_left();
                 }
                 let starts = table_rows::column_starts(&table_columns);
                 let frozen = if view.freeze.enabled && table_columns.len() > 1 {
