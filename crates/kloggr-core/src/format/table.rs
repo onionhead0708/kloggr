@@ -373,6 +373,61 @@ mod tests {
         },
     ];
 
+    fn of(encoding: Encoding, bytes: &[u8], columns: &[TableColumn]) -> TableRow {
+        let p = parser();
+        TableRow::of(
+            encoding,
+            bytes,
+            &p,
+            &mut p.scratch(),
+            &mut Vec::new(),
+            columns,
+            true,
+        )
+    }
+
+    /// UTF-16 and Latin-1 lines split on their decoded text, and their
+    /// cells and columns are those of the same line in UTF-8.
+    #[test]
+    fn other_encodings() {
+        let line = "10:00:01 ÉTAT café crème";
+        let utf8 = row(line, &ALL);
+        let utf16: Vec<u8> = line.encode_utf16().flat_map(u16::to_le_bytes).collect();
+        let latin1: Vec<u8> = line.chars().map(|c| c as u32 as u8).collect();
+        for (encoding, bytes) in [
+            (Encoding::UTF_16LE, &utf16[..]),
+            (Encoding::WINDOWS_1252, &latin1[..]),
+        ] {
+            let r = of(encoding, bytes, &ALL);
+            assert!(r.split, "{encoding}");
+            assert_eq!(r.fixed_cols(), utf8.fixed_cols());
+            assert_eq!(
+                r.window(encoding, bytes, 0, 1000).text,
+                shown(&utf8, line),
+                "{encoding}"
+            );
+            // "café" is line columns 14..18 in every encoding.
+            assert_eq!(r.to_table(14..18), utf8.to_table(14..18), "{encoding}");
+            assert_eq!(r.to_line(9), utf8.to_line(9));
+        }
+    }
+
+    /// A huge line: only its start is split, and only the window shown is
+    /// decoded and shaped.
+    #[test]
+    fn huge_lines() {
+        let mut line = "10:00:01 WARN ".to_owned();
+        line.push_str(&"x".repeat(50 * 1024 * 1024));
+        let start = std::time::Instant::now();
+        let r = of(Encoding::UTF_8, line.as_bytes(), &ALL);
+        let w = r.window(Encoding::UTF_8, line.as_bytes(), 1000, 200);
+        assert!(start.elapsed() < std::time::Duration::from_millis(500));
+        assert!(r.split);
+        assert_eq!(r.fixed_cols(), 15);
+        assert!(w.text.chars().count() <= 200, "{}", w.text.len());
+        assert!(w.text.chars().all(|c| c == 'x'));
+    }
+
     #[test]
     fn cells_are_padded_and_cut() {
         let line = "10:00:01 WARN disk almost full";

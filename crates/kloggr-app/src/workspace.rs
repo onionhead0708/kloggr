@@ -4954,6 +4954,41 @@ mod tests {
     }
 
     #[gpui::test]
+    fn table_mode_menu(cx: &mut TestAppContext) {
+        let fx = Fixture::new("table-menu");
+        let path = fx.log("a.log", 3);
+        let (ws, cx) = workspace(cx, fx.config());
+        let item = |ws: &Entity<Workspace>, cx: &mut VisualTestContext| {
+            ws.read_with(cx, |ws, cx| {
+                let view = ws.menus(cx).into_iter().find(|m| m.name == "View").unwrap();
+                view.items.into_iter().find_map(|i| match i {
+                    MenuItem::Action {
+                        name,
+                        action,
+                        checked,
+                        disabled,
+                        ..
+                    } if name == "Table Mode" => {
+                        assert!(action.partial_eq(&crate::table::ToggleTableMode));
+                        Some((checked, disabled))
+                    }
+                    _ => None,
+                })
+            })
+        };
+        assert_eq!(item(&ws, cx), Some((false, true)), "no tab: disabled");
+        ws.update_in(cx, |ws, window, cx| ws.open(path.clone(), window, cx));
+        wait_indexed(&ws, cx);
+        assert_eq!(item(&ws, cx), Some((false, false)));
+        cx.dispatch_action(crate::table::ToggleTableMode);
+        cx.run_until_parked();
+        assert_eq!(item(&ws, cx), Some((true, false)), "checked");
+        cx.dispatch_action(crate::table::ToggleTableMode);
+        cx.run_until_parked();
+        assert_eq!(item(&ws, cx), Some((false, false)));
+    }
+
+    #[gpui::test]
     fn edit_menu(cx: &mut TestAppContext) {
         let fx = Fixture::new("edit");
         let path = fx.log("a.log", 3);
