@@ -697,6 +697,9 @@ pub struct LogView {
     header_cols: Vec<HeaderCol>,
     /// Table mode: the header column right-clicked, for its menu.
     header_menu: Option<usize>,
+    /// The header menus built, for tests.
+    #[cfg(test)]
+    header_menus: usize,
 }
 
 impl LogView {
@@ -747,6 +750,8 @@ impl LogView {
             table: None,
             header_cols: Vec::new(),
             header_menu: None,
+            #[cfg(test)]
+            header_menus: 0,
         }
     }
 
@@ -1697,6 +1702,33 @@ impl LogView {
         self.table.as_ref()
     }
 
+    /// A character's width as drawn.
+    #[cfg(test)]
+    pub fn char_width_for_test(&self) -> Pixels {
+        self.layout.map_or(px(0.), |l| l.char_width)
+    }
+
+    /// The header's columns as drawn: (field, left, right), and the
+    /// header's middle y.
+    #[cfg(test)]
+    pub fn header_for_test(&self) -> (Vec<(usize, Pixels, Pixels)>, Pixels) {
+        let cols = self
+            .header_cols
+            .iter()
+            .map(|c| (c.field, c.left, c.right))
+            .collect();
+        let y = self
+            .layout
+            .and_then(|l| l.header)
+            .map_or(px(0.), |h| h.center().y);
+        (cols, y)
+    }
+
+    #[cfg(test)]
+    pub fn header_menus_for_test(&self) -> usize {
+        self.header_menus
+    }
+
     #[cfg(test)]
     pub fn set_left_for_test(&mut self, left: usize) {
         self.viewport.grow_max_cols(left + 1000);
@@ -2067,6 +2099,17 @@ impl LogView {
 
     /// A digit key: adds it to the number being typed, or, for a lone `0`,
     /// scrolls to the start of the line (klogg: `keyPressEvent`).
+    /// Escape while a header column is dragged puts it back (#53).
+    fn on_capture_key_down(&mut self, event: &gpui::KeyDownEvent, cx: &mut Context<Self>) {
+        if event.keystroke.key == "escape"
+            && matches!(self.grab, Some(MouseGrab::HeaderMove { .. }))
+        {
+            self.grab = None;
+            cx.stop_propagation();
+            cx.notify();
+        }
+    }
+
     fn on_key_down(&mut self, event: &gpui::KeyDownEvent, cx: &mut Context<Self>) {
         let keystroke = &event.keystroke;
         let mut chars = keystroke.key.chars();
@@ -3045,6 +3088,7 @@ impl Render for LogView {
                     cx.emit(LogViewEvent::ClearBefore(line));
                 }
             }))
+            .capture_key_down(cx.listener(|v, event, _, cx| v.on_capture_key_down(event, cx)))
             .on_key_down(cx.listener(|v, event, _, cx| v.on_key_down(event, cx)))
             .flex()
             .flex_col()
@@ -3079,7 +3123,13 @@ impl LogView {
         cx: &mut Context<PopupMenu>,
     ) -> PopupMenu {
         // Table mode (#53): a right click on the header.
-        if let Some(field) = view.update(cx, |v, _| v.header_menu.take()) {
+        if let Some(field) = view.update(cx, |v, _| {
+            #[cfg(test)]
+            {
+                v.header_menus += usize::from(v.header_menu.is_some());
+            }
+            v.header_menu.take()
+        }) {
             return Self::header_context_menu(view, field, menu, cx);
         }
         let this = view.read(cx);

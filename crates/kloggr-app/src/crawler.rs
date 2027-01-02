@@ -5681,6 +5681,108 @@ java.lang.IllegalStateException: boom
         assert_eq!(after, left);
     }
 
+    /// The header's mouse gestures (#53): drag an edge to resize, double-
+    /// click it to fit, drag a name to move (Escape puts it back), and the
+    /// right-click menu.
+    #[gpui::test]
+    fn header_gestures(cx: &mut TestAppContext) {
+        use gpui::{Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, point};
+        let log = TempLog::with_text("table-header", LOGBACK);
+        let (crawler, cx) = crawler(cx, &log);
+        cx.update(|_, cx| crate::table::TableFormats::init(None, cx));
+        crawler.update(cx, |c, cx| c.set_table_mode(true, cx));
+        cx.run_until_parked();
+        let main = crawler.read_with(cx, |c, _| c.main.clone());
+        let header = |cx: &mut VisualTestContext| main.read_with(cx, |v, _| v.header_for_test());
+        let names = |cx: &mut VisualTestContext| {
+            main.read_with(cx, |v, _| {
+                let t = v.table().unwrap();
+                t.columns()
+                    .iter()
+                    .map(|c| t.names()[c.field].to_owned())
+                    .collect::<Vec<_>>()
+            })
+        };
+        let width = |cx: &mut VisualTestContext, name: &str| {
+            main.read_with(cx, |v, _| {
+                let t = v.table().unwrap();
+                t.width(t.names().iter().position(|n| *n == name).unwrap())
+            })
+        };
+        let press = |cx: &mut VisualTestContext, x: Pixels, y: Pixels, clicks: usize| {
+            cx.simulate_event(MouseDownEvent {
+                button: MouseButton::Left,
+                position: point(x, y),
+                modifiers: Modifiers::none(),
+                click_count: clicks,
+                first_mouse: false,
+            });
+        };
+        let drag = |cx: &mut VisualTestContext, x: Pixels, y: Pixels| {
+            cx.simulate_event(MouseMoveEvent {
+                position: point(x, y),
+                pressed_button: Some(MouseButton::Left),
+                modifiers: Modifiers::none(),
+            });
+        };
+        let release = |cx: &mut VisualTestContext, x: Pixels, y: Pixels| {
+            cx.simulate_event(MouseUpEvent {
+                button: MouseButton::Left,
+                position: point(x, y),
+                modifiers: Modifiers::none(),
+                click_count: 1,
+            });
+            cx.run_until_parked();
+        };
+        assert_eq!(names(cx), ["time", "level", "logger", "message"]);
+        let (cols, y) = header(cx);
+        assert!(y > px(0.) && cols.len() == 4, "{cols:?}");
+
+        // Resize: drag the level column's right edge 10 characters wider.
+        let level = width(cx, "level");
+        let (_, _, right) = cols[1];
+        let char_w = main.read_with(cx, |v, _| v.char_width_for_test());
+        press(cx, right, y, 1);
+        drag(cx, right + char_w * 10., y);
+        release(cx, right + char_w * 10., y);
+        assert_eq!(width(cx, "level"), level + 10);
+        let saved =
+            cx.update(|_, cx| crate::table::TableFormats::layout(cx, "builtin:logback-log4j"));
+        assert!(saved.is_some(), "the resize is kept for the format");
+        // Double-click the edge: fitted again.
+        let (cols, _) = header(cx);
+        press(cx, cols[1].2, y, 2);
+        release(cx, cols[1].2, y);
+        assert_eq!(width(cx, "level"), level);
+
+        // Move: drag "logger" before "time", but Escape puts it back.
+        let (cols, _) = header(cx);
+        let logger = (cols[2].1 + cols[2].2) / 2.;
+        let target = cols[0].1 + px(2.);
+        press(cx, logger, y, 1);
+        drag(cx, target, y);
+        cx.simulate_keystrokes("escape");
+        release(cx, target, y);
+        assert_eq!(names(cx), ["time", "level", "logger", "message"]);
+        // Without Escape, it moves.
+        press(cx, logger, y, 1);
+        drag(cx, target, y);
+        release(cx, target, y);
+        assert_eq!(names(cx), ["logger", "time", "level", "message"]);
+
+        // The right-click menu opens on the header.
+        let (cols, _) = header(cx);
+        cx.simulate_event(MouseDownEvent {
+            button: MouseButton::Right,
+            position: point((cols[1].1 + cols[1].2) / 2., y),
+            modifiers: Modifiers::none(),
+            click_count: 1,
+            first_mouse: false,
+        });
+        cx.run_until_parked();
+        assert_eq!(main.read_with(cx, |v, _| v.header_menus_for_test()), 1);
+    }
+
     /// Table mode (#53): the hidden results view never has the focus, so
     /// the keys keep working.
     #[gpui::test]
