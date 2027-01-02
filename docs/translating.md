@@ -97,5 +97,17 @@ message: add it to `zh-CN.toml` and `zh-TW.toml` too (marked `# new`), or ask
 for a translation in the pull request. When an English message changes, its old translations no longer match
 and fall back to English until they are updated.
 
+English style, for new messages (#187, `docs/decisions/`):
+
+- Menu items, main and context menus alike, are in Title Case: "Close
+  Others", "Save Search as Filter…" (*a*, *as*, *in*, *of*, *to*, *with* and
+  the like stay lower case inside a label).
+- Buttons, checkboxes, labels and tooltips are in sentence case: "Show
+  records", "Use as default".
+- US spelling: "color", not "colour".
+- An item that opens a dialog ends with "…".
+
+Translations follow their own language's conventions; Chinese has no case.
+
 Not translated: key names (Ctrl, Shift, Esc), encoding names, error details
 from the system, log file messages and the command line's `--help`.
