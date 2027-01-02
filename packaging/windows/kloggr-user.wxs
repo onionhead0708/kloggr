@@ -3,7 +3,7 @@
      %LOCALAPPDATA%\Programs\kloggr without administrator rights, with a Start
      menu shortcut for the current user only. Built by scripts/package-windows.sh
      next to the per-machine kloggr.wxs:
-     wix build kloggr-user.wxs -arch x64 -d Version=… -d BinFile=… -d IconFile=… -d LicenseFile=… -->
+     wix build kloggr-user.wxs -arch x64 -d Version=… -d BinFile=… -d IconFile=… -d LicenseFile=… -d NoticesFile=… -->
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
   <!-- Its own UpgradeCode: per-user and per-machine products can't upgrade
        each other, so they are separate products (both can be installed).
@@ -50,6 +50,11 @@
         <File Source="$(var.LicenseFile)" Name="LICENSE.txt" />
         <RegistryValue Root="HKCU" Key="Software\kloggr\UserInstall"
                        Name="License" Type="integer" Value="1" KeyPath="yes" />
+      </Component>
+      <Component Guid="9ca8f265-cc9d-4e08-a727-9d8872dde0f7">
+        <File Source="$(var.NoticesFile)" Name="THIRD-PARTY-LICENSES.txt" />
+        <RegistryValue Root="HKCU" Key="Software\kloggr\UserInstall"
+                       Name="Notices" Type="integer" Value="1" KeyPath="yes" />
       </Component>
     </ComponentGroup>
 

@@ -168,3 +168,8 @@ publish a release.
 GPL-3.0-or-later, the same as klogg. See [`LICENSE`](LICENSE). kloggr
 reproduces klogg's behaviour and ports parts of its code; klogg is
 Copyright (C) its authors (Nicolas Bonnefon, Anton Filimonov and contributors).
+
+The packages also ship `THIRD-PARTY-LICENSES` (`THIRD-PARTY-LICENSES.txt` on
+Windows and macOS), next to `LICENSE`: the licences of the Rust crates linked
+into kloggr, with their texts. It is written by
+`scripts/third-party-licenses.sh` ([cargo-about](https://github.com/EmbarkStudios/cargo-about)).

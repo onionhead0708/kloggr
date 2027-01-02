@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- kloggr installer (WiX 5). Built by scripts/package-windows.sh:
-     wix build kloggr.wxs -arch x64 -d Version=… -d BinFile=… -d IconFile=… -d LicenseFile=… -->
+     wix build kloggr.wxs -arch x64 -d Version=… -d BinFile=… -d IconFile=… -d LicenseFile=… -d NoticesFile=… -->
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
   <!-- UpgradeCode stays the same for every version, so a new installer
        replaces the old one. -->
@@ -33,6 +33,9 @@
       </Component>
       <Component>
         <File Source="$(var.LicenseFile)" Name="LICENSE.txt" />
+      </Component>
+      <Component>
+        <File Source="$(var.NoticesFile)" Name="THIRD-PARTY-LICENSES.txt" />
       </Component>
     </ComponentGroup>
 

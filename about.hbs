@@ -1,0 +1,21 @@
+Third-party software in kloggr
+==============================
+
+kloggr is free software under the GNU General Public License, version 3
+or later (the LICENSE file). It includes the following crates, each under
+its own licence, reproduced below as the licences ask.
+
+{{#each overview}}
+{{{name}}} ({{id}}): {{count}} crate{{#if (ne count 1)}}s{{/if}}
+{{/each}}
+
+{{#each licenses}}
+--------------------------------------------------------------------------------
+{{{name}}} ({{id}}), used by:
+{{#each used_by}}
+  {{crate.name}} {{crate.version}}{{#if crate.repository}} ({{{crate.repository}}}){{/if}}
+{{/each}}
+
+{{{text}}}
+
+{{/each}}

@@ -20,6 +20,8 @@ version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
 bin=target/release/kloggr.exe
 out=target/package
 [[ -f $bin ]] || { echo "missing $bin: build it first" >&2; exit 1; }
+notices=target/THIRD-PARTY-LICENSES.txt
+scripts/third-party-licenses.sh "$notices"
 rm -rf "$out"
 mkdir -p "$out"
 
@@ -28,6 +30,7 @@ name="kloggr-$version-windows-x64"
 mkdir -p "$out/$name"
 cp "$bin" "$out/$name/"
 cp LICENSE "$out/$name/LICENSE.txt"
+cp "$notices" "$out/$name/THIRD-PARTY-LICENSES.txt"
 cp README.md "$out/$name/"
 (cd "$out" && 7z a -tzip -bso0 "$name.zip" "$name")
 rm -rf "${out:?}/$name"
@@ -43,6 +46,7 @@ if command -v wix >/dev/null; then
             -d "BinFile=$bin" \
             -d "IconFile=packaging/windows/kloggr.ico" \
             -d "LicenseFile=LICENSE" \
+            -d "NoticesFile=$notices" \
             -o "$msi"
         echo "built $msi"
     done

@@ -38,6 +38,10 @@ jobs:
       - name: Rust (version from rust-toolchain.toml)
         run: rustup show active-toolchain || rustup toolchain install
       - uses: Swatinem/rust-cache@v2
+      - uses: taiki-e/install-action@v2
+        with:
+          # Writes THIRD-PARTY-LICENSES for the packages (#206).
+          tool: cargo-about@0.9.3
       - name: appimagetool
         run: |
           curl -fsSL -o "$RUNNER_TEMP/appimagetool" \
@@ -62,6 +66,10 @@ jobs:
         shell: bash
         run: rustup show active-toolchain || rustup toolchain install
       - uses: Swatinem/rust-cache@v2
+      - uses: taiki-e/install-action@v2
+        with:
+          # Writes THIRD-PARTY-LICENSES for the packages (#206).
+          tool: cargo-about@0.9.3
       - name: WiX
         run: dotnet tool install --global wix --version 5.0.2
       - name: Packages
@@ -79,6 +87,8 @@ jobs:
           if ($p.ExitCode -ne 0) { Get-Content install.log -Tail 50; exit $p.ExitCode }
           if (-not (Test-Path $exe)) { Get-Content install.log -Tail 50; throw "missing $exe" }
           if (Test-Path "$env:ProgramFiles\kloggr") { throw "installed per machine" }
+          $notices = Join-Path $env:LOCALAPPDATA 'Programs\kloggr\THIRD-PARTY-LICENSES.txt'
+          if (-not (Test-Path $notices)) { throw "missing $notices" }
           $lnk = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\kloggr.lnk'
           if (-not (Test-Path $lnk)) { throw "missing $lnk" }
           $v = Start-Process $exe -Wait -PassThru -ArgumentList '--version'
@@ -99,6 +109,10 @@ jobs:
       - name: Rust (version from rust-toolchain.toml)
         run: rustup show active-toolchain || rustup toolchain install
       - uses: Swatinem/rust-cache@v2
+      - uses: taiki-e/install-action@v2
+        with:
+          # Writes THIRD-PARTY-LICENSES for the packages (#206).
+          tool: cargo-about@0.9.3
       - name: Packages
         run: scripts/package-macos.sh
       - uses: actions/upload-artifact@v7

@@ -30,6 +30,10 @@ mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 bins=()
 for t in "${targets[@]}"; do bins+=("target/$t/release/kloggr"); done
 lipo -create -output "$app/Contents/MacOS/kloggr" "${bins[@]}"
+# kloggr's licence, and the licences of the crates linked in (both targets),
+# inside the app: it's dragged out of the dmg on its own.
+cp LICENSE "$app/Contents/Resources/LICENSE.txt"
+scripts/third-party-licenses.sh "$app/Contents/Resources/THIRD-PARTY-LICENSES.txt" "${targets[@]}"
 
 # The icon, from the 1024 px PNG.
 iconset="$out/kloggr.iconset"
@@ -100,6 +104,7 @@ codesign --force --deep --sign - "$app"
 # --- dmg -------------------------------------------------------------------
 ln -s /Applications "$out/dmg/Applications"
 cp LICENSE "$out/dmg/LICENSE.txt"
+cp "$app/Contents/Resources/THIRD-PARTY-LICENSES.txt" "$out/dmg/THIRD-PARTY-LICENSES.txt"
 # How to allow the unsigned app (Terminal command, or System Settings).
 cp packaging/macos/README.txt "$out/dmg/README.txt"
 dmg="$out/kloggr-$version-macos-universal.dmg"

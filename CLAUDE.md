@@ -88,6 +88,7 @@ cargo bench -p kloggr-core --bench features  # v0.7.0 features: hidden lines, re
 scripts/bench-vs-klogg.sh 1024   # indexing time vs klogg on the same generated files
 scripts/bench-grep-vs-klogg.sh 1024  # kloggr-grep vs klogg_grep (KLOGG_GREP=…), output compared
 cargo run -p kloggr-grep --release -- -n PATTERN FILE  # command-line search (--help)
+scripts/third-party-licenses.sh # THIRD-PARTY-LICENSES (cargo-about 0.9.3, --features cli); the packages run it
 scripts/package-linux.sh         # tarball, .deb (and AppImage with appimagetool) in target/package/
 scripts/package-windows.sh       # Windows .zip and .msi (Git Bash on Windows, WiX 5); CI runs it
 scripts/package-macos.sh         # macOS universal .dmg (on a Mac); CI runs it

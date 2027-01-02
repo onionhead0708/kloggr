@@ -61,11 +61,18 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/master' }}
       - uses: taiki-e/install-action@v2
         with:
-          tool: cargo-nextest,cargo-deny
+          # cargo-about pinned: it writes THIRD-PARTY-LICENSES (#206).
+          tool: cargo-nextest,cargo-deny,cargo-about@0.9.3
       - run: cargo fmt --check
       - run: cargo clippy --all-targets -- -D warnings
       - run: cargo nextest run --no-fail-fast
       - run: cargo deny check
+      # Every crate linked into the app, on every platform the packages are
+      # built for, must have a licence that can be listed (#206).
+      - name: Third-party licences
+        run: |
+          scripts/third-party-licenses.sh target/THIRD-PARTY-LICENSES \
+            x86_64-unknown-linux-gnu x86_64-pc-windows-msvc aarch64-apple-darwin x86_64-apple-darwin
 
   # Windows and macOS: build and test. Formatting and licences are the same
   # everywhere, so only Linux checks them.

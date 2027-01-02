@@ -490,6 +490,16 @@ pub fn about(window: &mut Window, cx: &mut App) {
         version = env!("CARGO_PKG_VERSION"),
         repo = kloggr_core::REPOSITORY,
     );
+    let text: SharedString = format!(
+        "{text}\n\n{}",
+        tr!(
+            "The libraries it is built with keep their own licences: they are \
+             listed, with their texts, in THIRD-PARTY-LICENSES \
+             (THIRD-PARTY-LICENSES.txt on Windows and macOS), installed next to \
+             kloggr's LICENSE."
+        )
+    )
+    .into();
     let text = match crate::LOG_FILE.get() {
         Some(path) => tr!(
             "{text}\n\nLog file: `{path}`",
