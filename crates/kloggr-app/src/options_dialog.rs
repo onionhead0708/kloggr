@@ -972,7 +972,10 @@ impl OptionsEditor {
             ))
             .child(self.check(
                 "tabs-mru",
-                match crate::shortcuts::keys_text(&["mainwindow.next_tab"], cx) {
+                // The saved key, as the keymap has it: a key changed in the
+                // Shortcuts tab shows here once applied. Only the first, as
+                // the guide quotes it ("Ctrl+Tab: …").
+                match crate::shortcuts::first_key_text("mainwindow.next_tab", cx) {
                     Some(keys) => tr!("{keys}: most recently used first", keys = keys),
                     None => tr!("Next tab: most recently used first"),
                 },

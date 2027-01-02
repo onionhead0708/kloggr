@@ -3384,28 +3384,16 @@ fn tab_text_element(text: String, active: bool) -> impl IntoElement {
         )
 }
 
-/// The text of the key that runs `action` where the focus is, as the
-/// Shortcuts tab shows it ("Ctrl+O", "Cmd+O"…).
-fn key_text(action: &dyn gpui::Action, window: &Window) -> Option<String> {
-    let binding = window.highest_precedence_binding_for_action(action)?;
-    let keys: Vec<String> = binding
-        .keystrokes()
-        .iter()
-        .map(|k| crate::shortcuts::display(&k.unparse()))
-        .collect();
-    Some(keys.join(" "))
-}
-
 /// How many recent files the empty window lists.
 const EMPTY_RECENT: usize = 10;
 
 impl Workspace {
     /// The window without a file (issue #101): an Open button with its key,
     /// then the recent files and the favorites as links.
-    fn render_empty(&self, window: &Window, cx: &mut Context<Self>) -> gpui::Div {
+    fn render_empty(&self, cx: &mut Context<Self>) -> gpui::Div {
         let theme = cx.theme();
         let (muted, hover) = (theme.muted_foreground, theme.muted);
-        let hint = match key_text(&Open, window) {
+        let hint = match crate::shortcuts::first_key_text("mainwindow.open_file", cx) {
             Some(key) => tr!("{key}, or drop a file here", key = key),
             None => tr!("or drop a file here"),
         };
@@ -3507,7 +3495,7 @@ impl Render for Workspace {
         let (border, drop_bg) = (theme.border, theme.drop_target);
         let content = match self.crawler() {
             Some(crawler) => div().size_full().child(crawler.clone()),
-            None => self.render_empty(window, cx),
+            None => self.render_empty(cx),
         };
         div()
             .id("workspace")
@@ -4389,15 +4377,8 @@ mod tests {
         assert_eq!(ws.read_with(cx, |ws, _| ws.status()), "");
         // The empty window, with the key of Open as the keymap has it.
         assert!(cx.debug_bounds("empty-window").is_some());
-        let key = cx.update(|window, _| key_text(&Open, window));
-        assert_eq!(
-            key.as_deref(),
-            Some(if cfg!(target_os = "macos") {
-                "Cmd+O"
-            } else {
-                "Ctrl+O"
-            })
-        );
+        let key = cx.update(|_, cx| crate::shortcuts::first_key_text("mainwindow.open_file", cx));
+        assert_eq!(key, Some(crate::shortcuts::display("secondary-o")));
         assert_eq!(cx.window_title().as_deref(), Some("kloggr"));
     }
 

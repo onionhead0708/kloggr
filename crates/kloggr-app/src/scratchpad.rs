@@ -20,7 +20,6 @@ actions!(scratchpad, [NewTab]);
 
 const CONTEXT: &str = "Scratchpad";
 
-/// klogg: Ctrl+N adds a tab.
 /// Ctrl+N (Cmd+N on macOS): a new tab.
 const NEW_TAB_KEY: &str = "secondary-n";
 
@@ -59,9 +58,15 @@ impl Scratchpad {
     pub fn add_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.counter += 1;
         let text = cx.new(|cx| {
-            TextareaState::new(window, cx).placeholder(tr!(
-                "Paste text here, or send a log view's selection with Ctrl+Z"
-            ))
+            let hint =
+                match crate::shortcuts::keys_text(&["logview.send_selection_to_scratchpad"], cx) {
+                    Some(keys) => tr!(
+                        "Paste text here, or send a log view's selection with {keys}",
+                        keys = keys
+                    ),
+                    None => tr!("Paste text here, or send a log view's selection"),
+                };
+            TextareaState::new(window, cx).placeholder(hint)
         });
         // The read-outs follow the text.
         self._subscriptions

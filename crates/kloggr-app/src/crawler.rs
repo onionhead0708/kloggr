@@ -2438,7 +2438,11 @@ impl Crawler {
             .child(
                 Button::new("previous-separator")
                     .icon(KloggrIcon::SeparatorPrevious)
-                    .tooltip(tr!("Previous separator ({key})", key = "{"))
+                    .tooltip(crate::shortcuts::with_keys(
+                        tr!("Previous separator"),
+                        "logview.prev_separator",
+                        cx,
+                    ))
                     .small()
                     .ghost()
                     .disabled(self.separators.is_empty())
@@ -2449,7 +2453,11 @@ impl Crawler {
             .child(
                 Button::new("next-separator")
                     .icon(KloggrIcon::SeparatorNext)
-                    .tooltip(tr!("Next separator ({key})", key = "}"))
+                    .tooltip(crate::shortcuts::with_keys(
+                        tr!("Next separator"),
+                        "logview.next_separator",
+                        cx,
+                    ))
                     .small()
                     .ghost()
                     .disabled(self.separators.is_empty())
@@ -3796,7 +3804,8 @@ mod tests {
         assert_eq!(matches(&crawler, cx), every);
         // The bar names the key, and follows a change of it (#186).
         let text = crawler.read_with(cx, |c, cx| c.hidden_text(cx));
-        assert_eq!(text, "every line shown (Ctrl+H hides them)");
+        let key = crate::shortcuts::display("ctrl-h");
+        assert_eq!(text, format!("every line shown ({key} hides them)"));
         cx.update(|_, cx| {
             let mut o = Preferences::get(cx).clone();
             o.shortcuts
@@ -3804,7 +3813,8 @@ mod tests {
             Preferences::set(o, None, cx);
         });
         let text = crawler.read_with(cx, |c, cx| c.hidden_text(cx));
-        assert_eq!(text, "every line shown (Alt+H hides them)");
+        let key = crate::shortcuts::display("alt-h");
+        assert_eq!(text, format!("every line shown ({key} hides them)"));
         cx.dispatch_action(crate::hide::ToggleHiddenLines);
         cx.run_until_parked();
         assert_eq!(shown(cx), kept);

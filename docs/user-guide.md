@@ -965,7 +965,10 @@ it. Ctrl+N adds a tab; the text of the current tab has the keyboard focus.
   (notifications, checking at an interval, or both).
 - **Shortcuts**: a primary and a secondary key for every action. Type in the
   box at the top to show only the actions whose name or key contains the
-  text; the pencil changes a key, the × clears it.
+  text; the pencil changes a key, the × clears it. The tooltips and hints
+  that name a key (the follow button, Alt+4 to Alt+9, the hide bar…) show
+  the key in effect, and "Reload" or the action's name when it has none. On
+  macOS keys are written with the menus' symbols: ⌘W, ⇧⌘F, ⌃⇧1.
 
 Each colour option shows the colour in use; **Default** goes back to the
 style's own colour. Settings that only apply when another is on (the log
