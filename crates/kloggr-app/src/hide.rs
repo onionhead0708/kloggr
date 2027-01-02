@@ -46,6 +46,12 @@ pub(crate) struct Hide {
     pub(crate) lines: Option<Arc<HiddenLines>>,
     /// Lines checked: new lines from there are checked as the file grows.
     checked_to: usize,
+    /// Lines whose check is done and in `lines` (below `checked_to` while
+    /// a check of new lines runs): table mode reads rows only up to here
+    /// (#53).
+    pub(crate) applied_to: usize,
+    /// Checks of new lines that ended before an earlier one.
+    done: Vec<(usize, usize)>,
     /// Finding the hidden lines.
     pub(crate) busy: bool,
     pub(crate) error: Option<String>,
@@ -53,6 +59,16 @@ pub(crate) struct Hide {
 }
 
 impl Hide {
+    /// A check of lines `from..to` ended: whether `applied_to` moved on.
+    fn note_done(&mut self, from: usize, to: usize) -> bool {
+        self.done.push((from, to));
+        let before = self.applied_to;
+        while let Some(i) = self.done.iter().position(|&(f, _)| f == self.applied_to) {
+            self.applied_to = self.done.swap_remove(i).1;
+        }
+        self.applied_to != before
+    }
+
     /// The pattern the search leaves out, if it skips hidden lines.
     pub(crate) fn skipped(&self) -> Option<Arc<Matcher>> {
         (!self.saved.search_hidden)
@@ -172,6 +188,7 @@ impl Crawler {
         self.hide.busy = false;
         self.hide.lines = None;
         self.hide.matcher = None;
+        self.hide.done.clear();
         let saved = self.hide.saved.clone();
         let log = match &self.log {
             Some(log) if saved.on && !saved.text.is_empty() => log.clone(),
@@ -212,6 +229,8 @@ impl Crawler {
                     let lines = c.log.as_ref().map_or(count, |l| l.line_count());
                     c.hide.lines = Some(Arc::new(HiddenLines::new(set, lines)));
                     c.hide.checked_to = count;
+                    c.hide.applied_to = count;
+                    c.hide.done.clear();
                     c.hide.busy = false;
                     c.push_hidden(cx);
                     // Table mode (#53): rows starting on a hidden line go.
@@ -262,12 +281,17 @@ impl Crawler {
             .await;
             if let Some(Ok(found)) = found
                 && !cancel.load(Ordering::Relaxed)
-                && !found.is_empty()
             {
                 this.update(cx, |c, cx| {
-                    if let Some(lines) = &mut c.hide.lines {
+                    if !found.is_empty()
+                        && let Some(lines) = &mut c.hide.lines
+                    {
                         Arc::make_mut(lines).add(&found);
                         c.push_hidden_from(Some(from), cx);
+                    }
+                    if c.hide.note_done(from, to) && c.is_table_mode() {
+                        // The rows of the lines now checked.
+                        c.grow_rows(cx);
                     }
                 })
                 .ok();
@@ -493,5 +517,25 @@ impl Crawler {
                         .on_click(cx.listener(|this, _, _, cx| this.close_hide_bar(cx))),
                 ),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// #216 review: table mode reads rows only up to the lines whose check
+    /// ended, in order, even when a later check ends first.
+    #[test]
+    fn applied_to_moves_on_in_order() {
+        let mut hide = Hide {
+            applied_to: 10,
+            ..Hide::default()
+        };
+        assert!(!hide.note_done(20, 30), "10..20 is still being checked");
+        assert_eq!(hide.applied_to, 10);
+        assert!(hide.note_done(10, 20));
+        assert_eq!(hide.applied_to, 30);
+        assert!(hide.done.is_empty());
     }
 }

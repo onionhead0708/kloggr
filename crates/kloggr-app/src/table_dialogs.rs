@@ -1611,9 +1611,18 @@ pub struct ValuesEditor {
     values: Option<format::rows::Values>,
     ticked: Vec<bool>,
     _count: Option<gpui::Task<()>>,
+    /// Stops the count when the dialog closes first.
+    cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl EventEmitter<Close> for ValuesEditor {}
+
+impl Drop for ValuesEditor {
+    fn drop(&mut self) {
+        self.cancel
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+}
 
 /// The values a filter text ticks: `=a|=b` (equals any of them).
 fn ticked_values(filter: &str) -> Option<Vec<&str>> {
@@ -1652,11 +1661,12 @@ impl ValuesEditor {
             .table()
             .map(|t| std::sync::Arc::new(t.parser().clone()));
         let (tx, rx) = async_channel::bounded(1);
+        let cancel = std::sync::Arc::<std::sync::atomic::AtomicBool>::default();
         if let (Some(log), Some(parser)) = (log, parser) {
+            let cancel = cancel.clone();
             crate::background::spawn_blocking(
                 "kloggr-values",
                 move || {
-                    let cancel = std::sync::atomic::AtomicBool::new(false);
                     if let Ok(v) = format::rows::column_values(
                         &log,
                         &parser,
@@ -1694,6 +1704,7 @@ impl ValuesEditor {
             values: None,
             ticked: Vec::new(),
             _count: Some(count),
+            cancel,
         }
     }
 

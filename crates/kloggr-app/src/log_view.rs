@@ -491,6 +491,13 @@ pub enum LineOp {
     ClearAll,
 }
 
+/// A table filter box's width at least while it has the focus.
+const FILTER_BOX_FOCUSED: Pixels = px(140.);
+
+/// The split checks [`LogView::base_splits`] keeps at most: a few
+/// frames' worth.
+const SPLITS_SEEN_MAX: usize = 100_000;
+
 /// The lines Save to file writes.
 enum SaveLines {
     /// File lines.
@@ -500,6 +507,90 @@ enum SaveLines {
     Rows(kloggr_core::search::LineSet, std::ops::Range<usize>),
     /// Rows of a main view hiding lines (#10).
     Shown(Arc<HiddenLines>, std::ops::Range<usize>),
+    /// Rows resolved to lines on the worker, saved in the file's order:
+    /// several selected ranges (#52), or a table's order (#53). Resolving
+    /// newest first's rows reads lines, too slow for the UI thread.
+    Mapped(Box<RowMap>, Vec<std::ops::RangeInclusive<usize>>),
+}
+
+impl SaveLines {
+    /// How many rows are saved.
+    fn rows(&self) -> usize {
+        match self {
+            SaveLines::Range(r) | SaveLines::Rows(_, r) | SaveLines::Shown(_, r) => r.len(),
+            SaveLines::Mapped(_, ranges) => ranges.iter().map(|r| r.end() - r.start() + 1).sum(),
+        }
+    }
+}
+
+/// How a view's rows map to file lines: what [`LogView::line_of`] reads,
+/// cloned so that many rows can be resolved on a worker thread (#216
+/// review: Save to file and big copies in a table's newest first).
+#[derive(Clone)]
+pub(crate) struct RowMap {
+    log: Arc<LogFile>,
+    /// The filtered view's rows.
+    filtered: Option<LineSet>,
+    hidden: Option<Arc<HiddenLines>>,
+    /// Rows before the table's order.
+    count: usize,
+    order: Option<crate::table::RowOrder>,
+    parser: Option<kloggr_core::format::Parser>,
+}
+
+impl RowMap {
+    fn base_line_of(&self, row: usize) -> Option<usize> {
+        if row >= self.count {
+            return None;
+        }
+        match &self.hidden {
+            Some(h) if row >= h.row_count() => Some(h.line_count() + row - h.row_count()),
+            Some(h) => h.line_at(row),
+            None => Some(row),
+        }
+    }
+
+    fn base_splits(&self, k: usize, known: Option<&LineSet>) -> bool {
+        let Some(line) = self.base_line_of(k) else {
+            return true;
+        };
+        match (known, &self.parser) {
+            (Some(continuations), _) => !continuations.contains(line),
+            (None, Some(p)) if p.joins_continuations() => self
+                .log
+                .text_line_head(line, table_rows::PARSE_LIMIT)
+                .is_some_and(|l| p.is_match(self.log.encoding().decode(&l).as_bytes())),
+            _ => true,
+        }
+    }
+
+    /// The file line shown in `row`.
+    pub(crate) fn line_of(&self, row: usize) -> Option<usize> {
+        if let Some(rows) = &self.filtered {
+            return rows.nth(row);
+        }
+        match &self.order {
+            Some(crate::table::RowOrder::Sorted(s)) => s.line_at(row),
+            Some(crate::table::RowOrder::Reversed(known)) => {
+                let base = kloggr_core::format::rows::reversed_line(
+                    self.parser.as_ref()?,
+                    row,
+                    self.count,
+                    |k| self.base_splits(k, known.as_deref()),
+                )?;
+                self.base_line_of(base)
+            }
+            None => self.base_line_of(row),
+        }
+    }
+
+    /// The lines of `rows`, in the file's order.
+    fn lines(&self, rows: Vec<std::ops::RangeInclusive<usize>>) -> LineSet {
+        rows.into_iter()
+            .flatten()
+            .filter_map(|r| self.line_of(r))
+            .collect()
+    }
 }
 
 /// A change to the lines a search covers.
@@ -659,6 +750,11 @@ pub struct LogView {
     /// Table mode (#53): the rows sorted, or newest first, over the rows
     /// the hidden lines leave.
     order: Option<crate::table::RowOrder>,
+    /// Newest first without a pass: the split checks of the rows read
+    /// (file-order row → first line of a row), shared by the rows of a
+    /// frame (#216 review). Emptied when the table, the hidden lines or
+    /// the line count change.
+    splits_seen: std::cell::RefCell<(usize, std::collections::HashMap<usize, bool>)>,
     _observe_filter: Option<Subscription>,
     selection: Selection,
     /// Line moved to by the keyboard (klogg: `selectionCurrentEndPos_`).
@@ -775,6 +871,7 @@ impl LogView {
             filtered: false,
             hidden: None,
             order: None,
+            splits_seen: Default::default(),
             _observe_filter: None,
             selection: Selection::None,
             cursor: 0,
@@ -838,12 +935,14 @@ impl LogView {
         // Another file or snapshot: its hidden lines are found again.
         self.hidden = None;
         self.order = None;
+        self.splits_seen.borrow_mut().1.clear();
         self.reset(cx);
     }
 
     /// Shows a newer snapshot of the same file (it grew): keeps the
     /// selection and the scroll position.
     pub fn update_log(&mut self, log: Arc<LogFile>, cx: &mut Context<Self>) {
+        self.splits_seen.borrow_mut().1.clear();
         self.viewport
             .grow_max_cols(log.index().max_line_len() as usize);
         self.log = Some(log);
@@ -1113,6 +1212,37 @@ impl LogView {
         self.select(Selection::range(first, last), cx);
     }
 
+    /// Each row's line, as the view finds it and as a [`RowMap`] does.
+    #[cfg(test)]
+    pub fn lines_both_ways(&self, cx: &App) -> (Vec<Option<usize>>, Vec<Option<usize>>) {
+        let map = self.row_map(cx).unwrap();
+        let rows = 0..self.row_count(cx) + 1;
+        (
+            rows.clone().map(|r| self.line_of(r, cx)).collect(),
+            rows.map(|r| map.line_of(r)).collect(),
+        )
+    }
+
+    /// Sets the selection.
+    #[cfg(test)]
+    pub fn set_selection_for_test(&mut self, selection: Selection, cx: &mut Context<Self>) {
+        self.select(selection, cx);
+    }
+
+    /// Save to file (or Save selected) into `path`, without the prompt.
+    #[cfg(test)]
+    pub fn save_for_test(
+        &mut self,
+        selected: bool,
+        path: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let lines = self.lines_to_save(selected, cx).unwrap();
+        let log = self.log.clone().unwrap();
+        self.start_save(log, path, lines, false, window, cx);
+    }
+
     /// Window points in the margin and in the text of screen row `row`.
     #[cfg(test)]
     pub fn margin_and_text_points(&self, row: f32) -> (Point<Pixels>, Point<Pixels>) {
@@ -1161,6 +1291,21 @@ impl LogView {
         self.filtered || self.hidden.is_some() || self.order.is_some()
     }
 
+    /// What [`line_of`](Self::line_of) reads, for a worker thread.
+    fn row_map(&self, cx: &App) -> Option<RowMap> {
+        Some(RowMap {
+            log: self.log.clone()?,
+            filtered: self
+                .filtered
+                .then(|| self.filter.as_ref().map(|f| f.read(cx).rows().clone()))
+                .flatten(),
+            hidden: self.hidden.clone(),
+            count: self.base_row_count(cx),
+            order: self.order.clone().filter(|_| !self.filtered),
+            parser: self.table.as_ref().map(|t| t.parser().clone()),
+        })
+    }
+
     /// The file line shown in `row`.
     fn line_of(&self, row: usize, cx: &App) -> Option<usize> {
         if self.filtered {
@@ -1187,7 +1332,16 @@ impl LogView {
         };
         match (known, &self.table, &self.log) {
             (Some(continuations), _, _) => !continuations.contains(line),
-            (None, Some(t), Some(log)) => t.splits(log, line),
+            (None, Some(t), Some(log)) => {
+                // Each row reads up to RECORD_LIMIT lines each way: the
+                // rows of a frame share the checks.
+                let mut seen = self.splits_seen.borrow_mut();
+                let lines = log.line_count();
+                if seen.0 != lines || seen.1.len() > SPLITS_SEEN_MAX {
+                    *seen = (lines, Default::default());
+                }
+                *seen.1.entry(k).or_insert_with(|| t.splits(log, line))
+            }
             _ => true,
         }
     }
@@ -1265,6 +1419,7 @@ impl LogView {
         let top = self.line_of(self.viewport.first_line(), cx);
         let following = self.following;
         self.hidden = hidden;
+        self.splits_seen.borrow_mut().1.clear();
         let rows = self.row_count(cx);
         self.viewport.set_line_count(rows);
         if let Some(line) = cursor {
@@ -1601,6 +1756,10 @@ impl LogView {
             SaveLines::Rows(_, r) if !self.filtered => format!("{stem} {} lines", r.len()),
             SaveLines::Rows(_, r) => format!("{stem} {} filtered lines", r.len()),
             SaveLines::Shown(_, r) => format!("{stem} {} lines", r.len()),
+            SaveLines::Mapped(..) if self.filtered => {
+                format!("{stem} {} filtered lines", lines.rows())
+            }
+            SaveLines::Mapped(..) => format!("{stem} {} lines", lines.rows()),
         };
         match crate::workspace::Workspace::temp_named("selection", &name, &ext) {
             Ok(path) => self.start_save(log, path, lines, true, window, cx),
@@ -1616,40 +1775,28 @@ impl LogView {
     }
 
     fn lines_to_save(&self, selected: bool, cx: &App) -> Option<SaveLines> {
-        // Several ranges (#52): the set of their file lines.
-        if selected && let Selection::Lines { .. } = self.selection {
-            let mut lines = kloggr_core::search::LineSet::new();
-            match &self.filter {
-                Some(filter) if self.filtered => {
-                    let rows = filter.read(cx).rows();
-                    for r in self.selection.ranges() {
-                        let count = r.end() - r.start() + 1;
-                        lines.extend(rows.iter().skip(*r.start()).take(count));
-                    }
-                }
-                _ => {
-                    for r in self.selection.ranges() {
-                        lines.insert_range(r);
-                    }
-                }
-            }
-            let count = lines.len();
-            return Some(SaveLines::Rows(lines, 0..count));
-        }
         let rows = if selected {
             let r = self.selection.lines()?;
             *r.start()..r.end() + 1
         } else {
             0..self.row_count(cx)
         };
-        // Table mode's sorted rows: their lines, in the file's order.
-        if let Some(order) = self.order.as_ref().filter(|_| !self.filtered) {
-            let _ = order;
-            let lines: kloggr_core::search::LineSet =
-                rows.clone().filter_map(|r| self.line_of(r, cx)).collect();
-            let count = lines.len();
-            return Some(SaveLines::Rows(lines, 0..count));
+        // Several ranges (#52), or a table's sorted rows: resolved on the
+        // worker, saved in the file's order.
+        let several = selected && matches!(self.selection, Selection::Lines { .. });
+        let sorted =
+            !self.filtered && matches!(self.order, Some(crate::table::RowOrder::Sorted(_)));
+        let reversed =
+            !self.filtered && matches!(self.order, Some(crate::table::RowOrder::Reversed(_)));
+        if several || sorted || (reversed && selected) {
+            let ranges = match rows.end.checked_sub(1) {
+                _ if several => self.selection.ranges(),
+                Some(last) if !rows.is_empty() => std::iter::once(rows.start..=last).collect(),
+                _ => Vec::new(),
+            };
+            return Some(SaveLines::Mapped(Box::new(self.row_map(cx)?), ranges));
         }
+        // Newest first's rows are the file's, backwards: the same lines.
         Some(match (&self.filter, &self.hidden) {
             (Some(filter), _) if self.filtered => {
                 SaveLines::Rows(filter.read(cx).rows().clone(), rows)
@@ -1778,6 +1925,11 @@ impl LogView {
                         let count = r.len();
                         let lines = (first..).filter(|&l| !hidden.is_hidden(l)).take(count);
                         log.save_lines(&target, lines, count, &cancel, progress)
+                    }
+                    SaveLines::Mapped(map, ranges) => {
+                        let set = map.lines(ranges);
+                        let count = set.len();
+                        write(&mut set.iter(), count)
                     }
                 };
                 tx.send_blocking(SaveEvent::Done(result)).ok();
@@ -2017,6 +2169,7 @@ impl LogView {
         };
         let was = self.table.is_some();
         self.table = table;
+        self.splits_seen.borrow_mut().1.clear();
         self.header_cols.clear();
         if was && self.table.is_none() {
             // The frozen columns of lines again.
@@ -2112,6 +2265,12 @@ impl LogView {
         &self.marks
     }
 
+    /// The filter boxes' texts waiting to be put in (the next frame).
+    #[cfg(test)]
+    pub fn pending_filter_texts(&self) -> Option<&[(usize, String)]> {
+        self.filter_texts.as_deref()
+    }
+
     /// Table mode: the text in parser column `column`'s filter box.
     pub fn filter_text(&self, column: usize, cx: &App) -> String {
         self.filter_inputs
@@ -2195,40 +2354,50 @@ impl LogView {
         let theme = cx.theme();
         let danger = theme.danger;
         let mut boxes = Vec::new();
+        let mut focused_box = None;
         for c in &self.header_cols {
             let Some((_, input)) = self.filter_inputs.iter().find(|(k, _)| *k == c.field) else {
                 continue;
             };
             let left = c.left - origin.x;
-            let width = (c.right - c.left - px(2.)).max(px(24.));
+            // A narrow column's box grows while typed in (#216 review: "ERROR|WARN"
+            // in the level column), over its neighbours.
+            let focused = input.read(cx).focus_handle(cx).is_focused(window);
+            let width =
+                (c.right - c.left - px(2.)).max(if focused { FILTER_BOX_FOCUSED } else { px(24.) });
             let error = errors
                 .iter()
                 .find(|(k, _)| *k == c.field)
                 .map(|e| e.1.clone());
             let field = c.field;
-            boxes.push(
-                div()
-                    .id(("table-filter", field))
-                    .debug_selector(move || format!("table-filter-{field}"))
-                    .absolute()
-                    .left(left)
-                    .top(px(2.))
-                    .w(width)
-                    .child(
-                        Input::new(input)
-                            .small()
-                            .px(px(4.))
-                            .when_some(error.clone(), |i, _| {
-                                i.focus_bordered(false).border_color(danger)
-                            }),
-                    )
-                    .when_some(error, |d, e| {
-                        d.tooltip(move |window, cx| {
-                            gpui_component::tooltip::Tooltip::new(e.clone()).build(window, cx)
-                        })
-                    }),
-            );
+            let element = div()
+                .id(("table-filter", field))
+                .debug_selector(move || format!("table-filter-{field}"))
+                .absolute()
+                .left(left)
+                .top(px(2.))
+                .w(width)
+                .child(
+                    Input::new(input)
+                        .small()
+                        .px(px(4.))
+                        .when_some(error.clone(), |i, _| {
+                            i.focus_bordered(false).border_color(danger)
+                        }),
+                )
+                .when_some(error, |d, e| {
+                    d.tooltip(move |window, cx| {
+                        gpui_component::tooltip::Tooltip::new(e.clone()).build(window, cx)
+                    })
+                });
+            if focused {
+                focused_box = Some(element);
+            } else {
+                boxes.push(element);
+            }
         }
+        // Drawn last: on top.
+        boxes.extend(focused_box);
         Some(
             div()
                 .id("table-filter-row")
@@ -2547,6 +2716,32 @@ impl LogView {
         let Some(filter) = self.filter.clone() else {
             return;
         };
+        // A table's order (#216 review): the next and previous marked rows
+        // as shown; marks whose rows aren't shown (past the top N, filtered
+        // out, folded) are skipped.
+        if self.order.is_some() && !self.filtered {
+            let marks: Vec<usize> = filter.read(cx).marks().iter().collect();
+            let cursor = self.cursor;
+            let mut best: Option<usize> = None;
+            for line in marks {
+                let row = self.row_of(line, cx);
+                if self.line_of(row, cx) != Some(line) {
+                    continue;
+                }
+                let better = if next {
+                    row > cursor && best.is_none_or(|b| row < b)
+                } else {
+                    row < cursor && best.is_none_or(|b| row > b)
+                };
+                if better {
+                    best = Some(row);
+                }
+            }
+            if let Some(row) = best {
+                self.select_and_reveal(row, cx);
+            }
+            return;
+        }
         let current = self.line_of(self.cursor, cx).unwrap_or(0);
         let target = {
             let f = filter.read(cx);
@@ -2775,22 +2970,17 @@ impl LogView {
         line_numbers: bool,
         cx: &mut Context<Self>,
     ) {
-        let (Some(log), Some(rows)) = (self.log.clone(), selection.lines()) else {
+        let (Some(log), Some(_)) = (self.log.clone(), selection.lines()) else {
             return;
         };
-        let first = *rows.start();
-        // The filtered view's rows are resolved here: the filter lives on
-        // the UI thread.
-        let lines: Option<Vec<Option<usize>>> = self
-            .mapped()
-            .then(|| rows.map(|r| self.line_of(r, cx)).collect());
+        // Rows are resolved on the worker (#216 review): newest first's
+        // read lines to find them.
+        let map = self.mapped().then(|| self.row_map(cx)).flatten();
         let executor = cx.background_executor().clone();
         cx.spawn(async move |this, cx| {
             let text =
-                crate::background::run_blocking("kloggr-copy", &executor, move || match lines {
-                    Some(lines) => selection.text_mapped(&log, line_numbers, |r| {
-                        lines.get(r.checked_sub(first)?).copied().flatten()
-                    }),
+                crate::background::run_blocking("kloggr-copy", &executor, move || match map {
+                    Some(map) => selection.text_mapped(&log, line_numbers, |r| map.line_of(r)),
                     None => selection.text(&log, line_numbers),
                 })
                 .await;

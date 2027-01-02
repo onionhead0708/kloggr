@@ -122,7 +122,7 @@ pub fn write<W: Write>(
         Rows::Sorted(sorted) => {
             let records = sorted.records();
             for (i, r) in records.iter().enumerate() {
-                w.write_record(r.head..r.end)?;
+                w.write_record(r.head()..r.end())?;
                 tick(i + 1, records.len())?;
             }
         }
@@ -397,6 +397,7 @@ java.lang.IllegalStateException: boom
                 }),
                 ..Query::default()
             },
+            usize::MAX,
             &AtomicBool::new(false),
             |_| {},
         )

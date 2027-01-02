@@ -16,6 +16,9 @@
 //!   bytes (lines per second into the index).
 //! - `open_last`: File > Open Last (#57), the last 100 MiB of the file
 //!   (run with `KLOGGR_BENCH_SIZE_MB=10240` for the 10 GiB figure).
+//! - `table_rows`: table mode's pass (#53): a sort by time and by a text
+//!   column (the top 100,000), a regex column filter, and a followed file
+//!   read on by its last 1%. It prints the sort's bytes per row kept.
 //!
 //! The URL follower's cost per check (#74) needs a server: see the
 //! `remote_poll` example.
@@ -31,6 +34,9 @@ use std::time::Duration;
 
 use criterion::{BatchSize, BenchmarkId, Criterion, Throughput, criterion_group, criterion_main};
 use generate::Profile;
+use kloggr_core::format::filter::{ColumnFilter, RowFilter};
+use kloggr_core::format::rows::{DEFAULT_SORT_LIMIT, Query, Record, Sort, SortedRows, TableRows};
+use kloggr_core::format::{ColumnSpec, Format, Kind, Parser};
 use kloggr_core::search::records::{DEFAULT_RECORD_LINES, DEFAULT_RECORD_START, Records};
 use kloggr_core::search::{self, FilteredLines, HiddenLines, LineSet, Matcher, Pattern};
 use kloggr_core::searches::{self, Mode, PredefinedFilter};
@@ -401,8 +407,109 @@ fn open_last(c: &mut Criterion) {
     group.finish();
 }
 
+/// The generated lines as a table: time, level, thread, message, ms.
+fn table_parser() -> Parser {
+    let column = |name: &str, kind| ColumnSpec {
+        name: name.into(),
+        kind,
+        ..ColumnSpec::default()
+    };
+    Parser::new(Format {
+        name: "bench".into(),
+        pattern: Some(
+            r"^(?P<time>\S+ \S+) (?P<level>\S+) +\[(?P<thread>[^\]]+)\] (?P<message>.*?) took=(?P<ms>\d+)ms$"
+                .into(),
+        ),
+        columns: vec![
+            column("time", Kind::Time),
+            column("level", Kind::Text),
+            column("thread", Kind::Text),
+            column("message", Kind::Text),
+            column("ms", Kind::Number),
+        ],
+        ..Format::default()
+    })
+    .unwrap()
+}
+
+/// Table mode's pass (#53).
+fn table_rows(c: &mut Criterion) {
+    let log = typical();
+    let count = log.line_count();
+    let parser = table_parser();
+    let never = AtomicBool::new(false);
+    let mut group = c.benchmark_group("table_rows");
+    group
+        .sample_size(10)
+        .measurement_time(Duration::from_secs(30));
+    group.throughput(Throughput::Elements(count as u64));
+    let sort = |column: usize| Query {
+        sort: Some(Sort {
+            column,
+            descending: true,
+            limit: DEFAULT_SORT_LIMIT,
+        }),
+        ..Query::default()
+    };
+    let filter = Query {
+        filter: RowFilter::new(vec![
+            ColumnFilter::new(&parser, 3, "/timeout.*retry/", true).unwrap(),
+        ]),
+        ..Query::default()
+    };
+    let cases = [
+        ("sort_time_top_100k", sort(0)),
+        ("sort_message_top_100k", sort(3)),
+        ("filter_regex_message", filter),
+    ];
+    for (name, query) in cases {
+        let rows = TableRows::build(&log, &parser, &query, usize::MAX, &never, |_| {}).unwrap();
+        if let Some(records) = rows.records() {
+            let sorted = SortedRows::new(&rows, false, None);
+            let bytes = std::mem::size_of_val(records) + sorted.heap_bytes();
+            eprintln!(
+                "table_rows/{name}: {} of {} rows, {} B a record, {:.1} B a row kept with the view's",
+                records.len(),
+                rows.total(),
+                std::mem::size_of::<Record>(),
+                bytes as f64 / records.len().max(1) as f64
+            );
+        } else {
+            eprintln!(
+                "table_rows/{name}: {} of {} rows",
+                rows.kept(),
+                rows.total()
+            );
+        }
+        group.bench_function(BenchmarkId::new(name, size_mb()), |b| {
+            b.iter(|| TableRows::build(&log, &parser, &query, usize::MAX, &never, |_| {}).unwrap())
+        });
+    }
+    // Following: the pass read on by the last 1% of the lines, sorted.
+    let query = sort(4);
+    let first = count - count / 100;
+    let start = TableRows::build(&log, &parser, &query, first, &never, |_| {}).unwrap();
+    group.throughput(Throughput::Elements((count - first) as u64));
+    group.bench_function(
+        BenchmarkId::new("extend_last_1pct_sorted", size_mb()),
+        |b| {
+            b.iter_batched(
+                || start.clone(),
+                |mut rows| {
+                    rows.extend(&log, &parser, &query, usize::MAX, &never, |_| {})
+                        .unwrap();
+                    rows
+                },
+                BatchSize::LargeInput,
+            )
+        },
+    );
+    group.finish();
+}
+
 criterion_group!(
     benches,
+    table_rows,
     hidden,
     records,
     within,

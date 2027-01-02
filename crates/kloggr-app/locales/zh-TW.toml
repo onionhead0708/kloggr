@@ -705,6 +705,7 @@ name = "繁體中文 (draft)"
 "{lines} lines × {columns} columns selected" = "已選取 {lines} 行 × {columns} 欄"  # new
 "{matches} found" = "已找到 {matches} 個"  # new
 "{matches} found ({lines} lines)" = "已找到 {matches} 個（{lines} 行）"  # new
+"{millions}.{tenth} M" = "{millions}.{tenth} M"
 "{name} (1 file)" = "{name}（1 個檔案）"  # new
 "{name} (by file name)" = "{name}（按檔名）"  # new
 "{name} (copy)" = "{name}（副本）"  # new

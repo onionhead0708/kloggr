@@ -8,7 +8,7 @@ COLD=1 scripts/bench-vs-klogg.sh 10240   # the same, each file dropped from the 
 KLOGG_GREP=… scripts/bench-grep-vs-klogg.sh 1024   # search: kloggr-grep vs klogg_grep
 cargo bench -p kloggr-core                # criterion suites (1 GiB files)
 KLOGGR_BENCH_SIZE_MB=10240 cargo bench -p kloggr-core -- index   # 10 GB
-cargo bench -p kloggr-core --bench features   # hidden lines, records, filter groups… (v0.7.0)
+cargo bench -p kloggr-core --bench features   # hidden lines, records, filter groups… (v0.7.0), table_rows (#53)
 cargo run --release -p kloggr-core --example remote_poll -- 30   # the URL follower, per check
 KLOGGR_INDEX=…/index KLOGGR_GREP=…/kloggr-grep   # the scripts time another build (an older version)
 ```
@@ -487,3 +487,25 @@ Notes:
   regex alternation runs over whole blocks.
 - **Open Last** costs the same on 1 and 10 GiB (the index of the part only),
   against 1.6 s (warm) to 5.5 s (cold) for the whole 10 GiB file.
+
+## 2027-01-02: table mode's pass (#53, PR 3)
+
+`cargo bench -p kloggr-core --bench features -- table_rows` on the typical
+file, 1 GiB (7.35 M lines), warm, in the cloud VM (4 cores): the pass the
+app runs on a worker when a sort or a column filter changes. The format is a
+regex with five columns (time, level, thread, message, ms). The pass reads
+the lines in order on one thread; parsing the line with the regex is most of
+its time.
+
+| benchmark | 1 GiB | rows a second |
+|---|---|---|
+| Sort by time, descending: the top 100,000 | 7.4 s | 0.99 M |
+| Sort by the message (text), descending: the top 100,000 | 9.4 s | 0.79 M |
+| Column filter `/timeout.*retry/` on the message (1.24 M rows kept) | 6.9 s | 1.07 M |
+| Following: the pass read on by the last 1% (73,546 lines), sorted by ms | 130 ms | 0.57 M |
+
+A kept row of a sort takes 16 bytes (its key as 8 ordered bytes, its first
+line and line count); the view's index of the rows adds 12 (folded: 4), so
+28 bytes a row: 2.8 MB for the default 100,000 rows, 280 MB at the maximum of
+10,000,000. Text keys that share their first 8 bytes are read again to be
+ordered.

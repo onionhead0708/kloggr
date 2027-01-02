@@ -164,7 +164,8 @@ fn text_test(t: &str, case_sensitive: bool) -> Result<Test, FilterError> {
     let cell: Vec<String> = alternatives
         .iter()
         .map(|a| match a.strip_prefix('=') {
-            Some(v) => format!("^{}$", regex::escape(v)),
+            // Spaces around the cell aside, as Values… lists them.
+            Some(v) => format!(r"^\s*{}\s*$", regex::escape(v.trim())),
             None => regex::escape(a),
         })
         .collect();
@@ -209,7 +210,9 @@ fn comparison(t: &str) -> (Option<Cmp>, &str, Option<&str>) {
 }
 
 fn number_test(t: &str) -> Result<Option<Test>, FilterError> {
-    let explicit = t.starts_with(['>', '<', '=']) || t.contains("..");
+    // `=v` that isn't a number or time matches text (`=ERROR` in any
+    // column); `>v`, `<v` and ranges must be one.
+    let explicit = t.starts_with(['>', '<']) || t.contains("..");
     let num = |v: &str| -> Option<f64> {
         let n = time::parse_number(v.as_bytes())?;
         time::is_number(v).then_some(n)
@@ -287,7 +290,9 @@ fn time_value(v: &str) -> Option<(Range<TimeKey>, bool)> {
 }
 
 fn time_test(t: &str) -> Result<Option<Test>, FilterError> {
-    let explicit = t.starts_with(['>', '<', '=']) || t.contains("..");
+    // `=v` that isn't a number or time matches text (`=ERROR` in any
+    // column); `>v`, `<v` and ranges must be one.
+    let explicit = t.starts_with(['>', '<']) || t.contains("..");
     let (lo, hi, of_day) = match comparison(t) {
         (Some(cmp), v, None) => {
             let Some((r, of_day)) = time_value(v) else {
@@ -433,6 +438,12 @@ mod tests {
         assert_eq!(passing(3, "Order 9.", true), Vec::<usize>::new());
         assert_eq!(passing(3, "GET /orders", true), vec![0]);
         assert!(matches!(error(3, "/(/"), FilterError::Regex(_)));
+        // #216 review: `=v` leaves out the spaces around a cell, as
+        // Values… does (`a| INFO |x`).
+        let p = parser();
+        let f = ColumnFilter::new(&p, 1, "=INFO", true).unwrap();
+        assert!(f.accepts(&p, Some(b" INFO ")));
+        assert!(!f.accepts(&p, Some(b" INFO x")));
     }
 
     #[test]
@@ -447,6 +458,9 @@ mod tests {
         // Not a number: a text filter on the cell.
         assert_eq!(passing(2, "ms", true), vec![0, 1, 2]);
         assert_eq!(error(2, ">abc"), FilterError::Number);
+        // `=` with text: the cell's text (#216 review).
+        assert_eq!(passing(2, "=30000ms", true), vec![1]);
+        assert_eq!(passing(0, "=x", true), Vec::<usize>::new());
         assert_eq!(error(2, "500..12"), FilterError::EmptyRange);
         assert_eq!(error(2, "1..x"), FilterError::Number);
     }

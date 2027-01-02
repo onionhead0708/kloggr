@@ -54,6 +54,11 @@ impl LineSet {
             .insert_range(*range.start() as u64..=*range.end() as u64);
     }
 
+    /// Removes the lines of `range`.
+    pub fn remove_range(&mut self, range: std::ops::Range<usize>) {
+        self.0.remove_range(range.start as u64..range.end as u64);
+    }
+
     /// Adds `lines`, in any order.
     pub fn extend(&mut self, lines: impl IntoIterator<Item = usize>) {
         self.0.extend(lines.into_iter().map(|l| l as u64));

@@ -829,7 +829,7 @@ every filter and the search are shown:
 | Type in a text column | Keeps the rows whose cell |
 |---|---|
 | `order` | contains "order" |
-| `=ERROR` | is exactly "ERROR" |
+| `=ERROR` | is exactly "ERROR" (spaces around the cell aside) |
 | `!health` | doesn't contain "health" |
 | `ERROR\|WARN` | contains either (`=ERROR\|=WARN`: is either) |
 | `/time.?out/` | matches the regular expression |
@@ -837,6 +837,8 @@ every filter and the search are shown:
 Number columns also take `>500`, `<=10`, `500..2000` and `=200`; time
 columns take `>=10:05`, `10:05..10:10` or a full date and time (a time
 with no date compares the time of day; `10:05` covers the whole minute).
+In those columns, text and `=text` filter the cell's text, as in a text
+column. A box grows while you type in it, when its column is narrow.
 Match case follows the search bar's **Aa**. A filter that can't be used
 has a red border, with the reason in its tooltip, and is left out.
 
@@ -846,7 +848,9 @@ has a red border, with the reason in its tooltip, and is left out.
 - **Show Filter Row** in the same menu hides or shows the filter boxes;
   the filters stay.
 - The line above the table says what is shown: "258 of 5216 rows · 2
-  filters · Clear Filters".
+  filters · Clear Filters" (past a million, "258 of 10.8 M rows").
+- The rows left out aren't marked in the table, unlike the lines hidden
+  by **Hide Matching Lines** in lines mode (no gap marker).
 
 **Click a column's name** to sort by it: ascending, then descending, then
 back to the file's order. The header shows ↑ or ↓, and ⏷ on a filtered
@@ -863,7 +867,16 @@ sorts by its bytes, with capitals first.
   **Tools > Options > View > Sort up to** (1,000 to 10,000,000).
 - **File Order**, in the strip or the menu, goes back to the file's
   order.
+- In a sorted table, `]` and `[` go to the next and previous marked row
+  as shown; marks on rows that aren't shown (past the top rows, filtered
+  out or folded) are skipped.
+- **View > Stop** during a sort or a filter keeps the rows shown before,
+  with their sort and filters.
 - While the file is followed, new rows are filtered and sorted into place.
+  A line still being written joins the table once it ends. With a search,
+  new rows appear once the search has read them: turn on the search bar's
+  **Auto-refresh**, or they wait for the next search, as the results do in
+  lines mode.
 
 The filters, the sort and the fold are kept per file in the session.
 
