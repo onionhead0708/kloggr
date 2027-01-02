@@ -334,22 +334,26 @@ check new shortcuts in the real app too (see `docs/decisions/20261110-070215-col
     `gh api -X PATCH repos/OWNER/REPO/issues/N -f status="In progress"`. Projects v2 and
     `users/...` endpoints are refused; don't use labels as a stand-in.
   - Milestone: every new PR, and each issue it implements or fixes, goes in the next release's
-    milestone: the open milestone with the lowest version, now **v0.7.0 (number 3)** (v0.6.0
-    was released on 2026-12-30). Look it up with
+    milestone: the open milestone with the lowest version, now **v0.8.0 (number 4)** (v0.7.0
+    was released on 2027-01-02). Look it up with
     `gh api repos/OWNER/REPO/milestones --jq '.[]|[.number,.title]|@tsv'` and set it with
-    `-X PATCH .../issues/N -F milestone=3` (PRs are issues too). After a release, close its
+    `-X PATCH .../issues/N -F milestone=4` (PRs are issues too). After a release, close its
     milestone, move its open issues to the next one, and update this line.
     - Every issue the owner **approves for implementation**, whatever its effort label, goes in
       that milestone **when it is approved** (not when it is closed), and so does its PR.
       Issues that are rejected, on hold (`on-hold`) or not yet decided get no milestone.
-    - The screenshots (#83, done) will change with the high-effort work: run
+    - The screenshots (#83, done) change with visible work: run
       `scripts/screenshots.sh` again after a visible change (see Visual check).
-  - **Releasing** (v0.5.0, v0.6.0): bump `version` in the root `Cargo.toml` (and `Cargo.lock`
+  - **Releasing** (v0.5.0, v0.6.0, v0.7.0): bump `version` in the root `Cargo.toml` (and `Cargo.lock`
     with `cargo update -w`) in a "Release X.Y.Z" PR, merge it, then the owner pushes the
     tag: a cloud session can't push tags or create, edit or publish releases (403). The
     `v*` tag runs `release.yml`, which publishes the packages with generated notes; write
-    the notes in a file for the owner to paste over them. Then close the milestone and
-    update the Milestone line above.
+    the notes in `docs/release-notes/vX.Y.Z.md` for the owner to paste over them. Before the
+    bump: a performance run vs the last release and klogg (`docs/benchmarks.md`, README),
+    and a release check (the milestone's issues all closed, CI green on all OSes, `cargo deny`, the Linux
+    packages installed and started, guide and screenshots vs the app, catalogs,
+    `THIRD-PARTY-LICENSES` in every package). After the tag, close the milestone, create
+    the next one if none is open, and update the Milestone line above.
   - **Rulesets** (since 2026-12-31): `master` can't be deleted or force-pushed, and every
     change goes through a pull request (0 approvals, so a PR opened as the owner can be
     merged with `gh api -X PUT .../pulls/N/merge -f merge_method=merge`; no status checks
