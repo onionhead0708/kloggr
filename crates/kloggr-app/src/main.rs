@@ -229,6 +229,7 @@ fn main() {
         if single && let Some(dir) = config_dir.clone() {
             receive_files(dir, cx);
         }
+        claim_temp_root();
         if let Some(capture) = stdin.clone() {
             workspace::open_stdin(capture, config_dir.clone(), cx);
         }
@@ -542,6 +543,27 @@ fn init_logging(args: &Args, options: Option<&kloggr_core::options::Options>) ->
         .with(file)
         .init();
     path
+}
+
+/// Locks this run's temporary folder and removes those that ended runs
+/// left (#188), on a thread: the folders can hold large extracted files.
+fn claim_temp_root() {
+    static LOCK: std::sync::OnceLock<std::fs::File> = std::sync::OnceLock::new();
+    let parent = std::env::temp_dir();
+    let own = kloggr_core::temp_root::path_in(&parent);
+    std::thread::Builder::new()
+        .name("kloggr-temp".into())
+        .spawn(move || {
+            match kloggr_core::temp_root::lock(&own) {
+                Ok(file) => {
+                    let _ = LOCK.set(file);
+                }
+                Err(e) => tracing::warn!("cannot lock {}: {e}", own.display()),
+            }
+            kloggr_core::temp_root::sweep(&parent, &own);
+        })
+        .map(drop)
+        .unwrap_or_else(|e| tracing::warn!("cannot start the temporary folder sweep: {e}"));
 }
 
 /// Files sent by later launches open in the last active window (klogg:

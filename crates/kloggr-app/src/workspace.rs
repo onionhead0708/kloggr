@@ -177,6 +177,8 @@ struct MovedTab {
     color_labels: kloggr_core::highlight::ColorLabels,
     /// Its notes, merged with those the new tab loads from the store.
     notes: Vec<kloggr_core::notes::Note>,
+    /// Whole records and context lines (#185).
+    view: crate::crawler::ViewState,
 }
 
 /// klogg's defaults: `QKeySequence::Open`, `Close`, `Quit`, and the tab keys
@@ -736,7 +738,13 @@ impl Workspace {
             this.release_captures(cx);
             this.extract_cancel.store(true, Ordering::Relaxed);
             this.download_cancel.store(true, Ordering::Relaxed);
-            let _ = std::fs::remove_dir_all(Self::temp_root());
+            // On Windows the files still mapped can't go: the next start
+            // removes them (#188).
+            if let Err(e) = std::fs::remove_dir_all(Self::temp_root())
+                && e.kind() != std::io::ErrorKind::NotFound
+            {
+                tracing::debug!("temporary folder kept: {e}");
+            }
             async {}
         })
         .detach();
@@ -1318,7 +1326,7 @@ impl Workspace {
     /// Where files taken out of archives go; removed when kloggr quits
     /// (klogg: `tempDir_`).
     fn temp_root() -> PathBuf {
-        let root = std::env::temp_dir().join(format!("kloggr-{}", std::process::id()));
+        let root = kloggr_core::temp_root::path_in(&std::env::temp_dir());
         // Tests run in parallel threads of one process and remove the
         // folder when done: each test thread gets its own.
         #[cfg(test)]
@@ -2443,6 +2451,7 @@ impl Workspace {
                 name: self.session.tab_name(&path).map(str::to_owned),
                 color_labels: c.color_labels.clone(),
                 notes,
+                view: c.view_state(),
                 path,
             }
         };
@@ -2498,7 +2507,7 @@ impl Workspace {
             window,
             cx,
         );
-        let (labels, notes) = (moved.color_labels, moved.notes);
+        let (labels, notes, view) = (moved.color_labels, moved.notes, moved.view);
         if self.tabs.len() > before
             && let Some(tab) = self.tabs.last()
         {
@@ -2506,6 +2515,7 @@ impl Workspace {
                 c.color_labels = labels;
                 c.show_color_labels(cx);
                 c.notes.update(cx, |n, cx| n.adopt(notes, cx));
+                c.restore_view_state(view, window, cx);
             });
         } else if let Some(tab) = self.tabs.iter().find(|t| t.path == moved.path) {
             // The file is already open here: that tab is shown, and gets the
@@ -3212,10 +3222,6 @@ impl Workspace {
             let label = div()
                 .id(("tab-label", index))
                 .debug_selector(move || format!("tab-label-{index}"))
-                // The current tab stands out (issue #99).
-                .when(active, |label| {
-                    label.font_weight(gpui::FontWeight::SEMIBOLD)
-                })
                 // Underlined in the accent colour; the others keep the space
                 // so that nothing moves.
                 .border_b_2()
@@ -3232,7 +3238,7 @@ impl Workspace {
                     let color = if tab.new_matches { danger } else { accent };
                     div().size(px(6.)).rounded_full().bg(color)
                 }))
-                .child(self.tab_text(tab, cx))
+                .child(tab_text_element(self.tab_text(tab, cx), active))
                 .children(self.all_files_count(tab, cx))
                 .when(tooltips, |label| {
                     let path: SharedString = tab.path.display().to_string().into();
@@ -3353,6 +3359,32 @@ impl Workspace {
 
 /// The text of the key that runs `action` where the focus is, as the
 /// Shortcuts tab shows it ("Ctrl+O", "Cmd+O"…).
+/// A tab's text. The current tab's is semibold (issue #99); the weight is set
+/// on the text alone, so the tab's context menu keeps the normal weight
+/// (#183), and every tab keeps the semibold width, so that the tabs don't
+/// move when the current one changes.
+fn tab_text_element(text: String, active: bool) -> impl IntoElement {
+    div()
+        .relative()
+        .child(
+            div()
+                .invisible()
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .child(text.clone()),
+        )
+        .child(
+            div()
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full()
+                .flex()
+                .justify_center()
+                .when(active, |d| d.font_weight(gpui::FontWeight::SEMIBOLD))
+                .child(text),
+        )
+}
+
 fn key_text(action: &dyn gpui::Action, window: &Window) -> Option<String> {
     let binding = window.highest_precedence_binding_for_action(action)?;
     let keys: Vec<String> = binding
@@ -3812,14 +3844,25 @@ fn status_of(path: &Path, crawler: &Crawler) -> String {
                 .modified()
                 .map(|t| tr!(" — modified {date}", date = local_time(t)))
                 .unwrap_or_default();
-            let status = tr!(
-                "{file} — {size}{modified} — {count} lines — {encoding}",
-                file = shown,
-                size = size,
-                modified = modified,
-                count = lines,
-                encoding = how,
-            )
+            let status = if lines == 1 {
+                // Not "1 lines" (#184).
+                tr!(
+                    "{file} — {size}{modified} — 1 line — {encoding}",
+                    file = shown,
+                    size = size,
+                    modified = modified,
+                    encoding = how,
+                )
+            } else {
+                tr!(
+                    "{file} — {size}{modified} — {count} lines — {encoding}",
+                    file = shown,
+                    size = size,
+                    modified = modified,
+                    count = lines,
+                    encoding = how,
+                )
+            }
             .to_string();
             // "showing the last 100 MB of 9.8 GiB" (#57, #61).
             match crawler.part_status() {
@@ -5305,6 +5348,8 @@ mod tests {
             c.toggle_marks_for_test(1, cx);
             c.toggle_marks_for_test(3, cx);
             c.color_label(crate::log_view::LabelOp::Set(2), "a 4", cx);
+            c.set_whole_records(true, cx);
+            c.context = (1, 2);
         });
         note(&first, 2, "saved note", cx);
         let second = crawler(&ws, 1, cx);
@@ -5336,6 +5381,12 @@ mod tests {
         assert!(same, "not indexed again");
         assert_eq!(marks(&moved, cx), [1, 3]);
         assert_eq!(texts(&moved, cx), ["saved note"]);
+        // Whole records and the context lines too (#185).
+        moved.read_with(cx, |c, cx| {
+            assert!(c.whole_records);
+            assert_eq!(c.context, (1, 2));
+            assert_eq!(c.context_after.read(cx).value(), "2");
+        });
         assert_eq!(
             moved.read_with(cx, |c, _| c.color_labels.label_of("a 4")),
             Some(2)
@@ -5811,6 +5862,8 @@ mod tests {
         ws.update_in(cx, |ws, window, cx| ws.open(other.clone(), window, cx));
         wait_indexed(&ws, cx);
         assert!(ws.read_with(cx, |ws, _| ws.status().contains("detected as")));
+        // One line: singular (#184).
+        assert!(ws.read_with(cx, |ws, _| ws.status().contains(" — 1 line — ")));
     }
 
     #[gpui::test]

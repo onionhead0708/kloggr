@@ -129,8 +129,8 @@ filters them on both as you type (`*` and `?` are wildcards). The
 tab's context menu renames the tab, copies the file's path, opens its folder
 and closes tabs. Its **Move to new window** and **Move to window ▸** take the
 tab to another kloggr window with everything it had: its marks and notes, its
-search and results tabs, search limits, line colours, color labels, follow
-mode and name. The file isn't read again; the searches run again in the new
+search and results tabs, context lines, Whole records, search limits, line
+colours, color labels, follow mode and name. The file isn't read again; the searches run again in the new
 window. If that window already shows the file, its tab is shown instead and
 gets the moved tab's marks and notes; its own search, line colours and color
 labels stay. **File > Close Others** closes every tab but the current one;
@@ -746,6 +746,8 @@ the noise.
   shown, and the status bar says how many matches it left out, for example
   "0 matches found (1,402 in hidden lines)". Tick **Search hidden lines** to
   find them too; opening such a result shows its line in the main view.
+  With **Whole records**, a record leaves out its hidden lines too, in the
+  results and in the "(N lines)" count.
 - Quick find, Go to Line and copying work on the lines shown; Go to Line on
   a hidden line selects the next one shown.
 - While following a file, new lines are checked as they arrive.
