@@ -24,8 +24,16 @@ So I rebuilt klogg in Rust. That's where the name comes from: **kloggr**,
 *klogg in Rust*.
 
 - **Speed.** Rust compiles to fast native code and makes it safe to use every
-  CPU core. On a 1 GiB log, kloggr indexes the file 3–5× faster than klogg
-  ([benchmarks](docs/benchmarks.md)).
+  CPU core. Measured for v0.7.0 on a 4-core VM ([benchmarks](docs/benchmarks.md)):
+  - a 1 GiB log already in memory is indexed 3–4.5× faster than by klogg
+    (typical lines: 0.17 s against 0.66 s), a 10 GiB one about 3× faster;
+  - a search with kloggr-grep is 2.7–9× faster than with klogg_grep on 1 GiB,
+    and 4–8× on 10 GiB (more with very short lines);
+  - read from the disk, both are limited by the drive: on 10 GiB files klogg
+    is 10–25% ahead on typical and UTF-16 lines, kloggr 2.7× on short lines;
+  - kloggr's own memory while indexing is small (14 MiB for 1 GiB, klogg's
+    118 MiB). It maps the file, so the file's pages count in its RSS too:
+    they are the system's file cache, freed first when memory runs short.
 - **Built with AI.** I'm not familiar with the glogg or klogg code, or with
   Rust. So I used [Claude Code](https://claude.com/claude-code) to rebuild the
   whole project: Claude read klogg's source as the reference and rewrote it in
@@ -49,13 +57,21 @@ So I rebuilt klogg in Rust. That's where the name comes from: **kloggr**,
 - Highlighters, highlighter sets and color labels; klogg `.conf` import and
   export.
 - Tabs and sessions, frozen columns, wide (CJK) characters.
-- Predefined filters, search history, scratchpad with encoders and decoders.
-- Opens gzip, bzip2, xz, zip, 7z and tar files directly.
+- Hide the lines matching a pattern, show each match's whole multi-line
+  record (a stack trace, say), context lines around matches, search within
+  results and in all open files.
+- Predefined filters (in groups), search history, a watch list that alerts
+  on new matching lines, notes on lines, scratchpad with encoders and
+  decoders.
+- Opens gzip, bzip2, xz, zip, 7z and tar files directly, files from URLs
+  (followed as they grow), and standard input (`command | kloggr -`).
+- Block (column) selection, Ctrl+click lines, export to HTML with the
+  colors, tabs movable between windows.
 - `kloggr-grep`, a command-line search with the same engine, like klogg's
   `klogg_grep` (not in the packages yet: `cargo build --release -p kloggr-grep`).
 - The interface can be translated with a text file, no build needed. It's in
-  English only so far: translations are welcome
-  ([`docs/translating.md`](docs/translating.md)).
+  English, with draft Simplified and Traditional Chinese: translations are
+  welcome ([`docs/translating.md`](docs/translating.md)).
 
 Differences from klogg are listed in [`docs/decisions.md`](docs/decisions.md).
 

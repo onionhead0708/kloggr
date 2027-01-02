@@ -84,6 +84,7 @@ cargo fmt
 bacon                            # watch mode
 cargo deny check                 # license / advisory check (GPL-compatible deps only)
 cargo bench -p kloggr-core        # criterion benches (KLOGGR_BENCH_SIZE_MB=10240 for 10 GB)
+cargo bench -p kloggr-core --bench features  # v0.7.0 features: hidden lines, records, filter groups, follow, Open Last
 scripts/bench-vs-klogg.sh 1024   # indexing time vs klogg on the same generated files
 scripts/bench-grep-vs-klogg.sh 1024  # kloggr-grep vs klogg_grep (KLOGG_GREP=…), output compared
 cargo run -p kloggr-grep --release -- -n PATTERN FILE  # command-line search (--help)
@@ -155,6 +156,23 @@ check new shortcuts in the real app too (see `docs/decisions/20261110-070215-col
   and `.track_scroll(&handle)`, put it in a `relative` wrapper with `flex_1().min_h_0()`, and
   add `.vertical_scrollbar(&handle)` (`ScrollableElement`) to the wrapper.
   `handle.scroll_to_item(i)` in `render` shows child `i` in the same frame (notes, #167).
+- **Benchmarks in a cloud VM** (v0.7.0 run, `docs/benchmarks.md`): the same binary varies
+  by up to 20% between criterion runs, so compare versions alternately (`KLOGGR_INDEX`,
+  `KLOGGR_GREP` point the scripts at another build; `git worktree add ../kloggr-v060 v0.6.0`
+  with its own target) and call under ~10% noise. Building klogg here: `apt install ragel
+  libuchardet-dev qt6-base-dev qt6-tools-dev qt6-5compat-dev libqt6svg6-dev libboost-dev`,
+  then `cmake -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DKLOGG_BUILD_TESTS=OFF
+  -DKLOGG_USE_LTO=OFF -DCPM_USE_LOCAL_PACKAGES=ON -DUCHARDET_LIBRARY=/usr/lib/x86_64-linux-gnu/libuchardet.so
+  -DUCHARDET_INCLUDE_DIR=/usr/include/uchardet ..` (uchardet's gitlab.freedesktop.org is
+  blocked), `ninja klogg klogg_grep`, about 15 min. klogg_grep on the 10 GiB short-line file
+  takes 70 min: leave it out of quick runs. `drop_caches` works (root). kloggr maps files,
+  so RSS counts the file's pages: report `RssAnon` and `RssFile` apart (sample
+  `/proc/<pid>/status`). A test HTTP server must write headers and body in one write (or set
+  `TCP_NODELAY`), or each request waits 40 ms for the client's delayed ACK.
+- **Time the case the app can reach**: a context rebuild with 99% hidden took 12.5 s for
+  1.47 M matches, but the results never hold matches on hidden lines (a hide pattern restarts
+  the search without them); with only the shown matches it was 0.1 s. Check how the app feeds
+  a function before benching or reporting it.
 - **Reproduce a reported bug first**: #167's "a new note doesn't get the focus" was a note
   focused below the panel's bottom, out of view; the fix was scrolling it into view.
 - **gpui-component widgets** (0.8.0): a split button is `DropdownButton::new(id).button(b)

@@ -6,6 +6,8 @@
 #
 # Environment:
 #   KLOGG     klogg binary (default: /usr/bin/klogg)
+#   KLOGGR_INDEX  kloggr's `index` example to time instead of this tree's
+#             (e.g. an older version's, to compare versions)
 #   PROFILES  generated file shapes (default: "typical short long utf16")
 #   RUNS      runs per tool and file, best is reported (default: 3)
 #   KLOGGR_BENCH_DIR  where test files are kept (default: target/bench-data;
@@ -38,6 +40,7 @@ fi
 
 cargo build --release -q -p kloggr-core --example genlog --example index
 bin=$root/target/release/examples
+index=${KLOGGR_INDEX:-$bin/index}
 
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
@@ -85,13 +88,13 @@ for size in "${sizes[@]}"; do
             r_ms= r=
             for _ in $(seq 1 "$runs"); do
                 evict "$file"
-                r=$("$bin/index" "$file" 1 | tail -1)
+                r=$("$index" "$file" 1 | tail -1)
                 ms=$(sed -E 's/.*best_ms=([0-9.]+).*/\1/' <<<"$r")
                 if [ -z "$r_ms" ] || awk "BEGIN{exit !($ms < $r_ms)}"; then r_ms=$ms; fi
             done
         else
             cat "$file" >/dev/null # warm the page cache
-            r=$("$bin/index" "$file" "$runs" | tail -1)
+            r=$("$index" "$file" "$runs" | tail -1)
             r_ms=$(sed -E 's/.*best_ms=([0-9.]+).*/\1/' <<<"$r")
         fi
         r_idx=$(sed -E 's/.*index_bytes=([0-9]+).*/\1/' <<<"$r")
