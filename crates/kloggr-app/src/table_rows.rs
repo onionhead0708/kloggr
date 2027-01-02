@@ -31,6 +31,10 @@ use crate::{background, tr};
 pub(crate) struct TableRowsState {
     /// The last pass's rows; `None`: the file's rows, unfiltered.
     pub(crate) rows: Option<Arc<TableRows>>,
+    /// With a sort, its rows as the view shows them, built on the pass's
+    /// worker with its fold and hidden lines (a change to either runs a
+    /// pass): 0.3 s for a million rows, too long for the UI thread.
+    pub(crate) sorted: Option<Arc<SortedRows>>,
     /// The pass running, and how far it is.
     pub(crate) busy: Option<Progress>,
     /// The filters that can't be used, by parser column.
@@ -354,6 +358,7 @@ impl Crawler {
         self.push_marks(cx);
         let (Some((parser, query)), Some(log)) = (query, self.log.clone()) else {
             self.rows.rows = None;
+            self.rows.sorted = None;
             self.rows.query = None;
             self.push_rows(cx);
             return;
@@ -364,6 +369,7 @@ impl Crawler {
         }
         if query.is_plain() && !self.table_fold() {
             self.rows.rows = None;
+            self.rows.sorted = None;
             self.rows.query = None;
             self.push_rows(cx);
             return;
@@ -453,6 +459,7 @@ impl Crawler {
         let cancel = self.rows.cancel.clone();
         let generation = self.rows.generation;
         let upto = self.rows_cover(&log);
+        let fold = self.table_fold();
         self.rows.busy = Some(Progress {
             done: 0,
             total: upto.saturating_sub(from.as_ref().map_or(0, |r| r.line_count())),
@@ -473,7 +480,11 @@ impl Crawler {
                     None => TableRows::build(&log, &parser, &query, upto, &cancel, progress),
                 };
                 if let Ok(rows) = result {
-                    tx.send_blocking(Ok(rows)).ok();
+                    let sorted = rows
+                        .records()
+                        .is_some()
+                        .then(|| Arc::new(SortedRows::new(&rows, fold, query.hidden.clone())));
+                    tx.send_blocking(Ok((rows, sorted))).ok();
                 }
             },
             cx,
@@ -488,9 +499,10 @@ impl Crawler {
                         }
                         match event {
                             Err(p) => c.rows.busy = Some(p),
-                            Ok(rows) => {
+                            Ok((rows, sorted)) => {
                                 c.rows.busy = None;
                                 c.rows.rows = Some(Arc::new(rows));
+                                c.rows.sorted = sorted;
                                 c.push_rows(cx);
                                 if std::mem::take(&mut c.rows.grew) {
                                     c.grow_rows(cx);
@@ -573,17 +585,8 @@ impl Crawler {
             return None;
         }
         let rows = self.rows.rows.as_ref();
-        if let Some(rows) = rows.filter(|r| r.records().is_some()) {
-            let hidden = self
-                .hide
-                .lines
-                .as_ref()
-                .map(|h| Arc::new(h.lines().clone()));
-            return Some(RowOrder::Sorted(Arc::new(SortedRows::new(
-                rows,
-                self.table_fold(),
-                hidden,
-            ))));
+        if let Some(sorted) = self.rows.sorted.clone().filter(|_| rows.is_some()) {
+            return Some(RowOrder::Sorted(sorted));
         }
         self.table_newest_first().then(|| {
             // Folded, the stack trace lines are hidden: each row is a line.
