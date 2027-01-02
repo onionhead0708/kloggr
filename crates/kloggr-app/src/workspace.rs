@@ -312,14 +312,20 @@ pub fn shortcuts() -> Vec<Shortcut> {
         ),
         Shortcut::new(
             "mainwindow.quit",
-            msg!("Exit application"),
+            // As the File menu names it (#187).
+            if cfg!(target_os = "windows") {
+                msg!("Exit")
+            } else {
+                msg!("Quit")
+            },
             None,
             &["secondary-q"],
             Quit,
         ),
         Shortcut::new(
             "mainwindow.preference",
-            msg!("Preferences"),
+            // Tools > Options… (Settings… on macOS).
+            msg!("Options"),
             None,
             // macOS: Settings… ⌘, in the application menu (#180).
             if cfg!(target_os = "macos") {
@@ -3341,34 +3347,34 @@ impl Workspace {
                     move |menu, window, cx| {
                         *tab_menu.borrow_mut() = Some(cx.entity().downgrade());
                         let menu = menu
-                            .menu(tr!("Close this"), Box::new(CloseTab { index }))
-                            .menu(tr!("Close others"), Box::new(CloseOtherTabs { index }))
+                            .menu(tr!("Close This"), Box::new(CloseTab { index }))
+                            .menu(tr!("Close Others"), Box::new(CloseOtherTabs { index }))
                             .menu_with_disabled(
-                                tr!("Close to the left"),
+                                tr!("Close to the Left"),
                                 Box::new(CloseTabsLeft { index }),
                                 index == 0,
                             )
                             .menu_with_disabled(
-                                tr!("Close to the right"),
+                                tr!("Close to the Right"),
                                 Box::new(CloseTabsRight { index }),
                                 index == last,
                             )
-                            .menu(tr!("Close all"), Box::new(CloseAllTabs))
+                            .menu(tr!("Close All"), Box::new(CloseAllTabs))
                             .separator()
-                            .menu(tr!("Copy full path"), Box::new(CopyTabPath { index }))
+                            .menu(tr!("Copy Full Path"), Box::new(CopyTabPath { index }))
                             .menu(
-                                tr!("Open containing folder"),
+                                tr!("Open Containing Folder"),
                                 Box::new(OpenTabFolder { index }),
                             )
                             .separator()
                             .menu_with_check(
-                                tr!("Watch this file"),
+                                tr!("Watch This File"),
                                 watched,
                                 Box::new(ToggleWatchFile { index }),
                             )
                             .separator()
                             .menu(
-                                tr!("Move to new window"),
+                                tr!("Move to New Window"),
                                 Box::new(MoveTabToNewWindow { index }),
                             );
                         // Move to window ▸, with two windows or more (#66).
@@ -3377,7 +3383,7 @@ impl Workspace {
                             menu
                         } else {
                             menu.submenu(
-                                tr!("Move to window"),
+                                tr!("Move to Window"),
                                 window,
                                 cx,
                                 move |mut menu, _, _| {
@@ -3395,8 +3401,8 @@ impl Workspace {
                             )
                         };
                         menu.separator()
-                            .menu(tr!("Rename tab"), Box::new(RenameTab { index }))
-                            .menu(tr!("Reset tab name"), Box::new(ResetTabName { index }))
+                            .menu(tr!("Rename Tab"), Box::new(RenameTab { index }))
+                            .menu(tr!("Reset Tab Name"), Box::new(ResetTabName { index }))
                     }
                 });
             let dragged = DraggedTab {
@@ -6754,7 +6760,7 @@ mod tests {
                     .iter()
                     .flat_map(|m| m.items.iter())
                     .filter_map(|i| match i {
-                        gpui::OwnedMenuItem::Submenu(sub) if sub.name == "Highlighters" => {
+                        gpui::OwnedMenuItem::Submenu(sub) if sub.name == "Highlighter Sets" => {
                             Some(sub.items.clone())
                         }
                         _ => None,

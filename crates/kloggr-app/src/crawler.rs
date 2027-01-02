@@ -1841,8 +1841,8 @@ impl Crawler {
                     menu = menu.menu(label, Box::new(UseSearch { text }));
                 }
                 menu.separator()
-                    .menu(tr!("Clear search history"), Box::new(ClearSearchHistory))
-                    .menu(tr!("Edit search history…"), Box::new(EditSearchHistory))
+                    .menu(tr!("Clear Search History"), Box::new(ClearSearchHistory))
+                    .menu(tr!("Edit Search History…"), Box::new(EditSearchHistory))
             })
     }
 
@@ -1916,9 +1916,9 @@ impl Crawler {
                     });
                 }
                 menu.separator()
-                    .menu(tr!("Save search as filter…"), Box::new(SaveSearchAsFilter))
+                    .menu(tr!("Save Search as Filter…"), Box::new(SaveSearchAsFilter))
                     .menu(
-                        tr!("Edit predefined filters…"),
+                        tr!("Edit Predefined Filters…"),
                         Box::new(EditPredefinedFilters),
                     )
             })
@@ -2203,12 +2203,12 @@ impl Crawler {
                 .dropdown_menu(move |menu, _, _| {
                     menu.action_context(focus.clone())
                         .menu_with_disabled(
-                            tr!("Search in all open files"),
+                            tr!("Search in All Open Files"),
                             Box::new(SearchAllFiles),
                             all_off,
                         )
                         .menu_with_disabled(
-                            tr!("Search within results"),
+                            tr!("Search Within Results"),
                             Box::new(SearchWithinResults),
                             within_off,
                         )
@@ -3930,6 +3930,14 @@ mod tests {
         assert_eq!(search(&crawler, cx, "ERROR", SearchOptions::default()), [1]);
         // Off: the popup opens with the defaults; nothing is on yet.
         crawler.update_in(cx, |c, window, cx| c.click_records_toggle(window, cx));
+        cx.run_until_parked();
+        // As high as its contents: it ends under its buttons (#187).
+        let popup = cx.debug_bounds("records-popup").expect("drawn");
+        let buttons = cx.debug_bounds("records-buttons").expect("drawn");
+        assert!(
+            popup.bottom() - buttons.bottom() < px(20.),
+            "{popup:?} {buttons:?}"
+        );
         crawler.read_with(cx, |c, cx| {
             assert!(!c.whole_records && c.records_popup.is_some());
             assert_eq!(

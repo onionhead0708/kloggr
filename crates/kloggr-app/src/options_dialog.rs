@@ -48,7 +48,7 @@ const TEXT_RENDERINGS: [(TextRendering, &str); 3] = [
 const ANSI_MODES: [(AnsiMode, &str); 3] = [
     (AnsiMode::Text, msg!("As text")),
     (AnsiMode::Hide, msg!("Hide")),
-    (AnsiMode::Colors, msg!("Show colours")),
+    (AnsiMode::Colors, msg!("Show colors")),
 ];
 
 /// Options > View > Control characters (#45): how SOH is drawn.
@@ -838,7 +838,7 @@ impl OptionsEditor {
             ))
             .child(self.color_row(
                 "search-color-default",
-                tr!("Match highlight colour"),
+                tr!("Match highlight color"),
                 &self.search_color,
                 |o| &mut o.search.highlight_color,
                 |d| d.search,
@@ -886,7 +886,12 @@ impl OptionsEditor {
             .child(
                 h_flex()
                     .gap_2()
-                    .child(div().w(px(160.)).text_sm().child(tr!("Record start")))
+                    .child(
+                        div()
+                            .w(px(160.))
+                            .text_sm()
+                            .child(tr!("Record start (regex)")),
+                    )
                     .child(
                         div()
                             .w(px(300.))
@@ -896,13 +901,17 @@ impl OptionsEditor {
             .child(
                 h_flex()
                     .gap_2()
-                    .child(div().w(px(160.)).text_sm().child(tr!("Longest record")))
+                    .child(
+                        div()
+                            .w(px(160.))
+                            .text_sm()
+                            .child(tr!("Longest record (lines)")),
+                    )
                     .child(
                         div()
                             .w(px(64.))
                             .child(Input::new(&self.record_lines).small()),
-                    )
-                    .child(div().text_sm().child(tr!("lines"))),
+                    ),
             )
             .child(heading(tr!("Quick find")))
             .child(
@@ -949,7 +958,7 @@ impl OptionsEditor {
             )
             .child(self.color_row(
                 "qf-color-default",
-                tr!("Occurrence colour"),
+                tr!("Occurrence color"),
                 &self.quickfind_color,
                 |o| &mut o.search.quickfind_color,
                 |d| d.quickfind,
@@ -999,7 +1008,7 @@ impl OptionsEditor {
             .child(heading(tr!("Marks and selection")))
             .child(self.color_row(
                 "mark-color-default",
-                tr!("Mark colour"),
+                tr!("Mark color"),
                 &self.mark_color,
                 |o| &mut o.view.mark_color,
                 |d| d.mark,
@@ -1007,14 +1016,14 @@ impl OptionsEditor {
             ))
             .child(self.check(
                 "mark-lines",
-                tr!("Colour the background of marked lines"),
+                tr!("Color the background of marked lines"),
                 o.view.mark_lines,
                 |o, v| o.view.mark_lines = v,
                 cx,
             ))
             .child(self.color_row(
                 "selection-color-default",
-                tr!("Selection colour"),
+                tr!("Selection color"),
                 &self.selection_color,
                 |o| &mut o.view.selection_color,
                 |d| d.selection,
@@ -1090,7 +1099,7 @@ impl OptionsEditor {
             ))
             .child(self.color_row(
                 "view-foreground-default",
-                tr!("Text colour"),
+                tr!("Text color"),
                 &self.view_foreground,
                 |o| &mut o.view.view_foreground,
                 |d| d.foreground,
@@ -1118,7 +1127,7 @@ impl OptionsEditor {
                 cx,
             ))
             .child(row(
-                tr!("ANSI colours"),
+                tr!("ANSI colors"),
                 RadioGroup::horizontal("ansi")
                     .children(
                         ANSI_MODES

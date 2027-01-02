@@ -85,14 +85,14 @@ the search results out:
 - **Export selection to clipboard** and **Export selection to file…** take
   only the selected lines; their labels say how many ("(7 lines)"). They are
   greyed while nothing is selected.
-- **HTML with the colours:** in the save dialog of either *to file* item,
+- **HTML with the colors:** in the save dialog of either *to file* item,
   give the file a name ending in `.html` (or `.htm`). kloggr then writes a
-  web page with the colours you see: highlighters, color labels, line
-  colours and ANSI colours, on the view's text and background colours. It
+  web page with the colors you see: highlighters, color labels, line
+  colors and ANSI colors, on the view's text and background colors. It
   has no line numbers. Open it in a browser or attach it to a ticket. Any
   other name saves the lines as text. The next save suggests the type you
   chose last. The same works for **Save to file** in the main view's
-  right-click menu. Lines longer than 256 KiB are written without colours,
+  right-click menu. Lines longer than 256 KiB are written without colors,
   as the view shows them.
 
 A pattern with an error turns the search box's border red, and the status
@@ -134,10 +134,10 @@ tab's context menu renames the tab, copies the file's path, opens its folder
 and closes tabs. Its **Move to new window** and **Move to window ▸** take the
 tab to another kloggr window with everything it had: its marks and notes, its
 search and results tabs, context lines, Whole records, Keep results, the
-Exclude field, search limits, line colours, color labels, follow mode, name,
+Exclude field, search limits, line colors, color labels, follow mode, name,
 current line and scroll position. The file isn't read again; the searches run
 again in the new window. If that window already shows the file, its tab is shown instead and
-gets the moved tab's marks and notes; its own search, line colours and color
+gets the moved tab's marks and notes; its own search, line colors and color
 labels stay. **File > Close Others** closes every tab but the current one;
 it, Close to the left and Close to the right can be given keys in
 **Tools > Options… > Shortcuts**.
@@ -160,11 +160,11 @@ shown.
 - **Clear before this line** (right-click a line) hides the lines above it.
   **Edit > Clear All Lines So Far** hides every line shown, so that only the
   lines written next appear: the usual case while following a log. Nothing
-  is read again, and the file is not changed. Marks, line colours, separators
+  is read again, and the file is not changed. Marks, line colors, separators
   and search limits move with their lines. The search runs again on the lines
   left, and other results tabs are closed.
 - **View > Show Whole File** (or the header's **Show whole file**) indexes
-  the whole file again. The marks and line colours come back on their lines,
+  the whole file again. The marks and line colors come back on their lines,
   also those that were hidden.
 
 Following works as usual: new lines are added after the part. If the file
@@ -345,7 +345,7 @@ when the search box is empty. It has no shortcut; one can be set in
 The **↑ Before** and **↓ After** fields after the lines-shown menu show that
 many lines before and after each match in the filtered view, like
 `grep -B` and `-A`. Context lines are drawn dimmed, without a bullet
-(highlighters still colour them), and a thin line separates groups that
+(highlighters still color them), and a thin line separates groups that
 aren't next to each other in the file. They change the view at once, also
 while following a file; the match count and the overview bar count only the
 matches. With **Marks** shown alone there is no context. Empty is 0. The
@@ -363,7 +363,7 @@ date to the next such line.
 The first click opens a small window under the button:
 
 ```
- Record starts with (regex)   [^\d{4}-\d\d-\d\d[ T]\d\d:\d\d    ]
+ Record start (regex)         [^\d{4}-\d\d-\d\d[ T]\d\d:\d\d    ]
  Longest record (lines)       [1000 ]
  ☐ Use as default                        [Cancel] [Show records]
 ```
@@ -389,28 +389,28 @@ and the status bar adds how many lines the results show ("1 match found
 (4 lines)"); the match count counts the matching lines only. While following
 a file, new lines that continue the last record are added to it.
 
-- **Record starts with** is the regular expression a record's first line
+- **Record start (regex)** is the regular expression a record's first line
   matches. The window starts from the values used last in this run, or from
-  **Options > General > Record start** and **Longest record**, which keep
+  **Options > General**, with the same two fields, which keep
   the defaults; tick **Use as default** to save the values there. The
   default, `^\d{4}-\d\d-\d\d[ T]\d\d:\d\d`, is
   a line starting with a date such as `2026-12-30 11:02` or
   `2026-12-30T11:02`. For other logs, for example: `^\[\d{4}-\d\d-\d\d`
   for `[2026-12-30 …]`, `^[A-Z][a-z]{2} [ \d]\d \d\d:` for syslog's
   `Dec 30 11:02:44`, `^\d\d-\d\d \d\d:\d\d` for Android logcat.
-- **Longest record** (1,000 lines by default) cuts a record there.
+- **Longest record (lines)** (1,000 by default) cuts a record there.
 - A line with no record start in the 1,000 lines before it, or past the
   cut, is shown alone; in a file where no line matches the record start,
   Whole records changes nothing.
 - The search pattern still matches one line at a time: `Exception.*deadlock`
   doesn't match across the lines of a record (search either word), and
-  highlighters colour line by line.
+  highlighters color line by line.
 - The button applies to every results tab of the file and starts from
   **Options > General > Whole records**, off by default; like the context
   fields, it and its values are not saved with the file.
 
 The search pattern's matches are highlighted in light blue in both views
-(quick find's in yellow); **Options > General > Match highlight colour**
+(quick find's in yellow); **Options > General > Match highlight color**
 changes it.
 
 Clicking a results tab shows its results again and puts its pattern and
@@ -466,9 +466,9 @@ that is one of the words `and`, `or`, `not`, `nand`, `nor`, `xor`, `xnor`.
 
 Click the margin in front of a line, or select lines and press `m`, to mark
 them. Marks show in the filtered view with the matches. `[` and `]` jump to
-the previous and next mark. **Options > View** chooses the colour of the
-marks, can colour the background of marked lines too, and chooses the
-colour of the selection. Marks belong to the file: every results tab shows
+the previous and next mark. **Options > View** chooses the color of the
+marks, can color the background of marked lines too, and chooses the
+color of the selection. Marks belong to the file: every results tab shows
 the same marks, and a mark set or removed in one tab is set or removed in
 all of them.
 
@@ -820,7 +820,7 @@ the noted text and the note.
 
 ## Highlighters, color labels and color lines
 
-*Highlighters* colour lines that match a pattern, to draw attention to errors
+*Highlighters* color lines that match a pattern, to draw attention to errors
 or to tell kinds of events apart. They are grouped in *sets*. The check box
 before each set in **Tools > Highlighters…** turns it on for every file
 (Space toggles the selected set). Several sets can be on.
@@ -838,14 +838,14 @@ toggles the selected set and closes it (the menu bar's menus always close).
 **Tools > Highlighters…** edits the sets; the + , bin and arrow buttons
 under each list add, remove and move sets and highlighters. Each highlighter has a pattern
 (regular expression or plain text, case sensitive or not), foreground and
-background colours, and colours either the whole line or only the matching
-text. When only the matching text is coloured and the pattern has capture
-groups, only the groups are coloured; turn off **Capture groups only** to
-colour the whole match instead (the colour variance then also depends on the
+background colors, and colors either the whole line or only the matching
+text. When only the matching text is colored and the pattern has capture
+groups, only the groups are colored; turn off **Capture groups only** to
+color the whole match instead (the color variance then also depends on the
 whole match). A new highlighter has no pattern yet and a light yellow
 background; the pattern field turns red while it isn't a valid regular
-expression, and the list shows each highlighter in its colours. *Colour variance* gives different
-matching strings slightly different colours. Highlighters lower in a set win
+expression, and the list shows each highlighter in its colors. *Color variance* gives different
+matching strings slightly different colors. Highlighters lower in a set win
 over the ones above. Sets can be exported to and imported from klogg's
 `.conf` files.
 
@@ -859,8 +859,8 @@ Alt+Down move, Ctrl+C and Ctrl+V copy and paste, Up and Down select.
 
 **Add built-in set** adds a copy of one of the sets that come with kloggr:
 *Log levels* (levels, timestamps, ids and quoted text, in the spirit of VS
-Code's log colouring), *syslog*, *HTTP access log* and *Stack traces* (Java
-and Python). Four more colour each field of a common application log: the
+Code's log coloring), *syslog*, *HTTP access log* and *Stack traces* (Java
+and Python). Four more color each field of a common application log: the
 time, the thread or process, the level (by its value) and the logger or tag:
 
 - *logback / log4j*: `2026-12-31 10:00:01.120 [main] INFO  c.e.App - text`,
@@ -881,7 +881,7 @@ file.
 A set can also be chosen **by file name**: its **Files** field takes glob
 patterns on the file's full path, separated by `;`, such as
 `**/nginx/*.log; /var/log/syslog*`. A file whose path matches gets the set's
-colours even when the set is off in the menu, on top of the active sets;
+colors even when the set is off in the menu, on top of the active sets;
 other files are not affected. `*` and `?` stay within a folder and `**`
 crosses folders, so a pattern on the name alone starts with `**/`. The
 built-in *syslog*, *HTTP access log* and *Android logcat* sets come with such
@@ -894,24 +894,24 @@ patterns: export leaves them out.
 
 *Color labels* are quick highlights of selected text, for this tab only:
 Ctrl+Shift+1 to Ctrl+Shift+9 apply a label, Ctrl+D the next one, and
-Ctrl+Shift+0 removes them all. Their colours are set in the highlighters
+Ctrl+Shift+0 removes them all. Their colors are set in the highlighters
 dialog, whose *Sample* column shows how a labelled word looks, and where
-**Whole words** makes a label colour its text only where it
+**Whole words** makes a label color its text only where it
 isn't part of a longer word (a label on `error` then leaves `errors` alone).
 
-*Color lines* colour whole lines you choose, such as the lines of one
+*Color lines* color whole lines you choose, such as the lines of one
 request: select lines and press Alt+Shift+1 to Alt+Shift+9 (Option+Shift on
 macOS), or use **Color lines** in the log view's context menu. Pressing the
-key of the colour the lines already have removes it; Alt+Shift+D gives them
-the next colour, and Alt+Shift+0 removes their colour. **Clear all** in the
-menu removes every line colour of the tab, and the menu checks the colour
-of the selected line. At most 100,000 lines are coloured at once. Line colours belong to the tab,
+key of the color the lines already have removes it; Alt+Shift+D gives them
+the next color, and Alt+Shift+0 removes their color. **Clear all** in the
+menu removes every line color of the tab, and the menu checks the color
+of the selected line. At most 100,000 lines are colored at once. Line colors belong to the tab,
 show in the main and the filtered views, and are saved in the session; they
 stay on their lines when the file grows or is reloaded (F5), and are removed
-when the file is replaced. Their names and colours, and which ones
+when the file is replaced. Their names and colors, and which ones
 Alt+Shift+D cycles through, are set in the **Color lines** tab of the
-highlighters dialog. A line colour gives the line its background, over a
-highlighter's; a highlighter's text colour still shows.
+highlighters dialog. A line color gives the line its background, over a
+highlighter's; a highlighter's text color still shows.
 
 ## Scratchpad
 
@@ -932,31 +932,31 @@ it. Ctrl+N adds a tab; the text of the current tab has the keyboard focus.
 - **General**: reopen the last session and run its searches, follow new files, the language (from
   the next start; see below), check for new
   versions once a week, write a log file (and how detailed), the default search options, match highlighting and
-  its colour, search history size, the context lines before and after each
+  its color, search history size, the context lines before and after each
   match for new files (empty is 0), Whole records with its record start and
   longest record (see Searching), and quick find options.
 - **View**: font (family, chosen from the installed fonts with the
   monospaced ones first; size; bold), text smoothing (the system's
   choice, subpixel or grayscale, for every window), overview bar, line
-  numbers, ANSI colours and control characters (below); the tabs'
-  close buttons and Ctrl+Tab order; the colours of marks and of the
-  selection. **Background** and **Text colour** set the colours of both
+  numbers, ANSI colors and control characters (below); the tabs'
+  close buttons and Ctrl+Tab order; the colors of marks and of the
+  selection. **Background** and **Text color** set the colors of both
   log views (the gutter and its border follow the background); they are one
   pair whatever the style, so a set background doesn't change when you
-  switch between light and dark. Highlighters still colour the lines on top
+  switch between light and dark. Highlighters still color the lines on top
   of it.
 
-  **ANSI colours** are the codes (`ESC[31m`) that some programs write to
-  colour their output in a terminal. **As text** shows them as text
-  (`␛[31m`), **Hide** removes them, and **Show colours** removes them and
-  colours the text as a terminal would, within each line: a colour that a
-  line doesn't close ends with it. With **Hide** and **Show colours**, the
+  **ANSI colors** are the codes (`ESC[31m`) that some programs write to
+  color their output in a terminal. **As text** shows them as text
+  (`␛[31m`), **Hide** removes them, and **Show colors** removes them and
+  colors the text as a terminal would, within each line: a color that a
+  line doesn't close ends with it. With **Hide** and **Show colors**, the
   lines are searched, quick-found, highlighted and copied without the codes:
   `ERROR` finds `ESC[31mERROR`, and a search for `[31m` finds nothing. Only
   **As text** searches the codes. Highlighters and color labels are drawn
-  over the ANSI colours, and a highlighter that colours the whole line
+  over the ANSI colors, and a highlighter that colors the whole line
   replaces them. Save to file still copies the file's bytes, codes
-  included (saved as HTML, the page has the colours shown instead). UTF-16 files keep their codes.
+  included (saved as HTML, the page has the colors shown instead). UTF-16 files keep their codes.
 
   **Control characters** other than tabs, such as the SOH that separates
   the fields of FIX messages, are drawn as `␁` (a Unicode control
@@ -981,12 +981,12 @@ and Cancel, Apply, OK on macOS and Linux. The same goes for the other dialogs
 (highlighters, predefined filters, the watch list) and for questions such as
 Edit > Clear File, where Escape answers Cancel and Enter the highlighted button.
 
-Each colour option shows the colour in use; **Default** goes back to the
-style's own colour. Settings that only apply when another is on (the log
+Each color option shows the color in use; **Default** goes back to the
+style's own color. Settings that only apply when another is on (the log
 levels, extracting without asking, the watch interval) are greyed out while
 it is off.
 
-**Options > View > Style** chooses light or dark colours, or **System** to
+**Options > View > Style** chooses light or dark colors, or **System** to
 follow the desktop's appearance:
 
 ![The dark style, with the boolean search "PaymentClient" and not "authorized"](screenshots/dark-style.png)

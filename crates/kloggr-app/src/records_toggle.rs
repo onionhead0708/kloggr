@@ -331,6 +331,8 @@ impl Crawler {
                     .absolute()
                     .top_full()
                     .right_0()
+                    // As high as its fields and buttons (#187).
+                    .h_auto()
                     .mt_1()
                     .p_3()
                     .gap_2()
@@ -350,7 +352,7 @@ impl Crawler {
                         }
                     }))
                     .child(field(
-                        tr!("Record starts with (regex)"),
+                        tr!("Record start (regex)"),
                         &popup.start,
                         error == Some(PopupError::Start),
                         320.,
@@ -385,6 +387,7 @@ impl Crawler {
                     )
                     .child(
                         h_flex()
+                            .debug_selector(|| "records-buttons".into())
                             .justify_end()
                             .gap_2()
                             .children(crate::dialogs::ordered(vec![

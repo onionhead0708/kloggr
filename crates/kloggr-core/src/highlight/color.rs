@@ -125,7 +125,7 @@ impl<'de> Deserialize<'de> for Color {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
         let text = String::deserialize(d)?;
         Self::parse(&text)
-            .ok_or_else(|| serde::de::Error::custom(format!("invalid colour {text:?}")))
+            .ok_or_else(|| serde::de::Error::custom(format!("invalid color {text:?}")))
     }
 }
 
@@ -146,7 +146,7 @@ pub(crate) mod optional {
         }
         Color::parse(&text)
             .map(Some)
-            .ok_or_else(|| serde::de::Error::custom(format!("invalid colour {text:?}")))
+            .ok_or_else(|| serde::de::Error::custom(format!("invalid color {text:?}")))
     }
 }
 
