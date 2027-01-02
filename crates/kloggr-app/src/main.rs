@@ -172,6 +172,17 @@ fn main() {
             cx.set_prompt_builder(dialogs::build_prompt);
         }
         cx.on_action(|_: &Quit, cx| cx.quit());
+        // The macOS application menu (#180); GPUI implements these on macOS
+        // only (Windows panics).
+        if cfg!(target_os = "macos") {
+            cx.on_action(|_: &workspace::HideApp, cx| cx.hide());
+            cx.on_action(|_: &workspace::HideOtherApps, cx| cx.hide_other_apps());
+            cx.on_action(|_: &workspace::ShowAllApps, cx| cx.unhide_other_apps());
+            cx.bind_keys([
+                gpui::KeyBinding::new("cmd-h", workspace::HideApp, None),
+                gpui::KeyBinding::new("alt-cmd-h", workspace::HideOtherApps, None),
+            ]);
+        }
         let config_dir = kloggr_core::settings::config_dir();
         // Options first: they bind the shortcuts.
         preferences::Preferences::init(config_dir.clone(), cx);

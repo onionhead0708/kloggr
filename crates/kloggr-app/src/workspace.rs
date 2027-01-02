@@ -96,9 +96,31 @@ actions!(
         ImportFromKlogg,
         ToggleFullScreen,
         MaximizeWindow,
-        MinimizeWindow
+        MinimizeWindow,
+        HideApp,
+        HideOtherApps,
+        ShowAllApps
     ]
 );
+
+/// Which platform's menu bar to build (#180): macOS has an application
+/// menu, Windows says Exit, Linux Quit.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum MenuOs {
+    Mac,
+    Windows,
+    Other,
+}
+
+impl MenuOs {
+    pub(crate) const CURRENT: MenuOs = if cfg!(target_os = "macos") {
+        MenuOs::Mac
+    } else if cfg!(windows) {
+        MenuOs::Windows
+    } else {
+        MenuOs::Other
+    };
+}
 
 /// Encoding > …: decodes the current file with this encoding (its name),
 /// or the detected one (`None`, "Auto").
@@ -299,7 +321,12 @@ pub fn shortcuts() -> Vec<Shortcut> {
             "mainwindow.preference",
             msg!("Preferences"),
             None,
-            &[],
+            // macOS: Settings… ⌘, in the application menu (#180).
+            if cfg!(target_os = "macos") {
+                &["cmd-,"][..]
+            } else {
+                &[]
+            },
             ShowOptions,
         ),
         Shortcut::new(
@@ -815,6 +842,15 @@ impl Workspace {
     }
 
     fn menus(&self, cx: &App) -> Vec<Menu> {
+        self.menus_for(MenuOs::CURRENT, cx)
+    }
+
+    /// The menu bar on `os`. On macOS the first menu is the application
+    /// menu (it gets the app's name there): About, Settings…, Services, Hide,
+    /// Quit; File, Tools and Help then leave those out (klogg gets this from
+    /// Qt's menu roles).
+    pub(crate) fn menus_for(&self, os: MenuOs, cx: &App) -> Vec<Menu> {
+        let mac = os == MenuOs::Mac;
         let view = &Preferences::get(cx).view;
         let no_tab = self.crawler().is_none();
         let following = self.crawler().is_some_and(|c| c.read(cx).is_following());
@@ -832,29 +868,44 @@ impl Workspace {
             .collect();
         recent_items.push(MenuItem::separator());
         recent_items.push(MenuItem::action(tr!("Clear List"), ClearRecent));
-        vec![
-            Menu::new(tr!("File")).items([
-                MenuItem::action(tr!("New Window"), NewWindow),
-                MenuItem::action(tr!("Open…"), Open),
-                MenuItem::action(tr!("Open from Clipboard"), OpenClipboard),
-                MenuItem::action(tr!("Open from URL…"), OpenUrl),
-                MenuItem::submenu(Menu::new(tr!("Open Last")).items(
-                    Preferences::get(cx).file.open_last_mb.iter().map(|&mb| {
-                        MenuItem::action(tr!("Last {size}…", size = mb_text(mb)), OpenLast { mb })
-                    }),
-                )),
-                MenuItem::submenu(
-                    Menu::new(tr!("Open Recent"))
-                        .items(recent_items)
-                        .disabled(recent.is_empty()),
-                ),
-                MenuItem::submenu(self.sessions_menu()),
-                MenuItem::separator(),
-                MenuItem::action(tr!("Close"), Close),
-                MenuItem::action(tr!("Close Others"), CloseOthers),
-                MenuItem::action(tr!("Close All"), CloseAllTabs),
-                MenuItem::action(tr!("Quit"), Quit),
-            ]),
+        let mut file = vec![
+            MenuItem::action(tr!("New Window"), NewWindow),
+            MenuItem::action(tr!("Open…"), Open),
+            MenuItem::action(tr!("Open from Clipboard"), OpenClipboard),
+            MenuItem::action(tr!("Open from URL…"), OpenUrl),
+            MenuItem::submenu(Menu::new(tr!("Open Last")).items(
+                Preferences::get(cx).file.open_last_mb.iter().map(|&mb| {
+                    MenuItem::action(tr!("Last {size}…", size = mb_text(mb)), OpenLast { mb })
+                }),
+            )),
+            MenuItem::submenu(
+                Menu::new(tr!("Open Recent"))
+                    .items(recent_items)
+                    .disabled(recent.is_empty()),
+            ),
+            MenuItem::submenu(self.sessions_menu()),
+            MenuItem::separator(),
+            MenuItem::action(tr!("Close"), Close),
+            MenuItem::action(tr!("Close Others"), CloseOthers),
+            MenuItem::action(tr!("Close All"), CloseAllTabs),
+        ];
+        match os {
+            MenuOs::Mac => {}
+            MenuOs::Windows => {
+                file.push(MenuItem::separator());
+                file.push(MenuItem::action(tr!("Exit"), Quit));
+            }
+            MenuOs::Other => {
+                file.push(MenuItem::separator());
+                file.push(MenuItem::action(tr!("Quit"), Quit));
+            }
+        }
+        let mut menus = Vec::new();
+        if mac {
+            menus.push(Self::app_menu());
+        }
+        menus.extend([
+            Menu::new(tr!("File")).items(file),
             // klogg: the Edit menu, disabled without a file.
             Menu::new(tr!("Edit"))
                 .items([
@@ -921,38 +972,63 @@ impl Workspace {
                     .checked(self.geometry.is_some_and(|g| g.fullscreen)),
             ]),
             self.encoding_menu(cx),
-            Menu::new(tr!("Tools")).items([
-                MenuItem::action(tr!("Options…"), ShowOptions),
-                MenuItem::action(tr!("Predefined Filters…"), EditPredefinedFilters),
-                MenuItem::action(tr!("Watch List…"), EditWatchList),
-                MenuItem::action(tr!("Scratchpad"), OpenScratchpad),
-                MenuItem::separator(),
-                MenuItem::action(tr!("Highlighters…"), EditHighlighters),
-                MenuItem::submenu({
-                    // The sets of the current file (#39).
-                    let crawler = self.crawler().map(|c| c.read(cx));
-                    Highlighters::menu(
-                        crawler.and_then(|c| c.path()),
-                        crawler.and_then(|c| c.highlighter_sets()),
-                        cx,
-                    )
-                }),
-                MenuItem::separator(),
-                MenuItem::action(tr!("Export Settings…"), ExportSettings),
-                MenuItem::action(tr!("Import Settings…"), ImportSettings),
-                // #133.
-                MenuItem::action(tr!("Import from klogg…"), ImportFromKlogg),
-            ]),
+            Menu::new(tr!("Tools")).items(
+                (!mac)
+                    .then(|| MenuItem::action(tr!("Options…"), ShowOptions))
+                    .into_iter()
+                    .chain([
+                        MenuItem::action(tr!("Predefined Filters…"), EditPredefinedFilters),
+                        MenuItem::action(tr!("Watch List…"), EditWatchList),
+                        MenuItem::action(tr!("Scratchpad"), OpenScratchpad),
+                        MenuItem::separator(),
+                        MenuItem::action(tr!("Highlighters…"), EditHighlighters),
+                        MenuItem::submenu({
+                            // The sets of the current file (#39).
+                            let crawler = self.crawler().map(|c| c.read(cx));
+                            Highlighters::menu(
+                                crawler.and_then(|c| c.path()),
+                                crawler.and_then(|c| c.highlighter_sets()),
+                                cx,
+                            )
+                        }),
+                        MenuItem::separator(),
+                        MenuItem::action(tr!("Export Settings…"), ExportSettings),
+                        MenuItem::action(tr!("Import Settings…"), ImportSettings),
+                        // #133.
+                        MenuItem::action(tr!("Import from klogg…"), ImportFromKlogg),
+                    ]),
+            ),
             self.favorites_menu(),
-            // klogg: Help > Documentation, Report Issue, About.
-            Menu::new(tr!("Help")).items([
-                MenuItem::action(tr!("Documentation"), help::ShowDocumentation),
-                MenuItem::separator(),
-                MenuItem::action(tr!("Report Issue…"), help::ReportIssue),
-                MenuItem::separator(),
-                MenuItem::action(tr!("About kloggr"), help::About),
-            ]),
-        ]
+        ]);
+        // klogg: Help > Documentation, Report Issue, About.
+        let mut help = vec![
+            MenuItem::action(tr!("Documentation"), help::ShowDocumentation),
+            MenuItem::separator(),
+            MenuItem::action(tr!("Report Issue…"), help::ReportIssue),
+        ];
+        if !mac {
+            help.push(MenuItem::separator());
+            help.push(MenuItem::action(tr!("About kloggr"), help::About));
+        }
+        menus.push(Menu::new(tr!("Help")).items(help));
+        menus
+    }
+
+    /// macOS's application menu (#180), in the order of Apple's guidelines.
+    fn app_menu() -> Menu {
+        Menu::new("kloggr").items([
+            MenuItem::action(tr!("About kloggr"), help::About),
+            MenuItem::separator(),
+            MenuItem::action(tr!("Settings…"), ShowOptions),
+            MenuItem::separator(),
+            MenuItem::os_submenu(tr!("Services"), gpui::SystemMenuType::Services),
+            MenuItem::separator(),
+            MenuItem::action(tr!("Hide kloggr"), HideApp),
+            MenuItem::action(tr!("Hide Others"), HideOtherApps),
+            MenuItem::action(tr!("Show All"), ShowAllApps),
+            MenuItem::separator(),
+            MenuItem::action(tr!("Quit kloggr"), Quit),
+        ])
     }
 
     /// klogg: the Favorites menu (`updateFavoritesMenu`): add the current
@@ -4368,12 +4444,18 @@ mod tests {
         assert!(recent(&ws, cx).is_empty());
         // Open Recent is empty and disabled (Opened Files still lists a.log).
         let open_recent = ws.read_with(cx, |ws, cx| {
-            ws.menus(cx)[0].items.iter().find_map(|i| match i {
-                MenuItem::Submenu(m) if m.name == "Open Recent" => {
-                    Some((m.disabled, m.items.len()))
-                }
-                _ => None,
-            })
+            ws.menus(cx)
+                .into_iter()
+                .find(|m| m.name == "File")
+                .unwrap()
+                .items
+                .into_iter()
+                .find_map(|i| match i {
+                    MenuItem::Submenu(m) if m.name == "Open Recent" => {
+                        Some((m.disabled, m.items.len()))
+                    }
+                    _ => None,
+                })
         });
         assert_eq!(
             open_recent,
@@ -5913,6 +5995,73 @@ mod tests {
         cx.run_until_parked();
         assert_eq!(windows(cx), 2);
         assert!(help::GUIDE.contains("## Edit menu"));
+    }
+
+    /// A menu's items as text: names, "-" for separators, "[Name]" for
+    /// system menus.
+    fn menu_items(menu: &Menu) -> Vec<String> {
+        menu.items
+            .iter()
+            .map(|item| match item {
+                MenuItem::Separator => "-".to_owned(),
+                MenuItem::Submenu(m) => m.name.to_string(),
+                MenuItem::SystemMenu(m) => format!("[{}]", m.name),
+                MenuItem::Action { name, .. } => name.to_string(),
+            })
+            .collect()
+    }
+
+    #[gpui::test]
+    fn menu_bar_follows_the_platform(cx: &mut TestAppContext) {
+        let fx = Fixture::new("menu-bar");
+        let (ws, cx) = workspace(cx, fx.config());
+        let bar = |os| {
+            ws.read_with(cx, |ws, cx| {
+                ws.menus_for(os, cx)
+                    .iter()
+                    .map(|m| (m.name.to_string(), menu_items(m)))
+                    .collect::<Vec<_>>()
+            })
+        };
+        let find = |bar: &[(String, Vec<String>)], name: &str| {
+            bar.iter().find(|(n, _)| n == name).unwrap().1.clone()
+        };
+
+        // macOS: the application menu first; File, Tools and Help leave
+        // out what it has.
+        let mac = bar(MenuOs::Mac);
+        assert_eq!(mac[0].0, "kloggr");
+        assert_eq!(
+            mac[0].1,
+            [
+                "About kloggr",
+                "-",
+                "Settings…",
+                "-",
+                "[Services]",
+                "-",
+                "Hide kloggr",
+                "Hide Others",
+                "Show All",
+                "-",
+                "Quit kloggr"
+            ]
+        );
+        assert_eq!(mac[1].0, "File");
+        let file = find(&mac, "File");
+        assert_eq!(file.last().unwrap(), "Close All");
+        assert!(!find(&mac, "Tools").contains(&"Options…".to_owned()));
+        assert!(!find(&mac, "Help").contains(&"About kloggr".to_owned()));
+
+        // Windows: Exit, Linux: Quit, below a separator.
+        for (os, quit) in [(MenuOs::Windows, "Exit"), (MenuOs::Other, "Quit")] {
+            let bar = bar(os);
+            assert_eq!(bar[0].0, "File");
+            let file = find(&bar, "File");
+            assert_eq!(file[file.len() - 2..], ["-".to_owned(), quit.to_owned()]);
+            assert_eq!(find(&bar, "Tools")[0], "Options…");
+            assert_eq!(find(&bar, "Help").last().unwrap(), "About kloggr");
+        }
     }
 
     #[gpui::test]
