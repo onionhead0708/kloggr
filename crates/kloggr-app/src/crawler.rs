@@ -564,6 +564,7 @@ impl Crawler {
         };
         let mut context_input = |n: usize, hint: gpui::SharedString, cx: &mut Context<Self>| {
             cx.new(|cx| {
+                let hint = if proto() != 0 { "0".into() } else { hint };
                 let mut s = InputState::new(window, cx).placeholder(hint);
                 if n > 0 {
                     s.set_value(n.to_string(), window, cx);
@@ -1823,27 +1824,29 @@ impl Crawler {
 
     /// The search history (klogg: the search combo box's list), with
     /// klogg's "Clear search history" and "Edit search history".
-    fn history_button(&self, _: &mut Context<Self>) -> impl IntoElement {
-        Button::new("history")
+    fn history_button(&self, _: &mut Context<Self>) -> impl IntoElement + use<> {
+        let b = Button::new("history")
             .icon(IconName::ChevronDown)
-            .tooltip(tr!("Recent searches"))
-            .small()
-            // Like the Filters button next to it.
-            .outline()
-            .dropdown_menu(|menu, _, cx| {
-                let history = SavedSearches::get(cx).history;
-                let mut menu = menu.max_h(px(420.));
-                if history.is_empty() {
-                    menu = menu.label(tr!("No recent searches"));
-                }
-                for text in history {
-                    let label: String = text.chars().take(80).collect();
-                    menu = menu.menu(label, Box::new(UseSearch { text }));
-                }
-                menu.separator()
-                    .menu(tr!("Clear search history"), Box::new(ClearSearchHistory))
-                    .menu(tr!("Edit search history…"), Box::new(EditSearchHistory))
-            })
+            .tooltip(tr!("Recent searches"));
+        let b = match proto() {
+            1 => b.xsmall().ghost(),
+            2 => b.small().outline().rounded_l_none().ml(px(-1.)),
+            _ => b.small().outline(),
+        };
+        b.dropdown_menu(|menu, _, cx| {
+            let history = SavedSearches::get(cx).history;
+            let mut menu = menu.max_h(px(420.));
+            if history.is_empty() {
+                menu = menu.label(tr!("No recent searches"));
+            }
+            for text in history {
+                let label: String = text.chars().take(80).collect();
+                menu = menu.menu(label, Box::new(UseSearch { text }));
+            }
+            menu.separator()
+                .menu(tr!("Clear search history"), Box::new(ClearSearchHistory))
+                .menu(tr!("Edit search history…"), Box::new(EditSearchHistory))
+        })
     }
 
     /// klogg's predefined filters drop-down: check filters to search for
@@ -2115,6 +2118,72 @@ impl Crawler {
     /// after each match.
     fn context_fields(&self, cx: &gpui::App) -> impl IntoElement {
         let muted = cx.theme().muted_foreground;
+        let theme = cx.theme();
+        let (border, addon_bg, radius) = (theme.input, theme.muted, theme.radius);
+        if proto() != 0 {
+            let field = |id: &'static str,
+                         arrow: &'static str,
+                         input: &Entity<InputState>,
+                         tip: gpui::SharedString| {
+                let icon = div().text_sm().text_color(muted).child(arrow);
+                let bad =
+                    kloggr_core::options::parse_context_lines(&input.read(cx).value()).is_none();
+                let danger = cx.theme().danger;
+                let el = div()
+                    .id(id)
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx));
+                if proto() == 1 {
+                    el.child(
+                        div().w(px(60.)).child(
+                            Input::new(input)
+                                .small()
+                                .prefix(icon)
+                                .when(bad, |i| i.border_color(danger).focus_bordered(false)),
+                        ),
+                    )
+                } else {
+                    el.child(
+                        div()
+                            .h(px(24.))
+                            .px_1p5()
+                            .flex()
+                            .items_center()
+                            .bg(addon_bg)
+                            .border_1()
+                            .border_color(if bad { danger } else { border })
+                            .rounded_l(radius)
+                            .child(icon),
+                    )
+                    .child(
+                        div().w(px(40.)).ml(px(-1.)).child(
+                            Input::new(input)
+                                .small()
+                                .rounded_l_none()
+                                .when(bad, |i| i.border_color(danger).focus_bordered(false)),
+                        ),
+                    )
+                }
+            };
+            return div()
+                .flex()
+                .flex_row()
+                .gap_1()
+                .child(field(
+                    "context-before",
+                    "↑",
+                    &self.context_before,
+                    tr!("Lines shown before each match (like grep -B)"),
+                ))
+                .child(field(
+                    "context-after",
+                    "↓",
+                    &self.context_after,
+                    tr!("Lines shown after each match (like grep -A)"),
+                ));
+        }
         // An arrow before each field says which it is once a number hides
         // the placeholder.
         let field = |id: &'static str,
@@ -2353,13 +2422,15 @@ impl Crawler {
                     .child(
                         Input::new(&self.input)
                             .small()
+                            .when(proto() == 1, |i| i.suffix(self.history_button(cx)))
+                            .when(proto() == 2, |i| i.rounded_r_none())
                             .when(self.info.error, |input| {
                                 input.border_color(cx.theme().danger).focus_bordered(false)
                             }),
                     )
                     .children(self.render_suggestions(cx)),
             )
-            .child(self.history_button(cx))
+            .when(proto() != 1, |d| d.child(self.history_button(cx)))
             .child(clear)
             .child(action_button)
             .child(
@@ -4840,4 +4911,12 @@ mod tests {
             ["ERROR", r"a\.b"]
         );
     }
+}
+
+/// Prototype (#195): KLOGGR_PROTO=1 (inside) or 2 (attached).
+fn proto() -> u8 {
+    std::env::var("KLOGGR_PROTO")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(0)
 }
