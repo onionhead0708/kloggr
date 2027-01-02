@@ -1,5 +1,6 @@
 # Built-in format: Android logcat's default "threadtime" format,
 # "12-31 10:00:01.120  412  413 I ActivityManager: text" (no year).
+id = "builtin:logcat"
 name = "Android logcat"
 file_patterns = ["**/logcat*"]
 pattern = '^(?P<time>\d{2}-\d{2} \d{2}:\d{2}:\d{2}\.\d{3}) +(?P<pid>\d+) +(?P<tid>\d+) (?P<level>[VDIWEFA]) (?P<tag>.*?) *: (?P<message>.*)$'

@@ -1,5 +1,6 @@
 # Built-in format: any line starting with an ISO 8601 time, with an
 # optional level: "2026-12-31T10:00:01Z [WARN] text". Tried last.
+id = "builtin:iso-8601"
 name = "ISO 8601"
 pattern = '^(?P<time>\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:[.,]\d+)?(?:Z|[+-]\d{2}:?\d{2})?) +(?:\[?(?P<level>FATAL|CRITICAL|ERROR|WARN|WARNING|INFO|DEBUG|TRACE)\]? +)?(?P<message>.*)$'
 

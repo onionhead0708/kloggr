@@ -1,6 +1,7 @@
 # Built-in format: HTTP access logs in the common and combined formats
 # (nginx, Apache): 'client - user [time] "GET /path HTTP/1.1" 200 2326
 # "referer" "agent"'.
+id = "builtin:access-log"
 name = "HTTP access log"
 file_patterns = ["**/*access*.log*", "**/access_log*"]
 continuation = "own_row"

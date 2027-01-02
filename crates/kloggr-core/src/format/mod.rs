@@ -71,6 +71,10 @@ fn is_default<T: Default + PartialEq>(v: &T) -> bool {
 /// A log format as saved.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Format {
+    /// Kept when the format is renamed, so files and layouts still find it.
+    /// The built-in formats' ids start with `builtin:`.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub id: String,
     pub name: String,
     /// Glob patterns on a file's full path, as highlighter sets have
     /// (`**/logcat*`): the format is used for matching files.
@@ -98,6 +102,29 @@ pub struct Format {
 }
 
 impl Format {
+    /// Whether this is one of kloggr's formats: read-only, but it can be
+    /// duplicated.
+    pub fn is_builtin(&self) -> bool {
+        self.id.starts_with(BUILTIN_ID)
+    }
+
+    /// A copy to edit: a new id, and a name not among `taken` ("logback /
+    /// log4j (copy)", then "(copy 2)", …).
+    pub fn duplicate(&self, taken: &[&str]) -> Format {
+        let base = format!("{} (copy)", self.name);
+        let mut name = base.clone();
+        let mut n = 2;
+        while taken.contains(&name.as_str()) {
+            name = format!("{} (copy {n})", self.name);
+            n += 1;
+        }
+        Format {
+            id: crate::highlight::new_id(),
+            name,
+            ..self.clone()
+        }
+    }
+
     /// Whether `path` matches one of the format's file patterns.
     pub fn applies_to(&self, path: &Path) -> bool {
         let text = path.to_string_lossy();
@@ -441,33 +468,177 @@ pub fn builtin() -> Vec<Format> {
 }
 
 const FORMATS_FILE: &str = "formats.toml";
+/// The start of the built-in formats' ids.
+pub const BUILTIN_ID: &str = "builtin:";
 
-/// The user's formats (`formats.toml`). A user format with a built-in
-/// format's name replaces it.
+/// How a format's columns are shown, when changed from the format's
+/// defaults (#53): their order, which are hidden, and their widths. Kept
+/// per format, so every file of a format looks alike; Reset removes it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Layout {
+    /// The format's [`id`](Format::id).
+    pub format: String,
+    /// The columns in the order shown. Columns of the format not listed
+    /// (added since) follow, with the format's defaults.
+    #[serde(default)]
+    pub columns: Vec<LayoutColumn>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LayoutColumn {
+    pub name: String,
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub hidden: bool,
+    /// In characters; none: fitted to the text.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub width: Option<u16>,
+}
+
+impl Layout {
+    /// The columns of `parser` in this layout's order: each column's index
+    /// in [`Parser::columns`], whether it is hidden, and its width. With
+    /// no layout, the format's order and defaults.
+    pub fn apply(layout: Option<&Layout>, parser: &Parser) -> Vec<(usize, bool, Option<u16>)> {
+        let cols = parser.columns();
+        let mut out: Vec<(usize, bool, Option<u16>)> = Vec::new();
+        if let Some(l) = layout {
+            for c in &l.columns {
+                if let Some(k) = cols.iter().position(|x| x.name == c.name)
+                    && !out.iter().any(|o| o.0 == k)
+                {
+                    out.push((k, c.hidden, c.width));
+                }
+            }
+        }
+        for (k, c) in cols.iter().enumerate() {
+            if !out.iter().any(|o| o.0 == k) {
+                out.push((k, c.hidden, None));
+            }
+        }
+        // At least one column stays shown.
+        if out.iter().all(|o| o.1)
+            && let Some(first) = out.first_mut()
+        {
+            first.1 = false;
+        }
+        out
+    }
+}
+
+/// The user's formats and column layouts (`formats.toml`). The built-in
+/// formats aren't saved: they are read-only, and a user format with a
+/// built-in id is dropped on load.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Formats {
-    #[serde(default, rename = "format")]
+    #[serde(default, rename = "format", skip_serializing_if = "Vec::is_empty")]
     pub formats: Vec<Format>,
+    #[serde(default, rename = "layout", skip_serializing_if = "Vec::is_empty")]
+    pub layouts: Vec<Layout>,
 }
 
 impl Formats {
     pub fn load(dir: &Path) -> Self {
-        settings::load_toml(dir, FORMATS_FILE).unwrap_or_default()
+        let mut f: Self = settings::load_toml(dir, FORMATS_FILE).unwrap_or_default();
+        f.sanitize();
+        f
     }
 
     pub fn save(&self, dir: &Path) -> Result<(), SettingsError> {
         settings::save_toml(self, dir, FORMATS_FILE)
     }
 
-    /// The user's formats, then the built-in ones they don't replace.
+    /// Drops user formats posing as built-in ones, gives formats without
+    /// an id one, and renames formats whose name is taken (by a built-in
+    /// format or an earlier one) with " (2)", " (3)", ….
+    fn sanitize(&mut self) {
+        self.formats.retain(|f| !f.is_builtin());
+        let mut taken: Vec<String> = builtin().into_iter().map(|b| b.name).collect();
+        let mut ids: Vec<String> = Vec::new();
+        for f in &mut self.formats {
+            if f.id.is_empty() || ids.contains(&f.id) {
+                f.id = crate::highlight::new_id();
+            }
+            ids.push(f.id.clone());
+            f.name = unique_name(&f.name, &taken);
+            taken.push(f.name.clone());
+        }
+    }
+
+    /// The user's formats, then the built-in ones: user formats are tried
+    /// first, so a duplicate of a built-in format with its file patterns
+    /// wins over the original.
     pub fn all(&self) -> Vec<Format> {
         let mut all = self.formats.clone();
-        for b in builtin() {
-            if !all.iter().any(|f| f.name == b.name) {
-                all.push(b);
-            }
-        }
+        all.extend(builtin());
         all
+    }
+
+    /// Every format's name, built-in ones included.
+    pub fn names(&self) -> Vec<String> {
+        self.all().into_iter().map(|f| f.name).collect()
+    }
+
+    /// The format with this id, built-in or not.
+    pub fn by_id(&self, id: &str) -> Option<Format> {
+        self.all().into_iter().find(|f| f.id == id)
+    }
+
+    /// Adds a user format (a new one, a duplicate, an import), with an id
+    /// and a free name. Returns its id.
+    pub fn add(&mut self, mut format: Format) -> String {
+        if format.id.is_empty() || format.is_builtin() || self.by_id(&format.id).is_some() {
+            format.id = crate::highlight::new_id();
+        }
+        let names = self.names();
+        format.name = unique_name(&format.name, &names);
+        let id = format.id.clone();
+        self.formats.push(format);
+        id
+    }
+
+    /// Replaces the user format with `format`'s id. Built-in formats can't
+    /// be changed: `false`.
+    pub fn update(&mut self, format: Format) -> bool {
+        let others: Vec<String> = self
+            .all()
+            .into_iter()
+            .filter(|f| f.id != format.id)
+            .map(|f| f.name)
+            .collect();
+        match self.formats.iter_mut().find(|f| f.id == format.id) {
+            Some(f) => {
+                *f = Format {
+                    name: unique_name(&format.name, &others),
+                    ..format
+                };
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Deletes a user format and its layout.
+    pub fn remove(&mut self, id: &str) -> bool {
+        let before = self.formats.len();
+        self.formats.retain(|f| f.id != id);
+        self.layouts.retain(|l| l.format != id);
+        self.formats.len() != before
+    }
+
+    /// The column layout of the format with this id, if changed.
+    pub fn layout(&self, id: &str) -> Option<&Layout> {
+        self.layouts.iter().find(|l| l.format == id)
+    }
+
+    /// Keeps `layout` for its format (built-in formats too).
+    pub fn set_layout(&mut self, layout: Layout) {
+        self.layouts.retain(|l| l.format != layout.format);
+        self.layouts.push(layout);
+    }
+
+    /// Reset: the format's columns as it defines them.
+    pub fn reset_layout(&mut self, id: &str) {
+        self.layouts.retain(|l| l.format != id);
     }
 
     /// [`all`](Self::all), made ready. A format that can't be used is
@@ -483,6 +654,45 @@ impl Formats {
         }
         (ok, errors)
     }
+}
+
+/// `name`, or `name (2)`, `name (3)`, … when `taken` has it.
+fn unique_name(name: &str, taken: &[String]) -> String {
+    let name = if name.trim().is_empty() {
+        "Format"
+    } else {
+        name.trim()
+    };
+    if !taken.iter().any(|t| t == name) {
+        return name.to_owned();
+    }
+    (2..)
+        .map(|n| format!("{name} ({n})"))
+        .find(|c| !taken.contains(c))
+        .expect("a free name")
+}
+
+/// The text of `formats` to share (Export): TOML with a `[[format]]` table
+/// each, without their ids.
+pub fn export_text(formats: &[Format]) -> String {
+    let shared = Formats {
+        formats: formats
+            .iter()
+            .map(|f| Format {
+                id: String::new(),
+                ..f.clone()
+            })
+            .collect(),
+        layouts: Vec::new(),
+    };
+    toml::to_string_pretty(&shared).expect("formats as TOML")
+}
+
+/// The formats in `text` (from [`export_text`], or a `formats.toml`), each
+/// to be added with [`Formats::add`].
+pub fn import_text(text: &str) -> Result<Vec<Format>, toml::de::Error> {
+    let f: Formats = toml::from_str(text)?;
+    Ok(f.formats)
 }
 
 /// The format for the file at `path` with the given sample lines: the first
@@ -889,16 +1099,17 @@ mod tests {
     }
 
     #[test]
-    fn user_formats_save_load_and_replace_builtins() {
+    fn user_formats_save_and_load() {
         let dir = std::env::temp_dir().join(format!("kloggr-formats-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(Formats::load(&dir), Formats::default());
-        let mine = Format {
-            name: "logback / log4j".into(),
-            whitespace: true,
-            max_columns: Some(4),
-            ..Format::default()
-        };
+        let mut formats = Formats::default();
+        let logback = formats.by_id("builtin:logback-log4j").unwrap();
+        assert!(logback.is_builtin());
+        let copy = logback.duplicate(&[]);
+        assert_eq!(copy.name, "logback / log4j (copy)");
+        assert!(!copy.is_builtin() && !copy.id.is_empty());
+        let copy_id = formats.add(copy);
         let extra = Format {
             name: "mine".into(),
             separator: Some(";".into()),
@@ -906,25 +1117,190 @@ mod tests {
             file_patterns: vec!["**/*.csvlog".into()],
             ..Format::default()
         };
-        let formats = Formats {
-            formats: vec![mine.clone(), extra.clone()],
-        };
+        let extra_id = formats.add(extra.clone());
+        formats.set_layout(Layout {
+            format: "builtin:logback-log4j".into(),
+            columns: vec![LayoutColumn {
+                name: "level".into(),
+                width: Some(7),
+                ..LayoutColumn::default()
+            }],
+        });
         formats.save(&dir).unwrap();
         let text = std::fs::read_to_string(dir.join(FORMATS_FILE)).unwrap();
-        assert!(text.contains("[[format]]"), "{text}");
+        assert!(
+            text.contains("[[format]]") && text.contains("[[layout]]"),
+            "{text}"
+        );
         let back = Formats::load(&dir);
         assert_eq!(back, formats);
+        // User formats come first, then the built-in ones.
         let all = back.all();
+        assert_eq!(all.len(), builtin().len() + 2);
         assert_eq!(
-            all.iter().filter(|f| f.name == "logback / log4j").count(),
-            1
+            (all[0].id.as_str(), all[1].id.as_str()),
+            (copy_id.as_str(), extra_id.as_str())
         );
-        assert_eq!(all[0], mine);
-        assert_eq!(all.len(), builtin().len() + 1);
         let (parsers, errors) = back.parsers();
         assert!(errors.is_empty());
         assert_eq!(parsers.len(), all.len());
         assert!(extra.applies_to(Path::new("/var/log/db/x.csvlog")));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn builtin_formats_are_read_only() {
+        let builtins = builtin();
+        assert!(builtins.iter().all(Format::is_builtin));
+        let mut ids: Vec<_> = builtins.iter().map(|f| f.id.clone()).collect();
+        ids.dedup();
+        assert_eq!(ids.len(), builtins.len(), "unique ids");
+        let mut formats = Formats::default();
+        let mut logback = formats.by_id("builtin:logback-log4j").unwrap();
+        logback.whitespace = true;
+        assert!(
+            !formats.update(logback.clone()),
+            "built-in formats can't change"
+        );
+        assert!(!formats.remove("builtin:logback-log4j"));
+        // Adding it makes a user copy with its own id and name.
+        let id = formats.add(logback);
+        let added = formats.by_id(&id).unwrap();
+        assert!(!added.is_builtin());
+        assert_eq!(added.name, "logback / log4j (2)");
+        // A saved file can't bring back a built-in id or a taken name.
+        let text = "[[format]]\nid = \"builtin:logback-log4j\"\nname = \"x\"\nwhitespace = true\nmax_columns = 2\n\n[[format]]\nname = \"Android logcat\"\nwhitespace = true\nmax_columns = 2\n\n[[format]]\nname = \"Android logcat\"\nwhitespace = true\nmax_columns = 3\n";
+        let mut f: Formats = toml::from_str(text).unwrap();
+        f.sanitize();
+        let names: Vec<_> = f.formats.iter().map(|f| f.name.as_str()).collect();
+        assert_eq!(names, ["Android logcat (2)", "Android logcat (3)"]);
+        assert!(
+            f.formats
+                .iter()
+                .all(|f| !f.id.is_empty() && !f.is_builtin())
+        );
+        assert_ne!(f.formats[0].id, f.formats[1].id);
+    }
+
+    #[test]
+    fn edit_duplicate_and_delete() {
+        let mut formats = Formats::default();
+        let id = formats.add(Format {
+            name: "pipes".into(),
+            separator: Some("|".into()),
+            max_columns: Some(3),
+            ..Format::default()
+        });
+        let mut f = formats.by_id(&id).unwrap();
+        f.name = "logback / log4j".into();
+        f.max_columns = Some(4);
+        assert!(formats.update(f));
+        let f = formats.by_id(&id).unwrap();
+        assert_eq!(
+            (f.name.as_str(), f.max_columns),
+            ("logback / log4j (2)", Some(4)),
+            "names stay unique"
+        );
+        let names = formats.names();
+        let taken: Vec<&str> = names.iter().map(String::as_str).collect();
+        let dup = f.duplicate(&taken);
+        assert_eq!(dup.name, "logback / log4j (2) (copy)");
+        let dup_id = formats.add(dup);
+        assert_ne!(dup_id, id);
+        formats.set_layout(Layout {
+            format: id.clone(),
+            columns: Vec::new(),
+        });
+        assert!(formats.remove(&id));
+        assert!(formats.layout(&id).is_none(), "its layout goes with it");
+        assert!(!formats.remove(&id));
+        assert!(formats.by_id(&dup_id).is_some());
+    }
+
+    #[test]
+    fn layouts_order_hide_and_reset() {
+        let mut formats = Formats::default();
+        let id = "builtin:logback-log4j";
+        let p = Parser::new(formats.by_id(id).unwrap()).unwrap();
+        let names = |cols: &[(usize, bool, Option<u16>)]| -> Vec<String> {
+            cols.iter()
+                .map(|&(k, hidden, _)| {
+                    let n = p.columns()[k].name.clone();
+                    if hidden { format!("({n})") } else { n }
+                })
+                .collect()
+        };
+        // The format's defaults: thread hidden.
+        assert_eq!(
+            names(&Layout::apply(formats.layout(id), &p)),
+            ["time", "(thread)", "level", "logger", "message"]
+        );
+        formats.set_layout(Layout {
+            format: id.into(),
+            columns: vec![
+                LayoutColumn {
+                    name: "level".into(),
+                    width: Some(7),
+                    ..LayoutColumn::default()
+                },
+                LayoutColumn {
+                    name: "thread".into(),
+                    ..LayoutColumn::default()
+                },
+                LayoutColumn {
+                    name: "logger".into(),
+                    hidden: true,
+                    ..LayoutColumn::default()
+                },
+                LayoutColumn {
+                    name: "gone".into(),
+                    ..LayoutColumn::default()
+                },
+            ],
+        });
+        let cols = Layout::apply(formats.layout(id), &p);
+        assert_eq!(
+            names(&cols),
+            ["level", "thread", "(logger)", "time", "message"]
+        );
+        assert_eq!(cols[0].2, Some(7));
+        formats.reset_layout(id);
+        assert!(formats.layout(id).is_none());
+        // Never all hidden.
+        let all_hidden = Layout {
+            format: id.into(),
+            columns: p
+                .columns()
+                .iter()
+                .map(|c| LayoutColumn {
+                    name: c.name.clone(),
+                    hidden: true,
+                    width: None,
+                })
+                .collect(),
+        };
+        let cols = Layout::apply(Some(&all_hidden), &p);
+        assert_eq!(cols.iter().filter(|c| !c.1).count(), 1);
+    }
+
+    #[test]
+    fn export_and_import() {
+        let formats = Formats::default();
+        let logback = formats.by_id("builtin:logback-log4j").unwrap();
+        let text = export_text(std::slice::from_ref(&logback));
+        assert!(!text.contains("builtin:"), "{text}");
+        let back = import_text(&text).unwrap();
+        assert_eq!(back.len(), 1);
+        assert_eq!(
+            back[0],
+            Format {
+                id: String::new(),
+                ..logback
+            }
+        );
+        let mut formats = formats;
+        let id = formats.add(back.into_iter().next().unwrap());
+        assert_eq!(formats.by_id(&id).unwrap().name, "logback / log4j (2)");
+        assert!(import_text("not toml [").is_err());
     }
 }
