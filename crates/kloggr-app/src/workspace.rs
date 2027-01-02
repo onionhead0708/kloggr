@@ -424,6 +424,7 @@ pub fn shortcuts() -> Vec<Shortcut> {
             context: None,
             keys: vec![format!("secondary-{}", index + 1)],
             action: Box::new(ActivateTab { index }),
+            menu_first: false,
         });
     }
     out

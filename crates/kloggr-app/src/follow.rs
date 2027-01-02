@@ -68,7 +68,9 @@ pub fn shortcuts() -> Vec<Shortcut> {
             None,
             &["f5", "secondary-r"],
             Reload,
-        ),
+        )
+        // View > Reload shows F5 (#207).
+        .menu_shows_first(),
         Shortcut::new(
             "mainwindow.stop",
             msg!("Stop file loading"),

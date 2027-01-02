@@ -37,6 +37,8 @@ pub struct Shortcut {
     pub context: Option<&'static str>,
     pub keys: Vec<String>,
     pub action: Box<dyn Action>,
+    /// Menus show the first key, not the last (see [`Shortcut::menu_shows_first`]).
+    pub menu_first: bool,
 }
 
 impl Shortcut {
@@ -53,7 +55,17 @@ impl Shortcut {
             context,
             keys: keys.iter().map(|k| (*k).to_owned()).collect(),
             action: Box::new(action),
+            menu_first: false,
         }
+    }
+
+    /// Menus show the first key of this shortcut (F5 for Reload, #207).
+    /// GPUI's menus show the binding with the highest precedence, the last
+    /// one bound, so the keys are bound in reverse order. Without it, a
+    /// menu shows the last key (F10 for Follow file).
+    pub fn menu_shows_first(mut self) -> Self {
+        self.menu_first = true;
+        self
     }
 
     /// The keys in effect, given the user's changes.
@@ -111,11 +123,14 @@ impl Shortcut {
             .collect()
     }
 
-    /// Bindings of `keys` to the action.
+    /// Bindings of `keys` to the action, the key menus show last.
     fn bindings(&self, keys: &[String]) -> Vec<KeyBinding> {
-        keys.iter()
-            .flat_map(|k| self.binding(k, self.action.boxed_clone()))
-            .collect()
+        let bind = |k: &String| self.binding(k, self.action.boxed_clone());
+        if self.menu_first {
+            keys.iter().rev().flat_map(bind).collect()
+        } else {
+            keys.iter().flat_map(bind).collect()
+        }
     }
 }
 
@@ -276,8 +291,9 @@ pub fn keys_text(ids: &[&str], cx: &App) -> Option<String> {
     }))
 }
 
-/// The first key in effect for the shortcut `id` (the one its menu shows),
-/// where a text has room for only one.
+/// The first key in effect for the shortcut `id`, where a text has room
+/// for only one. Menus show the last key, unless the shortcut is
+/// [`Shortcut::menu_shows_first`] (Reload).
 pub fn first_key_text(id: &str, cx: &App) -> Option<String> {
     let overrides = &crate::preferences::Preferences::get(cx).shortcuts;
     overrides
@@ -367,6 +383,55 @@ fn bind(bindings: Vec<KeyBinding>, cx: &mut App) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The key a menu item of `action` shows: the binding with the highest
+    /// precedence, the last one bound.
+    fn menu_key(bindings: Vec<KeyBinding>, action: &dyn Action) -> Option<String> {
+        let keymap = gpui::Keymap::new(bindings);
+        let last = keymap.bindings_for_action(action).last()?;
+        Some(
+            last.keystrokes()
+                .iter()
+                .map(|k| k.inner().unparse())
+                .collect::<Vec<_>>()
+                .join(" "),
+        )
+    }
+
+    /// View > Reload shows F5, as the guide and klogg say, and Ctrl+R still
+    /// reloads (#207); with keys of the user's, it shows their first.
+    #[test]
+    fn reload_menu_shows_f5() {
+        let reload = crate::follow::Reload;
+        assert_eq!(
+            menu_key(default_bindings(all()), &reload).as_deref(),
+            Some("f5")
+        );
+        let keys: Vec<String> = default_bindings(all())
+            .iter()
+            .filter(|b| b.action().partial_eq(&reload))
+            .map(|b| b.keystrokes()[0].inner().unparse())
+            .collect();
+        let ctrl_r = Keystroke::parse("secondary-r").unwrap().unparse();
+        assert!(
+            keys.contains(&"f5".to_owned()) && keys.contains(&ctrl_r),
+            "{keys:?}"
+        );
+        let s = all()
+            .into_iter()
+            .find(|s| s.id == "mainwindow.reload")
+            .unwrap();
+        let mine = vec!["ctrl-shift-r".to_owned(), "f6".to_owned()];
+        assert_eq!(
+            menu_key(s.bindings(&mine), &reload).as_deref(),
+            Some("ctrl-shift-r")
+        );
+        // Others keep GPUI's order: Follow file shows F10.
+        assert_eq!(
+            menu_key(default_bindings(all()), &crate::follow::ToggleFollow).as_deref(),
+            Some("f10")
+        );
+    }
 
     /// Every shortcut a text names (`keys_text`, `with_keys`,
     /// `first_key_text` in the sources) exists: a wrong id shows no key.
