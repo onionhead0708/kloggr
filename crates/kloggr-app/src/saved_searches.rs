@@ -79,6 +79,8 @@ pub fn edit_history(window: &mut Window, cx: &mut App) {
         dialog
             .title(tr!("Search history"))
             .w(px(560.))
+            // Enter adds a line.
+            .on_ok(|_, _, _| false)
             .child(
                 v_flex()
                     .gap_2()
@@ -105,10 +107,30 @@ pub fn save_as_filter(pattern: String, regex: bool, window: &mut Window, cx: &mu
         if first.replace(false) {
             name.focus_handle(cx).focus(window, cx);
         }
-        let (name, pattern) = (name.clone(), pattern.clone());
+        let save = {
+            let (name, pattern) = (name.clone(), pattern.clone());
+            std::rc::Rc::new(move |cx: &mut App| -> bool {
+                let name = name.read(cx).value().trim().to_owned();
+                if name.is_empty() {
+                    return false;
+                }
+                let filter = PredefinedFilter {
+                    name,
+                    pattern: pattern.clone(),
+                    regex,
+                    group: String::new(),
+                };
+                SavedSearches::update(cx, |s| s.filters.push(filter));
+                true
+            })
+        };
+        let on_enter = save.clone();
+        let name = name.clone();
         dialog
             .title(tr!("Save as predefined filter"))
             .w(px(480.))
+            // Enter saves, as OK does; without a name it does nothing.
+            .on_ok(move |_, _, cx| on_enter(cx))
             .child(
                 v_flex()
                     .gap_2()
@@ -120,17 +142,7 @@ pub fn save_as_filter(pattern: String, regex: bool, window: &mut Window, cx: &mu
                     .child(Input::new(&name)),
             )
             .footer(ok_cancel("save-filter", move |_, cx| {
-                let name = name.read(cx).value().trim().to_owned();
-                if name.is_empty() {
-                    return;
-                }
-                let filter = PredefinedFilter {
-                    name,
-                    pattern: pattern.clone(),
-                    regex,
-                    group: String::new(),
-                };
-                SavedSearches::update(cx, |s| s.filters.push(filter));
+                save(cx);
             }))
     });
 }

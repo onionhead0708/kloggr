@@ -140,7 +140,12 @@ pub fn build_prompt(
         detail: detail.map(|d| d.to_owned().into()),
         answers: answers.to_vec(),
         focus: cx.focus_handle(),
+        selected: 0,
     });
+    // Opened from a menu, the prompt loses the focus when the menu closes
+    // and gives it back: take it again after that (#191 review).
+    let focus = view.read(cx).focus.clone();
+    window.defer(cx, move |window, cx| window.focus(&focus, cx));
     handle.with_view(view, window, cx)
 }
 
@@ -152,6 +157,9 @@ pub struct ThemedPrompt {
     detail: Option<SharedString>,
     answers: Vec<PromptButton>,
     focus: FocusHandle,
+    /// The highlighted answer, which Enter picks: the default at first;
+    /// Tab and Shift+Tab move it along the buttons as shown.
+    selected: usize,
 }
 
 impl ThemedPrompt {
@@ -161,11 +169,29 @@ impl ThemedPrompt {
 
     fn key_down(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
         let m = &event.keystroke.modifiers;
-        if m.control || m.alt || m.platform || m.shift {
+        if m.control || m.alt || m.platform {
             return;
         }
-        match event.keystroke.key.as_str() {
-            "enter" if !self.answers.is_empty() => self.answer(0, cx),
+        let key = event.keystroke.key.as_str();
+        if key == "tab" && !self.answers.is_empty() {
+            let order = prompt_order(&self.answers);
+            let at = order.iter().position(|&i| i == self.selected).unwrap_or(0);
+            let n = order.len();
+            let next = if m.shift {
+                (at + n - 1) % n
+            } else {
+                (at + 1) % n
+            };
+            self.selected = order[next];
+            cx.notify();
+            cx.stop_propagation();
+            return;
+        }
+        if m.shift {
+            return;
+        }
+        match key {
+            "enter" if !self.answers.is_empty() => self.answer(self.selected, cx),
             "escape" => {
                 if let Some(i) = cancel_of(&self.answers) {
                     self.answer(i, cx);
@@ -204,7 +230,7 @@ impl Render for ThemedPrompt {
                 let button = Button::new(("prompt-answer", i))
                     .label(self.answers[i].label().clone())
                     .small()
-                    .when(i == 0, |b| b.primary())
+                    .when(i == self.selected, |b| b.primary())
                     .on_click(cx.listener(move |this, _, _, cx| this.answer(i, cx)));
                 div()
                     .debug_selector(move || format!("prompt-answer-{i}"))
@@ -224,7 +250,9 @@ impl Render for ThemedPrompt {
             .flex()
             .items_center()
             .justify_center()
-            // Clicks don't reach the window under the prompt.
+            // Clicks, the wheel and hovers don't reach the window under the
+            // prompt (a right click would open a menu and take the focus).
+            .occlude()
             .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(
                 v_flex()
@@ -332,5 +360,23 @@ mod tests {
         cx.simulate_keystrokes("enter");
         cx.run_until_parked();
         assert_eq!(answer.try_recv(), Ok(Some(0)));
+        // Tab moves along the buttons as shown, wrapping; Enter picks it.
+        let mut answer = ask(cx);
+        cx.run_until_parked();
+        cx.simulate_keystrokes("shift-tab");
+        cx.run_until_parked();
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert_eq!(answer.try_recv(), Ok(Some(1)), "Clear, left of the default");
+        let mut answer = ask(cx);
+        cx.run_until_parked();
+        cx.simulate_keystrokes("tab");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert_eq!(
+            answer.try_recv(),
+            Ok(Some(2)),
+            "from the right end to Cancel"
+        );
     }
 }

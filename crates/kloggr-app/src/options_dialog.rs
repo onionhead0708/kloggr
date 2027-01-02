@@ -22,7 +22,7 @@ use kloggr_core::encoding;
 use kloggr_core::highlight::Color;
 use kloggr_core::options::{AnsiMode, ControlChars, LogLevel, Options, Style, TextRendering};
 
-use crate::dialogs::Role;
+use crate::dialogs::{AlertButtons as _, Role};
 use crate::fonts::{self, FontList};
 use crate::highlighters::hsla;
 use crate::icons::Lucide;
@@ -632,7 +632,7 @@ impl OptionsEditor {
             alert
                 .title(tr!("Restore Default Shortcuts"))
                 .description(tr!("Do you want to restore default shortcuts?"))
-                .show_cancel(true)
+                .platform_buttons(tr!("OK"), Some(tr!("Cancel")))
                 .on_ok(move |_, _, cx| {
                     this.update(cx, |this, cx| this.restore_default_shortcuts(cx))
                         .ok();
@@ -1586,6 +1586,7 @@ impl Render for OptionsEditor {
                             .clone()
                             .map(|e| div().text_sm().text_color(danger).child(e)),
                     )
+                    .debug_selector(|| "options-footer".into())
                     .child(div().flex_1())
                     .children(crate::dialogs::ordered(vec![
                         (
@@ -1621,8 +1622,9 @@ impl Render for OptionsEditor {
     }
 }
 
-/// Opens the dialog (klogg: Tools > Options…).
-pub fn open(window: &mut Window, cx: &mut App) {
+/// Opens the dialog (klogg: Tools > Options…); returns its editor (for
+/// tests).
+pub fn open(window: &mut Window, cx: &mut App) -> Entity<OptionsEditor> {
     let editor = cx.new(|cx| OptionsEditor::new(window, cx));
     window
         .subscribe(&editor, cx, |_, _: &Close, window, cx| {
@@ -1632,11 +1634,12 @@ pub fn open(window: &mut Window, cx: &mut App) {
     crate::dialogs::open_editor(
         tr!("Options"),
         860.,
-        editor,
+        editor.clone(),
         |e, window, cx| e.update(cx, |e, cx| e.ok(window, cx)),
         window,
         cx,
     );
+    editor
 }
 
 /// The colours used while a colour option is unset, as the log views

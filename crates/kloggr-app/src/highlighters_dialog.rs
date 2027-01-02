@@ -1546,7 +1546,14 @@ pub fn open(window: &mut Window, cx: &mut App) {
         tr!("Highlighters"),
         900.,
         editor,
-        |e, _, cx| e.update(cx, |e, cx| e.ok(cx)),
+        |e, window, cx| {
+            // Enter in the Import from URL field imports (its own PressEnter).
+            let importing =
+                e.read(cx).url.as_ref().is_some_and(|u| {
+                    gpui::Focusable::focus_handle(u.read(cx), cx).is_focused(window)
+                });
+            !importing && e.update(cx, |e, cx| e.ok(cx))
+        },
         window,
         cx,
     );

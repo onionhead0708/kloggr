@@ -117,23 +117,27 @@ impl Render for ArchivePicker {
                 h_flex()
                     .justify_end()
                     .gap_2()
-                    .child(
-                        Button::new("archive-cancel")
-                            .label(tr!("Cancel"))
-                            .small()
-                            .on_click(|_, window, cx| window.close_dialog(cx)),
-                    )
-                    .child(
-                        Button::new("archive-open")
-                            .label(tr!("Open"))
-                            .small()
-                            .primary()
-                            .disabled(none)
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                cx.emit(Chosen(this.chosen()));
-                                window.close_dialog(cx);
-                            })),
-                    ),
+                    .children(crate::dialogs::ordered(vec![
+                        (
+                            crate::dialogs::Role::Cancel,
+                            Button::new("archive-cancel")
+                                .label(tr!("Cancel"))
+                                .small()
+                                .on_click(|_, window, cx| window.close_dialog(cx)),
+                        ),
+                        (
+                            crate::dialogs::Role::Ok,
+                            Button::new("archive-open")
+                                .label(tr!("Open"))
+                                .small()
+                                .primary()
+                                .disabled(none)
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    cx.emit(Chosen(this.chosen()));
+                                    window.close_dialog(cx);
+                                })),
+                        ),
+                    ])),
             )
     }
 }

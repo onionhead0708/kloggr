@@ -3558,9 +3558,9 @@ impl Render for Workspace {
                 }
                 this.update_menus(cx);
             }))
-            .on_action(
-                cx.listener(|_, _: &ShowOptions, window, cx| options_dialog::open(window, cx)),
-            )
+            .on_action(cx.listener(|_, _: &ShowOptions, window, cx| {
+                options_dialog::open(window, cx);
+            }))
             .on_action(
                 cx.listener(|_, _: &OpenScratchpad, _, cx| {
                     crate::scratchpad::show(cx, |_, _, _| {})
@@ -4767,34 +4767,58 @@ mod tests {
         assert_eq!(ws.read_with(cx, |ws, _| ws.tabs.len()), 0);
     }
 
-    /// Escape closes Help > About, as it closes the other dialogs (issue #90).
+    /// Tools > Options… opened from the menu answers Escape (Cancel) and
+    /// Enter (OK) (#182).
     #[gpui::test]
     fn options_dialog_answers_escape_and_enter(cx: &mut TestAppContext) {
         let fx = Fixture::new("options-keys");
         let (ws, cx) = workspace(cx, fx.config());
+        // Opens the dialog and turns the overview off in it.
         let open = |cx: &mut VisualTestContext| {
             // As from the Tools menu: the focus goes back after the action.
-            ws.update_in(cx, |ws, window, cx| {
-                options_dialog::open(window, cx);
+            let editor = ws.update_in(cx, |ws, window, cx| {
+                let editor = options_dialog::open(window, cx);
                 window.focus(&ws.focus, cx);
+                editor
             });
             cx.run_until_parked();
             assert!(cx.update(|window, cx| window.has_active_dialog(cx)));
+            editor.update(cx, |e, _| e.options_mut().view.overview = false);
         };
         let dialog_open =
             |cx: &mut VisualTestContext| cx.update(|window, cx| window.has_active_dialog(cx));
-        // Escape: closed, nothing applied (#182).
+        let overview =
+            |cx: &mut VisualTestContext| cx.update(|_, cx| Preferences::get(cx).view.overview);
+        assert!(overview(cx));
+        // Escape: closed, nothing applied.
         open(cx);
         cx.simulate_keystrokes("escape");
         cx.run_until_parked();
         assert!(!dialog_open(cx));
+        assert!(overview(cx));
         // Enter: OK (it applies, then closes).
         open(cx);
         cx.simulate_keystrokes("enter");
         cx.run_until_parked();
         assert!(!dialog_open(cx));
+        assert!(!overview(cx));
     }
 
+    /// The Options buttons stay in a small window: the tabs scroll (#182).
+    #[gpui::test]
+    fn options_footer_fits_a_small_window(cx: &mut TestAppContext) {
+        let fx = Fixture::new("options-small");
+        let (ws, cx) = workspace(cx, fx.config());
+        cx.simulate_resize(gpui::size(px(900.), px(480.)));
+        ws.update_in(cx, |_, window, cx| {
+            options_dialog::open(window, cx);
+        });
+        cx.run_until_parked();
+        let footer = cx.debug_bounds("options-footer").expect("drawn");
+        assert!(footer.bottom() <= px(480.), "{footer:?}");
+    }
+
+    /// Escape closes Help > About, as it closes the other dialogs (issue #90).
     #[gpui::test]
     fn escape_closes_about(cx: &mut TestAppContext) {
         let fx = Fixture::new("about");

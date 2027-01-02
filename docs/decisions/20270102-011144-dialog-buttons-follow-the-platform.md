@@ -17,15 +17,16 @@ default button.
   dialog takes the focus when it opens from a menu, so the keys reach it.
 - The Options window's height follows the window: its tabs scroll, and the
   buttons stay visible in a small window.
-- On Linux (and the BSDs) GPUI has no native alert and draws a plain unthemed
+- On Linux (and FreeBSD) GPUI has no native alert and draws a plain unthemed
   one. kloggr sets its own prompt (`cx.set_prompt_builder`) in the light or dark
-  style: the default answer is the rightmost, highlighted button, Cancel is at
+  style: the default answer is the rightmost, highlighted button (Tab and
+  Shift+Tab move the highlight), Cancel is at
   the left, Enter picks the default and Escape Cancel. macOS and Windows keep the
   system's alerts, which order their buttons themselves.
 - A prompt's Cancel button is marked as such (`PromptButton::cancel`), not found by
   its English text, so Escape and the system alerts also find it when the labels
-  are translated. Yes/No questions became verbs: Remove/Keep for a missing file,
-  Replace/Cancel for a session, Delete/Cancel for notes.
+  are translated. The Yes/No question about a missing file became Remove/Keep; the
+  session's Replace/Cancel and the notes' Delete/Cancel mark their Cancel.
 
 **Why:** users expect the order of their platform (klogg already follows it
 through Qt); a button in the wrong place is clicked by mistake. GPUI's
