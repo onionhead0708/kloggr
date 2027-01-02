@@ -1662,7 +1662,7 @@ impl LogView {
         let count = self.selection.line_count();
         if op != LineOp::ClearAll && count > MAX_COLOR_LINES {
             let text = tr!(
-                "At most {max} lines can be coloured at once.",
+                "At most {max} lines can be colored at once.",
                 max = MAX_COLOR_LINES
             );
             window.open_alert_dialog(cx, move |alert, _, _| {
@@ -2839,71 +2839,71 @@ impl LogView {
             .separator()
             .menu_with_disabled(tr!("Copy"), Box::new(Copy), nothing_selected)
             .menu_with_disabled(
-                tr!("Copy with line numbers"),
+                tr!("Copy with Line Numbers"),
                 Box::new(CopyWithLineNumbers),
                 nothing_selected,
             )
             .menu_with_disabled(
-                tr!("Send to scratchpad"),
+                tr!("Send to Scratchpad"),
                 Box::new(SendToScratchpad),
                 nothing_selected,
             )
             .menu_with_disabled(
-                tr!("Replace scratchpad"),
+                tr!("Replace Scratchpad"),
                 Box::new(ReplaceScratchpad),
                 nothing_selected,
             )
             .menu_with_disabled(
-                tr!("Open selection in new tab"),
+                tr!("Open Selection in New Tab"),
                 Box::new(OpenSelectionInTab),
                 nothing_selected,
             )
             .separator()
             .menu_with_disabled(
-                tr!("Find next"),
+                tr!("Find Next"),
                 Box::new(crate::quick_find::FindSelectionNext),
                 no_text,
             )
             .menu_with_disabled(
-                tr!("Find previous"),
+                tr!("Find Previous"),
                 Box::new(crate::quick_find::FindSelectionPrevious),
                 no_text,
             )
             .separator()
-            .menu_with_disabled(tr!("Replace search"), Box::new(ReplaceSearch), no_text)
-            .menu_with_disabled(tr!("Add to search"), Box::new(AddToSearch), no_text)
+            .menu_with_disabled(tr!("Replace Search"), Box::new(ReplaceSearch), no_text)
+            .menu_with_disabled(tr!("Add to Search"), Box::new(AddToSearch), no_text)
             .menu_with_disabled(
-                tr!("Exclude from search"),
+                tr!("Exclude from Search"),
                 Box::new(ExcludeFromSearch),
                 no_text,
             )
             .separator()
             // The less used items in submenus, to keep the menu short (#98).
-            .submenu(tr!("Search limits"), window, cx, move |menu, _, _| {
-                menu.menu(tr!("Set search start"), Box::new(SetSearchStart))
-                    .menu(tr!("Set search end"), Box::new(SetSearchEnd))
+            .submenu(tr!("Search Limits"), window, cx, move |menu, _, _| {
+                menu.menu(tr!("Set Search Start"), Box::new(SetSearchStart))
+                    .menu(tr!("Set Search End"), Box::new(SetSearchEnd))
                     .menu_with_disabled(
-                        tr!("Clear search limits"),
+                        tr!("Clear Search Limits"),
                         Box::new(ClearSearchLimits),
                         !limited,
                     )
             })
             // #56: a note on the selection.
-            .menu_with_disabled(tr!("Add note"), Box::new(AddNote), nothing_selected)
+            .menu_with_disabled(tr!("Add Note"), Box::new(AddNote), nothing_selected)
             // #61: the file from the selected line on.
             .menu_with_disabled(
-                tr!("Clear before this line"),
+                tr!("Clear Before This Line"),
                 Box::new(ClearBefore),
                 nothing_selected,
             )
             .submenu(tr!("Selection"), window, cx, move |menu, _, _| {
                 menu.menu_with_disabled(
-                    tr!("Set selection start"),
+                    tr!("Set Selection Start"),
                     Box::new(SetSelectionStart),
                     nothing_selected,
                 )
                 .menu_with_disabled(
-                    tr!("Set selection end"),
+                    tr!("Set Selection End"),
                     Box::new(SetSelectionEnd),
                     nothing_selected || !selection_started,
                 )
@@ -2912,9 +2912,9 @@ impl LogView {
             // (#147).
             .when(!filtered, |menu| {
                 menu.submenu(tr!("Save"), window, cx, move |menu, _, _| {
-                    menu.menu(tr!("Save to file…"), Box::new(SaveToFile))
+                    menu.menu(tr!("Save to File…"), Box::new(SaveToFile))
                         .menu_with_disabled(
-                            tr!("Save selected to file…"),
+                            tr!("Save Selected to File…"),
                             Box::new(SaveSelectedToFile),
                             nothing_selected,
                         )
@@ -2922,17 +2922,17 @@ impl LogView {
             })
             .separator()
             .menu_with_check_and_disabled(
-                tr!("Freeze columns"),
+                tr!("Freeze Columns"),
                 frozen,
                 Box::new(ToggleFreezeColumns),
                 wrapping,
             )
             .menu(
-                tr!("Save splitter position"),
+                tr!("Save Splitter Position"),
                 Box::new(SaveSplitterPosition),
             )
             .separator()
-            .submenu(tr!("Color labels"), window, cx, move |menu, _, _| {
+            .submenu(tr!("Color Labels"), window, cx, move |menu, _, _| {
                 let mut menu = menu
                     .menu_with_check_and_disabled(
                         tr!("None"),
@@ -2950,9 +2950,9 @@ impl LogView {
                     );
                 }
                 menu.separator()
-                    .menu(tr!("Clear all"), Box::new(ClearColorLabels))
+                    .menu(tr!("Clear All"), Box::new(ClearColorLabels))
             })
-            .submenu(tr!("Color lines"), window, cx, move |menu, _, _| {
+            .submenu(tr!("Color Lines"), window, cx, move |menu, _, _| {
                 let mut menu = menu;
                 for (color, style) in line_styles.iter().enumerate() {
                     menu = menu.menu_with_check_and_disabled(
@@ -2963,21 +2963,24 @@ impl LogView {
                     );
                 }
                 menu.menu_with_disabled(
-                    tr!("Next color"),
+                    tr!("Next Color"),
                     Box::new(NextColorLine),
                     nothing_selected,
                 )
                 .separator()
                 .menu_with_disabled(
-                    tr!("Clear selected"),
+                    tr!("Clear Selected"),
                     Box::new(ClearColorLines),
                     nothing_selected,
                 )
-                .menu(tr!("Clear all"), Box::new(ClearAllColorLines))
+                .menu(tr!("Clear All"), Box::new(ClearAllColorLines))
             })
-            .submenu(tr!("Highlighters"), window, cx, move |menu, window, cx| {
-                Self::highlighters_menu(weak.clone(), menu, window, cx)
-            })
+            .submenu(
+                tr!("Highlighter Sets"),
+                window,
+                cx,
+                move |menu, window, cx| Self::highlighters_menu(weak.clone(), menu, window, cx),
+            )
     }
 }
 

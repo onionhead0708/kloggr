@@ -334,7 +334,7 @@ impl Highlighters {
                 MenuItem::action(name, ToggleHighlighterSet { id }).checked(on)
             }),
         );
-        Menu::new(tr!("Highlighters")).items(items)
+        Menu::new(tr!("Highlighter Sets")).items(items)
     }
 
     /// The styles of Color Lines.

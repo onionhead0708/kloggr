@@ -323,96 +323,103 @@ impl Crawler {
                 )
             };
         let use_default = popup.use_default;
+        // Under the toggle, its right edge at the toggle's; anchored, so it
+        // is as high as its fields and buttons (it reached down over the
+        // status bar, #187) and stays in the window.
         Some(
-            gpui::deferred(
-                v_flex()
-                    .id("records-popup")
-                    .debug_selector(|| "records-popup".into())
-                    .absolute()
-                    .top_full()
-                    .right_0()
-                    .mt_1()
-                    .p_3()
-                    .gap_2()
-                    .bg(bg)
-                    .border_1()
-                    .border_color(border)
-                    .rounded_md()
-                    .shadow_md()
-                    .occlude()
-                    .on_mouse_down_out(cx.listener(|this, e: &gpui::MouseDownEvent, _, cx| {
-                        this.press_outside_records_popup(e.position, cx)
-                    }))
-                    .on_key_down(cx.listener(|this, e: &KeyDownEvent, _, cx| {
-                        if e.keystroke.key == "escape" {
-                            cx.stop_propagation();
-                            this.close_records_popup(cx);
-                        }
-                    }))
-                    .child(field(
-                        tr!("Record starts with (regex)"),
-                        &popup.start,
-                        error == Some(PopupError::Start),
-                        320.,
-                    ))
-                    .child(field(
-                        tr!("Longest record (lines)"),
-                        &popup.lines,
-                        error == Some(PopupError::Lines),
-                        120.,
-                    ))
-                    .when_some(error, |d, error| {
-                        d.child(div().text_xs().text_color(muted).child(match error {
-                            PopupError::Start => tr!("Not a valid regular expression"),
-                            PopupError::Lines => tr!(
-                                "A number from {min} to {max}",
-                                min = RECORD_LINES.start(),
-                                max = RECORD_LINES.end(),
-                            ),
-                        }))
-                    })
-                    .child(
-                        Checkbox::new("records-default")
-                            .label(tr!("Use as default"))
-                            .checked(use_default)
-                            .small()
-                            .on_click(cx.listener(|this, on: &bool, _, cx| {
-                                if let Some(p) = &mut this.records_popup {
-                                    p.use_default = *on;
-                                }
-                                cx.notify();
-                            })),
-                    )
-                    .child(
-                        h_flex()
-                            .justify_end()
+            div().absolute().top_full().right_0().child(
+                gpui::deferred(
+                    gpui::anchored().anchor(gpui::Anchor::TopRight).child(
+                        v_flex()
+                            .id("records-popup")
+                            .debug_selector(|| "records-popup".into())
+                            .mt_1()
+                            .p_3()
                             .gap_2()
-                            .children(crate::dialogs::ordered(vec![
-                                (
-                                    crate::dialogs::Role::Cancel,
-                                    Button::new("records-cancel")
-                                        .label(tr!("Cancel"))
-                                        .small()
-                                        .outline()
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.close_records_popup(cx)
-                                        })),
-                                ),
-                                (
-                                    crate::dialogs::Role::Ok,
-                                    Button::new("records-show")
-                                        .label(tr!("Show records"))
-                                        .small()
-                                        .primary()
-                                        .disabled(error.is_some())
-                                        .on_click(cx.listener(|this, _, window, cx| {
-                                            this.show_records(window, cx)
-                                        })),
-                                ),
-                            ])),
+                            .bg(bg)
+                            .border_1()
+                            .border_color(border)
+                            .rounded_md()
+                            .shadow_md()
+                            .occlude()
+                            .on_mouse_down_out(cx.listener(
+                                |this, e: &gpui::MouseDownEvent, _, cx| {
+                                    this.press_outside_records_popup(e.position, cx)
+                                },
+                            ))
+                            .on_key_down(cx.listener(|this, e: &KeyDownEvent, _, cx| {
+                                if e.keystroke.key == "escape" {
+                                    cx.stop_propagation();
+                                    this.close_records_popup(cx);
+                                }
+                            }))
+                            .child(field(
+                                tr!("Record start (regex)"),
+                                &popup.start,
+                                error == Some(PopupError::Start),
+                                320.,
+                            ))
+                            .child(field(
+                                tr!("Longest record (lines)"),
+                                &popup.lines,
+                                error == Some(PopupError::Lines),
+                                120.,
+                            ))
+                            .when_some(error, |d, error| {
+                                d.child(div().text_xs().text_color(muted).child(match error {
+                                    PopupError::Start => tr!("Not a valid regular expression"),
+                                    PopupError::Lines => tr!(
+                                        "A number from {min} to {max}",
+                                        min = RECORD_LINES.start(),
+                                        max = RECORD_LINES.end(),
+                                    ),
+                                }))
+                            })
+                            .child(
+                                Checkbox::new("records-default")
+                                    .label(tr!("Use as default"))
+                                    .checked(use_default)
+                                    .small()
+                                    .on_click(cx.listener(|this, on: &bool, _, cx| {
+                                        if let Some(p) = &mut this.records_popup {
+                                            p.use_default = *on;
+                                        }
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(
+                                h_flex()
+                                    .debug_selector(|| "records-buttons".into())
+                                    .justify_end()
+                                    .gap_2()
+                                    .children(crate::dialogs::ordered(vec![
+                                        (
+                                            crate::dialogs::Role::Cancel,
+                                            Button::new("records-cancel")
+                                                .label(tr!("Cancel"))
+                                                .small()
+                                                .outline()
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    this.close_records_popup(cx)
+                                                })),
+                                        ),
+                                        (
+                                            crate::dialogs::Role::Ok,
+                                            Button::new("records-show")
+                                                .label(tr!("Show records"))
+                                                .small()
+                                                .primary()
+                                                .disabled(error.is_some())
+                                                .on_click(cx.listener(|this, _, window, cx| {
+                                                    this.show_records(window, cx)
+                                                })),
+                                        ),
+                                    ])),
+                            ),
                     ),
-            )
-            .with_priority(1),
+                )
+                .with_priority(1),
+            ),
         )
     }
 }
