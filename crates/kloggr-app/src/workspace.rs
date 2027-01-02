@@ -738,13 +738,10 @@ impl Workspace {
             this.release_captures(cx);
             this.extract_cancel.store(true, Ordering::Relaxed);
             this.download_cancel.store(true, Ordering::Relaxed);
-            // On Windows the files still mapped can't go: the next start
-            // removes them (#188).
-            if let Err(e) = std::fs::remove_dir_all(Self::temp_root())
-                && e.kind() != std::io::ErrorKind::NotFound
-            {
-                tracing::debug!("temporary folder kept: {e}");
-            }
+            // The lock goes last: on Windows the files still mapped can't
+            // go, and the folder keeps its lock file, free once kloggr has
+            // ended, for the next start to remove (#188).
+            kloggr_core::temp_root::remove(&Self::temp_root());
             async {}
         })
         .detach();
@@ -2451,7 +2448,7 @@ impl Workspace {
                 name: self.session.tab_name(&path).map(str::to_owned),
                 color_labels: c.color_labels.clone(),
                 notes,
-                view: c.view_state(),
+                view: c.view_state(cx),
                 path,
             }
         };
@@ -3357,8 +3354,6 @@ impl Workspace {
     }
 }
 
-/// The text of the key that runs `action` where the focus is, as the
-/// Shortcuts tab shows it ("Ctrl+O", "Cmd+O"…).
 /// A tab's text. The current tab's is semibold (issue #99); the weight is set
 /// on the text alone, so the tab's context menu keeps the normal weight
 /// (#183), and every tab keeps the semibold width, so that the tabs don't
@@ -3385,6 +3380,8 @@ fn tab_text_element(text: String, active: bool) -> impl IntoElement {
         )
 }
 
+/// The text of the key that runs `action` where the focus is, as the
+/// Shortcuts tab shows it ("Ctrl+O", "Cmd+O"…).
 fn key_text(action: &dyn gpui::Action, window: &Window) -> Option<String> {
     let binding = window.highest_precedence_binding_for_action(action)?;
     let keys: Vec<String> = binding
@@ -5350,7 +5347,24 @@ mod tests {
             c.color_label(crate::log_view::LabelOp::Set(2), "a 4", cx);
             c.set_whole_records(true, cx);
             c.context = (1, 2);
+            c.apply_context(cx);
         });
+        first.update_in(cx, |c, window, cx| {
+            c.set_search_text("a.log 2", window, cx);
+            c.start_search(window, cx);
+        });
+        cx.run_until_parked();
+        first.update_in(cx, |c, window, cx| {
+            c.set_show_exclude(true, window, cx);
+            c.keep_results = true;
+        });
+        let rows = |c: &Entity<Crawler>, cx: &mut VisualTestContext| {
+            c.read_with(cx, |c, cx| c.filtered.read(cx).shown_lines(cx))
+        };
+        assert_eq!(rows(&first, cx), [1, 2, 3, 4], "the match and its context");
+        let main = first.read_with(cx, |c, _| c.main.clone());
+        main.update(cx, |v, cx| v.show_line(3, cx));
+        let position = main.read_with(cx, |v, cx| v.position(cx));
         note(&first, 2, "saved note", cx);
         let second = crawler(&ws, 1, cx);
         second.update(cx, |c, cx| c.toggle_marks_for_test(0, cx));
@@ -5386,7 +5400,15 @@ mod tests {
             assert!(c.whole_records);
             assert_eq!(c.context, (1, 2));
             assert_eq!(c.context_after.read(cx).value(), "2");
+            assert!(c.keep_results && c.show_exclude);
         });
+        // The results with their context, the current line and the scroll.
+        cx.run_until_parked();
+        assert_eq!(rows(&moved, cx), [1, 2, 3, 4]);
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        let moved_main = moved.read_with(cx, |c, _| c.main.clone());
+        assert_eq!(moved_main.read_with(cx, |v, cx| v.position(cx)), position);
         assert_eq!(
             moved.read_with(cx, |c, _| c.color_labels.label_of("a 4")),
             Some(2)

@@ -1994,11 +1994,15 @@ impl Crawler {
 
     /// What the tab shows that isn't saved with the file: whole records and
     /// the context lines, kept when the tab moves to another window (#185).
-    pub(crate) fn view_state(&self) -> ViewState {
+    pub(crate) fn view_state(&self, cx: &gpui::App) -> ViewState {
         ViewState {
             whole_records: self.whole_records,
             record_values: self.record_values.clone(),
             context: self.context,
+            keep_results: self.keep_results,
+            show_exclude: self.show_exclude,
+            main: self.main.read(cx).position(cx),
+            filtered: self.filtered.read(cx).position(cx),
         }
     }
 
@@ -2019,7 +2023,14 @@ impl Crawler {
         self.context = state.context;
         self.record_values = state.record_values;
         self.whole_records = state.whole_records;
+        self.keep_results = state.keep_results;
+        if state.show_exclude != self.show_exclude {
+            self.set_show_exclude(state.show_exclude, window, cx);
+        }
         self.apply_context(cx);
+        self.main.update(cx, |v, cx| v.set_position(state.main, cx));
+        self.filtered
+            .update(cx, |v, cx| v.set_position(state.filtered, cx));
         cx.notify();
     }
 
@@ -2547,6 +2558,10 @@ pub(crate) struct ViewState {
     whole_records: bool,
     record_values: Option<crate::records_toggle::Chosen>,
     context: (usize, usize),
+    keep_results: bool,
+    show_exclude: bool,
+    main: crate::log_view::ViewPosition,
+    filtered: crate::log_view::ViewPosition,
 }
 
 fn matches_text(n: usize) -> String {
@@ -3665,9 +3680,6 @@ mod tests {
         assert_eq!(info(&crawler, cx).text, shown);
     }
 
-    /// Hide matching lines (#10): the main view leaves them out, the
-    /// search skips them unless Search hidden lines, Ctrl+H shows them
-    /// all, new lines are checked, and the session keeps the pattern.
     /// #189: with whole records, a record leaves out its hidden lines, in
     /// the results and in the count.
     #[gpui::test]
@@ -3707,6 +3719,9 @@ mod tests {
         assert_eq!(rows(cx), [0, 1, 2, 3]);
     }
 
+    /// Hide matching lines (#10): the main view leaves them out, the
+    /// search skips them unless Search hidden lines, Ctrl+H shows them
+    /// all, new lines are checked, and the session keeps the pattern.
     #[gpui::test]
     fn hide_matching_lines(cx: &mut TestAppContext) {
         let log = TempLog::new("hide", 12);
