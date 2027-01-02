@@ -19,6 +19,8 @@ arch=$(uname -m)
 bin=target/release/kloggr
 out=target/package
 [[ -x $bin ]] || { echo "missing $bin: build it first" >&2; exit 1; }
+notices=target/THIRD-PARTY-LICENSES
+scripts/third-party-licenses.sh "$notices"
 
 rm -rf "$out"
 mkdir -p "$out"
@@ -31,6 +33,7 @@ install_tree() {
     install -Dm644 packaging/icon/kloggr.svg "$prefix/share/icons/hicolor/scalable/apps/kloggr.svg"
     install -Dm644 packaging/linux/kloggr.png "$prefix/share/icons/hicolor/256x256/apps/kloggr.png"
     install -Dm644 LICENSE "$prefix/share/doc/kloggr/LICENSE"
+    install -Dm644 "$notices" "$prefix/share/doc/kloggr/THIRD-PARTY-LICENSES"
 }
 
 # --- tarball ---------------------------------------------------------------
@@ -55,6 +58,8 @@ Files: *
 License: GPL-3.0-or-later
  On Debian systems, the full text of the GNU General Public License
  version 3 can be found in /usr/share/common-licenses/GPL-3.
+Comment: kloggr is linked with Rust crates under their own licences; they
+ and their texts are listed in /usr/share/doc/kloggr/THIRD-PARTY-LICENSES.
 EOF
 
     # Linked libraries, with versions when dpkg-shlibdeps is there.

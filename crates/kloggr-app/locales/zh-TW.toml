@@ -541,6 +541,7 @@ name = "繁體中文 (draft)"
 "The clipboard has no highlighter set to paste" = "剪貼簿中沒有可貼上的醒目提示規則集"  # new
 "The clipboard has no highlighters to paste" = "剪貼簿中沒有可貼上的醒目提示規則"  # new
 "The clipboard holds no text" = "剪貼簿中沒有文字"  # new
+"The libraries it is built with keep their own licences: they are listed, with their texts, in the THIRD-PARTY-LICENSES file next to kloggr's LICENSE." = "本程式使用的程式庫各自保留其授權條款：它們及其授權條款文字列在 kloggr 的 LICENSE 旁邊的 THIRD-PARTY-LICENSES 檔案中。"  # new
 "The open file can't be saved over itself." = "不能用已開啟的檔案覆蓋其自身。"  # new
 "The options and shortcuts are always replaced." = "選項和快捷鍵總是會被取代。"  # new
 "The search also finds matches on hidden lines; opening one shows its line" = "搜尋也會找到隱藏的行中的符合項目；開啟其中一個會顯示該行"  # new
