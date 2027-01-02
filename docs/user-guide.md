@@ -779,17 +779,21 @@ next to the search bar:
 
 ```
  Format: [Auto: logback / log4j ▾]  [Columns ▾]  [Reset]  [search bar   ]
-        time                     level  logger                 message
+ 258 of 5216 rows · 1 filter · Clear Filters             [ ] Fold stack traces
+        time                     level ⏷ logger                message
+        [Filter              ]  [ERROR|INFO] [Filter      ]  [Filter        ]
    1202 2026-12-30 10:02:11.120  INFO   c.e.api.OrderController GET /api/orders 200 12ms
    1203 2026-12-30 10:02:11.502  ERROR  c.e.db.Pool            Timeout after 30000 ms
    1204 java.lang.IllegalStateException: pool exhausted
    1205     at c.e.db.Pool.take(Pool.java:88)
 ```
 
-![Table mode: the sample log in time, level and message columns, with quick find's "timeout" highlighted in a cell and a stack trace across the columns](screenshots/table-mode.png)
+![Table mode: the sample log in time, level and message columns, the search "ERROR|WARN" keeping 408 of 19,600 rows, the filter boxes under the header, a stack trace across the columns under its row, and quick find's "timeout" highlighted in a cell](screenshots/table-mode.png)
 
 - **Lines that don't split**, such as a stack trace, belong to the row
-  above and are drawn whole, across the columns.
+  above and are drawn whole, across the columns. **Fold stack traces**, at
+  the right of the strip, shows each row's first line only, with "+3 lines"
+  at its right; the lines come back when it is off.
 - **Format ▾** chooses another format, or **Auto**. **Manage Formats…**
   opens the Table Formats dialog (below).
 - **Columns ▾** shows or hides columns. **Table Columns…** (also in the
@@ -797,22 +801,70 @@ next to the search bar:
   format's own columns.
 - In the header, drag a column's right edge to change its width, and
   double-click the edge to fit it to the values. Drag a column name to move
-  the column. Right-click the header to hide a column, fit its width, edit
-  its format or reset the columns.
+  the column. Right-click the header to sort, list the column's values,
+  hide a column, fit its width, edit its format or reset the columns.
 - The columns, their order and widths are kept per format, for every file
   in that format. Table mode and the format chosen are kept per file in the
   session.
 - Table mode has no results view or Export result. The search bar moves
-  into the strip, but **Search** is greyed there for now: a search in
-  table mode will filter the rows, with filters on the columns, in a
-  coming version. Your search is kept and runs again when you turn table
-  mode off. Quick find (Ctrl+F), marks, highlighters and notes work on the
-  table as on the lines. Selecting and copying give the original lines,
-  in the file's order.
+  into the strip, and a search **keeps the rows** with a match in any of
+  their lines (a stack trace line too), together with the column filters
+  below. Clearing the search box (its ×) shows every row again. Quick find
+  (Ctrl+F) goes from match to match, and marks, highlighters and notes work
+  on the table as on the lines. When you turn table mode off, the results
+  view has your search's matches. Selecting and copying give the original
+  lines, in the table's order.
 - The time column stays in place when it comes first, as the line
   numbers do; **Frozen Columns** keeps whichever column is first. Text wrap
   is off in table mode.
 - A format chosen for a file that was deleted since goes back to Auto.
+
+### Filters and sorting
+
+Under the header, each column has a **filter box**. What you type applies
+after a short pause (or at once with Enter), and only the rows that pass
+every filter and the search are shown:
+
+| Type in a text column | Keeps the rows whose cell |
+|---|---|
+| `order` | contains "order" |
+| `=ERROR` | is exactly "ERROR" |
+| `!health` | doesn't contain "health" |
+| `ERROR\|WARN` | contains either (`=ERROR\|=WARN`: is either) |
+| `/time.?out/` | matches the regular expression |
+
+Number columns also take `>500`, `<=10`, `500..2000` and `=200`; time
+columns take `>=10:05`, `10:05..10:10` or a full date and time (a time
+with no date compares the time of day; `10:05` covers the whole minute).
+Match case follows the search bar's **Aa**. A filter that can't be used
+has a red border, with the reason in its tooltip, and is left out.
+
+- **Values…** in the header's right-click menu lists the column's values
+  with how many rows have them (up to 500 values, from the first million
+  lines): tick the ones to keep.
+- **Show Filter Row** in the same menu hides or shows the filter boxes;
+  the filters stay.
+- The line above the table says what is shown: "258 of 5216 rows · 2
+  filters · Clear Filters".
+
+**Click a column's name** to sort by it: ascending, then descending, then
+back to the file's order. The header shows ▲ or ▼, and ⏷ on a filtered
+column. Empty cells and values that can't be read as the column's type go
+last either way; rows with the same value keep the file's order; text
+sorts by its bytes, with capitals first.
+
+- The **time column** switches between **Newest first** and the file's
+  order (Oldest first), at once on any file: it reads the rows backwards.
+- Another column's sort reads the whole file once, with its progress in
+  the strip (**View > Stop**, Esc, ends it). Up to
+  **100,000** rows it sorts them all; past that it shows the top 100,000
+  ("Top 100,000 of 2,351,022 rows by ms ↓"). Change the number in
+  **Tools > Options > View > Sort up to** (1,000 to 10,000,000).
+- **File Order**, in the strip or the menu, goes back to the file's
+  order.
+- While the file is followed, new rows are filtered and sorted into place.
+
+The filters, the sort and the fold are kept per file in the session.
 
 kloggr comes with formats for logback and log4j, Python's logging, Android
 logcat, HTTP access logs, syslog and journalctl, and lines starting with

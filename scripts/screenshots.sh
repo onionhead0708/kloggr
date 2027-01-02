@@ -98,9 +98,9 @@ sleep 1.5
 shot highlighters.png 900x580+152+76
 xdotool key Escape
 
-# Table mode (#53): the sample log split into columns, around a stack
-# trace, with quick find's matches highlighted in the cells; then the Table
-# Formats dialog on its format.
+# Table mode (#53): the sample log split into columns, filtered by the
+# last search (ERROR|WARN), around a stack trace, with quick find's matches
+# highlighted in the cells; then the Table Formats dialog on its format.
 xdotool mousemove 600 200 click 1
 xdotool key ctrl+shift+t
 sleep 1.5
