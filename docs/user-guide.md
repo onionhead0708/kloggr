@@ -772,10 +772,11 @@ a file says "earlier lines not shown" instead (see Showing part of a file).
 **View > Table Mode** (**Ctrl+Shift+T**, Cmd+Shift+T on macOS) shows the
 main view as a table: each line's time, level, logger and message in
 columns under a header. kloggr picks the format from the file's lines (or
-from a format's file patterns), and the strip above the table says which:
+from a format's file patterns), and the strip above the table says which,
+next to the search bar:
 
 ```
- Format: [Auto: logback / log4j ▾]  [Columns ▾]  [Reset]
+ Format: [Auto: logback / log4j ▾]  [Columns ▾]  [Reset]  [search bar   ]
         time                     level  logger                 message
    1202 2026-12-30 10:02:11.120  INFO   c.e.api.OrderController GET /api/orders 200 12ms
    1203 2026-12-30 10:02:11.502  ERROR  c.e.db.Pool            Timeout after 30000 ms
@@ -799,15 +800,17 @@ from a format's file patterns), and the strip above the table says which:
 - The columns, their order and widths are kept per format, for every file
   in that format. Table mode and the format chosen are kept per file in the
   session.
-- Table mode has no results view or Export result, and its search bar is
-  off for now: a
-  search there will filter the rows, with filters on the columns, in a
+- Table mode has no results view or Export result. The search bar moves
+  into the strip, but **Search** is greyed there for now: a search in
+  table mode will filter the rows, with filters on the columns, in a
   coming version. Your search is kept and runs again when you turn table
   mode off. Quick find (Ctrl+F), marks, highlighters and notes work on the
   table as on the lines. Selecting and copying give the original lines,
   in the file's order.
-- Frozen columns keep the first table column in place; text wrap is off in
-  table mode.
+- The time column stays in place when it comes first, as the line
+  numbers do; **Frozen Columns** keeps whichever column is first. Text wrap
+  is off in table mode.
+- A format chosen for a file that was deleted since goes back to Auto.
 
 kloggr comes with formats for logback and log4j, Python's logging, Android
 logcat, HTTP access logs, syslog and journalctl, and lines starting with

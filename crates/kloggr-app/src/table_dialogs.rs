@@ -53,6 +53,8 @@ pub struct ColumnsEditor {
     crawler: Entity<Crawler>,
     format: String,
     rows: Vec<ColumnRow>,
+    /// The table has the format's own columns: nothing to reset.
+    default_layout: bool,
 }
 
 impl EventEmitter<Close> for ColumnsEditor {}
@@ -61,9 +63,11 @@ impl ColumnsEditor {
     fn new(crawler: Entity<Crawler>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let mut rows = Vec::new();
         let mut format = String::new();
+        let mut default_layout = true;
         let main = crawler.read(cx).main_view().clone();
         if let Some(t) = main.read(cx).table() {
             format = t.format().name.clone();
+            default_layout = t.is_default_layout();
             let names: Vec<String> = t.names().iter().map(|n| (*n).to_owned()).collect();
             let items: Vec<(usize, bool, Option<usize>, usize)> = t
                 .order()
@@ -91,11 +95,29 @@ impl ColumnsEditor {
             crawler,
             format,
             rows,
+            default_layout,
         }
     }
 
+    /// Whether row `i`'s width is neither empty (fitted) nor a number of
+    /// characters.
+    fn bad_width(&self, i: usize, cx: &App) -> bool {
+        let text = self.rows[i].width.read(cx).value().trim().to_owned();
+        !text.is_empty() && text.parse::<usize>().ok().is_none_or(|w| w == 0)
+    }
+
+    /// The last shown row: it runs to the end of the line, so it has no
+    /// width.
+    fn last_shown(&self) -> Option<usize> {
+        self.rows.iter().rposition(|r| r.shown)
+    }
+
     /// OK: the order, the shown columns and the widths, kept for the format.
+    /// Refused while a width isn't a number.
     pub fn ok(&mut self, cx: &mut Context<Self>) -> bool {
+        if (0..self.rows.len()).any(|i| self.bad_width(i, cx)) {
+            return false;
+        }
         let order: Vec<(usize, bool)> = self.rows.iter().map(|r| (r.field, !r.shown)).collect();
         let widths: Vec<(usize, Option<usize>)> = self
             .rows
@@ -140,9 +162,16 @@ impl ColumnsEditor {
 
 impl Render for ColumnsEditor {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let (border, muted) = (cx.theme().border, cx.theme().muted_foreground);
+        let (border, muted, danger) = (
+            cx.theme().border,
+            cx.theme().muted_foreground,
+            cx.theme().danger,
+        );
         let n = self.rows.len();
         let shown = self.rows.iter().filter(|r| r.shown).count();
+        let last_shown = self.last_shown();
+        let bad: Vec<bool> = (0..n).map(|i| self.bad_width(i, cx)).collect();
+        let any_bad = bad.contains(&true);
         let rows = self.rows.iter().enumerate().map(|(i, row)| {
             let id = |what: &str| SharedString::from(format!("column-{what}-{i}"));
             h_flex()
@@ -159,7 +188,19 @@ impl Render for ColumnsEditor {
                         })),
                 )
                 .child(div().flex_1().text_sm().truncate().child(row.name.clone()))
-                .child(div().w(px(110.)).child(Input::new(&row.width).small()))
+                .child(div().w(px(110.)).map(|d| {
+                    if Some(i) == last_shown {
+                        // The last column runs to the end of the line.
+                        d.text_sm().text_color(muted).child(tr!("rest of the line"))
+                    } else {
+                        let input = Input::new(&row.width).small();
+                        d.child(if bad[i] {
+                            input.focus_bordered(false).border_color(danger)
+                        } else {
+                            input
+                        })
+                    }
+                }))
                 .child(
                     Button::new(id("up"))
                         .icon(Lucide::ArrowUp)
@@ -222,6 +263,14 @@ impl Render for ColumnsEditor {
                             .children(rows),
                     ),
             )
+            .when(any_bad, |d| {
+                d.child(
+                    div()
+                        .text_sm()
+                        .text_color(danger)
+                        .child(tr!("A width is a number of characters, or empty to fit.")),
+                )
+            })
             .child(
                 h_flex()
                     .gap_2()
@@ -229,6 +278,7 @@ impl Render for ColumnsEditor {
                         Button::new("columns-reset")
                             .label(tr!("Reset to the Format's Columns"))
                             .small()
+                            .disabled(self.default_layout)
                             .on_click(cx.listener(|this, _, _, cx| this.reset(cx))),
                     )
                     .child(div().flex_1())
@@ -246,6 +296,7 @@ impl Render for ColumnsEditor {
                                 .label(tr!("OK"))
                                 .small()
                                 .primary()
+                                .disabled(any_bad)
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.ok(cx);
                                 })),
@@ -838,7 +889,12 @@ impl FormatsEditor {
         for f in formats.formats.clone() {
             formats.update(f);
         }
-        TableFormats::update(cx, move |f| *f = formats);
+        // Only the formats: a column layout changed in a tab while the
+        // dialog was open stays. Layouts of deleted formats go.
+        TableFormats::update(cx, move |f| {
+            f.formats = formats.formats;
+            f.sanitize();
+        });
         cx.emit(Close);
         false
     }
@@ -1631,6 +1687,27 @@ mod tests {
             .find(|f| f.id == "builtin:logback-log4j")
             .unwrap();
         assert_eq!(saved.formats[0].pattern, original.pattern);
+    }
+
+    /// OK saves the formats only: a column layout changed in a tab while
+    /// the dialog was open stays.
+    #[gpui::test]
+    fn ok_keeps_layouts_changed_meanwhile(cx: &mut TestAppContext) {
+        let (editor, cx) = open(Some("builtin:logback-log4j".into()), cx);
+        cx.update(|window, cx| editor.update(cx, |e, cx| e.duplicate(window, cx)));
+        let layout = format::Layout {
+            format: "builtin:logback-log4j".into(),
+            columns: vec![format::LayoutColumn {
+                name: "level".into(),
+                width: Some(11),
+                ..Default::default()
+            }],
+        };
+        cx.update(|_, cx| TableFormats::update(cx, |f| f.set_layout(layout.clone())));
+        cx.update(|_, cx| editor.update(cx, |e, cx| e.ok(cx)));
+        let saved = cx.update(|_, cx| TableFormats::formats(cx));
+        assert_eq!(saved.formats.len(), 1, "the copy is saved");
+        assert_eq!(saved.layout("builtin:logback-log4j"), Some(&layout));
     }
 
     /// OK does nothing while a format has an error, such as a regex

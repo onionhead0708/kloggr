@@ -159,6 +159,13 @@ impl SettingsBundle {
             tracing::warn!("settings bundle: highlighters in an unknown format, skipped");
             bundle.highlighters = None;
         }
+        if bundle.formats.as_ref().is_some_and(|f| !f.known_version()) {
+            tracing::warn!("settings bundle: table formats in an unknown format, skipped");
+            bundle.formats = None;
+        }
+        if let Some(f) = &mut bundle.formats {
+            f.sanitize();
+        }
         if let Some(o) = &mut bundle.options {
             o.sanitize();
         }
@@ -502,8 +509,23 @@ mod tests {
             &searches,
             &theirs,
         );
-        let bundle = SettingsBundle::parse(&bundle.to_toml().unwrap()).unwrap();
+        let text = bundle.to_toml().unwrap();
+        let bundle = SettingsBundle::parse(&text).unwrap();
         assert_eq!(bundle.formats.as_ref(), Some(&theirs));
+        // A newer kloggr's formats are skipped; a format posing as a
+        // built-in one is dropped, as on load.
+        let mut newer = bundle.clone();
+        newer.formats.as_mut().unwrap().version = crate::format::FORMATS_VERSION + 1;
+        let parsed = SettingsBundle::parse(&newer.to_toml().unwrap()).unwrap();
+        assert!(parsed.formats.is_none() && parsed.options.is_some());
+        let mut posing = bundle.clone();
+        posing.formats.as_mut().unwrap().formats.push(Format {
+            id: "builtin:logback-log4j".into(),
+            name: "Fake".into(),
+            ..Format::default()
+        });
+        let parsed = SettingsBundle::parse(&posing.to_toml().unwrap()).unwrap();
+        assert_eq!(parsed.formats.as_ref(), Some(&theirs));
 
         let mut mine = Formats::default();
         mine.set_layout(layout("builtin:logback-log4j", 12));

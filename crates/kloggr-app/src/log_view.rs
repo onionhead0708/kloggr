@@ -3737,7 +3737,18 @@ impl Element for LogElement {
                     view.viewport.reset_max_cols_keeping_left();
                 }
                 let starts = table_rows::column_starts(&table_columns);
-                let frozen = if view.freeze.enabled && table_columns.len() > 1 {
+                // The time column stays in place when it comes first (#53,
+                // the owner: "the gutter plus the first column"); Frozen
+                // columns keeps whichever column is first.
+                let time_first = table_columns.first().is_some_and(|c| {
+                    view.table.as_ref().is_some_and(|t| {
+                        t.parser()
+                            .columns()
+                            .get(c.field)
+                            .is_some_and(|c| c.kind == kloggr_core::format::Kind::Time)
+                    })
+                });
+                let frozen = if (view.freeze.enabled || time_first) && table_columns.len() > 1 {
                     starts[1]
                 } else {
                     0

@@ -267,6 +267,12 @@ impl Crawler {
                     view.update(cx, |v, cx| v.update_log(log, cx));
                 }
                 self.grow_hidden(cx);
+                // Table mode with no format found yet (an empty file that is
+                // followed, a session restored while it grows): the new
+                // lines may have one (#53).
+                if self.is_table_mode() && self.main.read(cx).table().is_none() {
+                    self.apply_table(cx);
+                }
                 self.refresh_search(cx);
                 self.update_notes(cx);
                 self.check_watches(cx);
@@ -413,6 +419,10 @@ impl Crawler {
         self.show_color_lines(cx);
         self.log = Some(log.clone());
         self.apply_context(cx);
+        // New content: its format is found again (#53).
+        if self.is_table_mode() {
+            self.apply_table(cx);
+        }
         self.current_line = 0;
         self.searched = None;
         // klogg: `loadingFinishedHandler` clears the search limits (Clear

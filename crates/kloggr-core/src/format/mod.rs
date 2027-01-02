@@ -728,10 +728,16 @@ impl Formats {
         settings::save_toml(self, dir, FORMATS_FILE)
     }
 
+    /// Whether this kloggr reads formats of this version.
+    pub fn known_version(&self) -> bool {
+        self.version <= FORMATS_VERSION
+    }
+
     /// Drops user formats posing as built-in ones, gives formats without
     /// an id one, and renames formats whose name is taken (by a built-in
-    /// format or an earlier one) with " (2)", " (3)", ….
-    fn sanitize(&mut self) {
+    /// format or an earlier one) with " (2)", " (3)", …; keeps one layout
+    /// per format. Done on load, and on formats from a settings bundle.
+    pub fn sanitize(&mut self) {
         self.version = FORMATS_VERSION;
         self.formats.retain(|f| !f.is_builtin());
         let mut taken: Vec<String> = builtin().into_iter().map(|b| b.name).collect();
@@ -936,10 +942,22 @@ pub fn export_text(formats: &[Format]) -> String {
     toml::to_string_pretty(&shared).expect("formats as TOML")
 }
 
+/// Why [`import_text`] found no formats.
+#[derive(Debug, thiserror::Error)]
+pub enum ImportError {
+    #[error("not a formats file: {0}")]
+    Parse(#[from] toml::de::Error),
+    #[error("made by a newer kloggr (formats version {0})")]
+    NewerVersion(u32),
+}
+
 /// The formats in `text` (from [`export_text`], or a `formats.toml`), each
-/// to be added with [`Formats::add`].
-pub fn import_text(text: &str) -> Result<Vec<Format>, toml::de::Error> {
+/// to be added with [`Formats::add`]. Text from a newer kloggr is refused.
+pub fn import_text(text: &str) -> Result<Vec<Format>, ImportError> {
     let f: Formats = toml::from_str(text)?;
+    if f.version > FORMATS_VERSION {
+        return Err(ImportError::NewerVersion(f.version));
+    }
     Ok(f.formats)
 }
 
@@ -1757,5 +1775,14 @@ format = "builtin:logback-log4j"
         let id = formats.add(back.into_iter().next().unwrap());
         assert_eq!(formats.by_id(&id).unwrap().name, "logback / log4j (2)");
         assert!(import_text("not toml [").is_err());
+        let newer = format!(
+            "version = {}\n{}",
+            FORMATS_VERSION + 1,
+            text.replace("version = 1\n", "")
+        );
+        assert!(
+            matches!(import_text(&newer), Err(ImportError::NewerVersion(_))),
+            "{newer}"
+        );
     }
 }

@@ -886,6 +886,16 @@ impl Crawler {
     /// The table's format, columns and widths, from the file and the saved
     /// formats (#53).
     pub(crate) fn apply_table(&mut self, cx: &mut Context<Self>) {
+        // A format chosen in the session that is gone (deleted, or broken):
+        // Auto, and the Format menu says so.
+        if let Some(t) = self.table.as_mut()
+            && let Some(id) = &t.format
+        {
+            let parsers = crate::table::TableFormats::parsers(cx);
+            if !parsers.iter().any(|p| p.format().id == *id) {
+                t.format = None;
+            }
+        }
         let state = match (&self.table, &self.log) {
             (Some(t), Some(log)) => {
                 let parsers = crate::table::TableFormats::parsers(cx);
@@ -2470,34 +2480,37 @@ impl Crawler {
             // and Follow (in klogg's toolbar).
             .when(!table_mode, |bar| {
                 bar.child(
-                    Button::new("visibility")
-                        .label(crate::i18n::tr(visibility.label()))
-                        .tooltip(tr!("Lines shown below (v / shift-v)"))
-                        .small()
-                        .outline()
-                        // As wide as the longest label, so the buttons after it
-                        // don't move when it changes (klogg's combo box).
-                        .w(visibility_width)
-                        .dropdown_caret(true)
-                        .dropdown_menu(move |menu, _, _| {
-                            // Actions go to the filtered view, the pane they change;
-                            // the menu shows their 1/2/3 shortcuts.
-                            let item = |menu: PopupMenu, v: Visibility, action: Box<dyn Action>| {
-                                menu.menu_with_check(
-                                    crate::i18n::tr(v.label()),
-                                    v == visibility,
-                                    action,
-                                )
-                            };
-                            let menu = menu.action_context(filtered_focus.clone());
-                            let menu = item(
-                                menu,
-                                Visibility::MarksAndMatches,
-                                Box::new(ShowMarksAndMatches),
-                            );
-                            let menu = item(menu, Visibility::Marks, Box::new(ShowMarks));
-                            item(menu, Visibility::Matches, Box::new(ShowMatches))
-                        }),
+                    div().debug_selector(|| "search-bar-lines".into()).child(
+                        Button::new("visibility")
+                            .label(crate::i18n::tr(visibility.label()))
+                            .tooltip(tr!("Lines shown below (v / shift-v)"))
+                            .small()
+                            .outline()
+                            // As wide as the longest label, so the buttons after it
+                            // don't move when it changes (klogg's combo box).
+                            .w(visibility_width)
+                            .dropdown_caret(true)
+                            .dropdown_menu(move |menu, _, _| {
+                                // Actions go to the filtered view, the pane they change;
+                                // the menu shows their 1/2/3 shortcuts.
+                                let item =
+                                    |menu: PopupMenu, v: Visibility, action: Box<dyn Action>| {
+                                        menu.menu_with_check(
+                                            crate::i18n::tr(v.label()),
+                                            v == visibility,
+                                            action,
+                                        )
+                                    };
+                                let menu = menu.action_context(filtered_focus.clone());
+                                let menu = item(
+                                    menu,
+                                    Visibility::MarksAndMatches,
+                                    Box::new(ShowMarksAndMatches),
+                                );
+                                let menu = item(menu, Visibility::Marks, Box::new(ShowMarks));
+                                item(menu, Visibility::Matches, Box::new(ShowMatches))
+                            }),
+                    ),
                 )
             })
             // Table mode (#53): no results view, so none of its choices.
@@ -2615,20 +2628,22 @@ impl Crawler {
             .child(action_button)
             .when(!table_mode, |bar| {
                 bar.child(
-                    option(
-                        "keep-results",
-                        Lucide::Pin.into(),
-                        crate::shortcuts::with_keys(
-                            tr!("Keep these results and show the next search in a new tab"),
-                            "crawler.enable_keep_results",
-                            cx,
-                        ),
-                        self.keep_results,
-                    )
-                    .on_click(cx.listener(|this, on: &bool, _, cx| {
-                        this.keep_results = *on;
-                        cx.notify();
-                    })),
+                    div().debug_selector(|| "search-bar-results".into()).child(
+                        option(
+                            "keep-results",
+                            Lucide::Pin.into(),
+                            crate::shortcuts::with_keys(
+                                tr!("Keep these results and show the next search in a new tab"),
+                                "crawler.enable_keep_results",
+                                cx,
+                            ),
+                            self.keep_results,
+                        )
+                        .on_click(cx.listener(|this, on: &bool, _, cx| {
+                            this.keep_results = *on;
+                            cx.notify();
+                        })),
+                    ),
                 )
             })
             .child(
@@ -3031,6 +3046,7 @@ impl Render for Crawler {
         let border = theme.border;
         let bottom = (!self.is_table_mode()).then(|| {
             div()
+                .debug_selector(|| "results-panel".into())
                 .size_full()
                 .flex()
                 .flex_col()
@@ -5735,6 +5751,9 @@ java.lang.IllegalStateException: boom
             cx.run_until_parked();
         };
         assert_eq!(names(cx), ["time", "level", "logger", "message"]);
+        // The time column comes first: it is frozen.
+        let time_cols = width(cx, "time") + kloggr_core::format::table::GAP;
+        assert_eq!(main.read_with(cx, |v, _| v.viewport().frozen()), time_cols);
         let (cols, y) = header(cx);
         assert!(y > px(0.) && cols.len() == 4, "{cols:?}");
 
@@ -5769,6 +5788,8 @@ java.lang.IllegalStateException: boom
         drag(cx, target, y);
         release(cx, target, y);
         assert_eq!(names(cx), ["logger", "time", "level", "message"]);
+        // The time column was frozen while first; now nothing is.
+        assert_eq!(main.read_with(cx, |v, _| v.viewport().frozen()), 0);
 
         // The right-click menu opens on the header.
         let (cols, _) = header(cx);
@@ -5781,6 +5802,113 @@ java.lang.IllegalStateException: boom
         });
         cx.run_until_parked();
         assert_eq!(main.read_with(cx, |v, _| v.header_menus_for_test()), 1);
+    }
+
+    /// A table with no format (the file had no lines to go by) finds one
+    /// when lines are appended.
+    #[gpui::test]
+    fn table_format_found_when_the_file_grows(cx: &mut TestAppContext) {
+        let log = TempLog::with_text("table-grow", "starting\n");
+        let (crawler, cx) = crawler(cx, &log);
+        cx.update(|_, cx| crate::table::TableFormats::init(None, cx));
+        crawler.update(cx, |c, cx| c.set_table_mode(true, cx));
+        cx.run_until_parked();
+        let format = |crawler: &Entity<Crawler>, cx: &mut VisualTestContext| {
+            crawler.read_with(cx, |c, cx| {
+                c.main.read(cx).table().map(|t| t.format().id.clone())
+            })
+        };
+        assert_eq!(format(&crawler, cx), None);
+        append(&log, &LOGBACK.repeat(4));
+        file_changed(&crawler, cx);
+        assert!(line_count(&crawler, cx) > 1);
+        assert_eq!(
+            format(&crawler, cx).as_deref(),
+            Some("builtin:logback-log4j")
+        );
+    }
+
+    /// Table mode: Ctrl+Shift+T (Cmd+Shift+T on macOS), as typed; no
+    /// results view or results tabs, and the search bar's results controls
+    /// gone; a click gives the line's column, not the table's.
+    #[gpui::test]
+    fn table_mode_by_key_and_what_it_shows(cx: &mut TestAppContext) {
+        use gpui::{Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, point};
+        let log = TempLog::with_text("table-key", LOGBACK);
+        let (crawler, cx) = crawler(cx, &log);
+        cx.update(|_, cx| {
+            crate::table::TableFormats::init(None, cx);
+            cx.bind_keys(crate::shortcuts::default_bindings(crate::shortcuts::all()));
+        });
+        assert!(cx.debug_bounds("results-panel").is_some());
+        assert!(cx.debug_bounds("search-bar-lines").is_some());
+        assert!(cx.debug_bounds("search-bar-results").is_some());
+        cx.simulate_keystrokes("secondary-shift-t");
+        cx.run_until_parked();
+        assert!(crawler.read_with(cx, |c, _| c.is_table_mode()));
+        assert!(cx.debug_bounds("results-panel").is_none());
+        assert!(cx.debug_bounds("search-bar-lines").is_none());
+        assert!(cx.debug_bounds("search-bar-results").is_none());
+
+        // A click on the first character of the message cell: the line's
+        // column of that character.
+        let main = crawler.read_with(cx, |c, _| c.main.clone());
+        let (cols, y) = main.read_with(cx, |v, _| v.header_for_test());
+        let char_w = main.read_with(cx, |v, _| v.char_width_for_test());
+        let message = cols.last().unwrap().1 + char_w * 0.5;
+        let row_y = y + char_w * 4.;
+        for event in [true, false] {
+            if event {
+                cx.simulate_event(MouseDownEvent {
+                    button: MouseButton::Left,
+                    position: point(message, row_y),
+                    modifiers: Modifiers::none(),
+                    click_count: 1,
+                    first_mouse: false,
+                });
+            } else {
+                cx.simulate_event(MouseUpEvent {
+                    button: MouseButton::Left,
+                    position: point(message, row_y),
+                    modifiers: Modifiers::none(),
+                    click_count: 1,
+                });
+            }
+        }
+        cx.run_until_parked();
+        // The second row ("failed" comes later on its line than "started"
+        // on the first: the cells line them up).
+        let second = LOGBACK.lines().nth(1).unwrap();
+        let column = second.find("failed").unwrap() + 1;
+        let status = cx.update(|_, cx| main.read(cx).position_status(cx));
+        assert_eq!(status, Some(format!("Line 2, column {column}")));
+
+        cx.simulate_keystrokes("secondary-shift-t");
+        cx.run_until_parked();
+        assert!(!crawler.read_with(cx, |c, _| c.is_table_mode()));
+        assert!(cx.debug_bounds("results-panel").is_some());
+    }
+
+    /// A session's chosen format that was deleted since: Auto.
+    #[gpui::test]
+    fn a_deleted_format_falls_back_to_auto(cx: &mut TestAppContext) {
+        let log = TempLog::with_text("table-gone", LOGBACK);
+        let (crawler, cx) = crawler(cx, &log);
+        cx.update(|_, cx| crate::table::TableFormats::init(None, cx));
+        crawler.update(cx, |c, cx| {
+            c.table = Some(Default::default());
+            if let Some(t) = c.table.as_mut() {
+                t.format = Some("gone-id".into());
+            }
+            c.apply_table(cx);
+        });
+        cx.run_until_parked();
+        crawler.read_with(cx, |c, cx| {
+            assert_eq!(c.table.as_ref().unwrap().format, None, "Auto");
+            let t = c.main.read(cx).table().unwrap();
+            assert_eq!(t.format().id, "builtin:logback-log4j");
+            assert!(!t.chosen);
+        });
     }
 
     /// Table mode (#53): the hidden results view never has the focus, so
