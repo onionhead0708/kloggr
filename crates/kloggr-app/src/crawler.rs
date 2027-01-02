@@ -1153,6 +1153,7 @@ impl Crawler {
         self.watch_this_file = !context.watch_paused;
         self.set_saved_hide(context.hide, cx);
         self.table = context.table;
+        self.apply_table(cx);
         self.set_highlighter_sets(context.highlighter_sets, cx);
         self.color_lines =
             ColorLines::from_pairs(context.color_lines.iter().map(|c| (c.line, c.color)));
@@ -3288,6 +3289,15 @@ mod tests {
         }
     }
 
+    impl TempLog {
+        fn with_text(name: &str, text: &str) -> Self {
+            let path =
+                std::env::temp_dir().join(format!("kloggr-crawler-{}-{name}", std::process::id()));
+            std::fs::write(&path, text).unwrap();
+            Self(path)
+        }
+    }
+
     impl Drop for TempLog {
         fn drop(&mut self) {
             let _ = std::fs::remove_file(&self.0);
@@ -5412,6 +5422,100 @@ mod tests {
         assert_eq!(
             cx.update(|_, cx| SavedSearches::get(cx).history),
             ["ERROR", r"a\.b"]
+        );
+    }
+
+    const LOGBACK: &str = "\
+2027-01-02 09:58:00.158 [main] INFO  c.e.Api - started
+2027-01-02 09:58:00.392 [worker-1] ERROR c.e.Orders - failed
+java.lang.IllegalStateException: boom
+\tat c.e.Orders.place(Orders.java:88)
+2027-01-02 09:58:01.000 [main] WARN  c.e.Api - slow
+";
+
+    /// Table mode (#53): picks the format, draws the table, and off again
+    /// gives the lines back; the strip shows only in table mode.
+    #[gpui::test]
+    fn table_mode_on_and_off(cx: &mut TestAppContext) {
+        let log = TempLog::with_text("table-on", LOGBACK);
+        let (crawler, cx) = crawler(cx, &log);
+        cx.update(|_, cx| crate::table::TableFormats::init(None, cx));
+        crawler.update(cx, |c, cx| c.set_table_mode(true, cx));
+        cx.run_until_parked();
+        crawler.read_with(cx, |c, cx| {
+            assert!(c.is_table_mode());
+            let t = c.main.read(cx).table().expect("a table");
+            assert_eq!(t.format().id, "builtin:logback-log4j");
+            assert!(!t.chosen, "Auto");
+            let names: Vec<_> = t.columns().iter().map(|c| t.names()[c.field]).collect();
+            assert_eq!(
+                names,
+                ["time", "level", "logger", "message"],
+                "thread hidden"
+            );
+        });
+        assert!(cx.debug_bounds("table-strip").is_some());
+        // Select All and copy: the original lines, not the cells.
+        let copied = crawler.update(cx, |c, cx| {
+            c.main.update(cx, |v, cx| {
+                v.select_all(cx);
+                v.selected_text_for_test(cx)
+            })
+        });
+        assert_eq!(copied.as_deref(), Some(LOGBACK.trim_end()));
+        crawler.update(cx, |c, cx| c.set_table_mode(false, cx));
+        cx.run_until_parked();
+        crawler.read_with(cx, |c, cx| assert!(c.main.read(cx).table().is_none()));
+        assert!(cx.debug_bounds("table-strip").is_none());
+    }
+
+    /// The session keeps table mode and the chosen format; a hidden column
+    /// is kept for the format, and Reset drops it.
+    #[gpui::test]
+    fn table_mode_is_kept(cx: &mut TestAppContext) {
+        let log = TempLog::with_text("table-kept", LOGBACK);
+        let (crawler, cx) = crawler(cx, &log);
+        cx.update(|_, cx| crate::table::TableFormats::init(None, cx));
+        crawler.update(cx, |c, cx| {
+            c.set_table_mode(true, cx);
+            c.set_table_format(Some("builtin:logback-log4j".into()), cx);
+        });
+        let context = crawler.read_with(cx, |c, cx| c.context(cx));
+        assert_eq!(
+            context.table.as_ref().and_then(|t| t.format.as_deref()),
+            Some("builtin:logback-log4j")
+        );
+        crawler.update(cx, |c, cx| {
+            c.set_table_mode(false, cx);
+            c.set_context(context, cx);
+        });
+        cx.run_until_parked();
+        crawler.read_with(cx, |c, cx| {
+            let t = c.main.read(cx).table().expect("restored");
+            assert!(t.chosen);
+        });
+        // Hide "level" (field 2): kept for the format.
+        crawler.update(cx, |c, cx| c.set_column_hidden(2, true, cx));
+        cx.run_until_parked();
+        let layout =
+            cx.update(|_, cx| crate::table::TableFormats::layout(cx, "builtin:logback-log4j"));
+        let level = layout
+            .unwrap()
+            .columns
+            .into_iter()
+            .find(|c| c.name == "level");
+        assert!(level.unwrap().hidden);
+        crawler.read_with(cx, |c, cx| {
+            assert!(!c.main.read(cx).table().unwrap().is_default_layout())
+        });
+        crawler.update(cx, |c, cx| c.reset_table_layout(cx));
+        cx.run_until_parked();
+        crawler.read_with(cx, |c, cx| {
+            assert!(c.main.read(cx).table().unwrap().is_default_layout())
+        });
+        assert!(
+            cx.update(|_, cx| crate::table::TableFormats::layout(cx, "builtin:logback-log4j"))
+                .is_none()
         );
     }
 }

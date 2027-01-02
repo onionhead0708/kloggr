@@ -435,3 +435,58 @@ impl TableState {
 fn text_columns(s: &str) -> usize {
     kloggr_core::text::columns(s)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn state(name: &str) -> (TableState, std::path::PathBuf) {
+        let path = std::env::temp_dir().join(format!("kloggr-table-{}-{name}", std::process::id()));
+        std::fs::write(
+            &path,
+            "2027-01-02 09:58:00.158 [main] INFO  c.e.Api - started\n\
+             2027-01-02 09:58:00.392 [worker-1] ERROR c.e.Orders - failed\n",
+        )
+        .unwrap();
+        let log = LogFile::open(&path).unwrap();
+        let (parsers, _) = Formats::default().parsers();
+        let parsers: Arc<[Parser]> = parsers.into();
+        let i = choose(&parsers, &log, None).unwrap();
+        (TableState::new(parsers, i, None, &log), path)
+    }
+
+    fn shown(t: &TableState) -> Vec<&str> {
+        t.columns().iter().map(|c| t.names()[c.field]).collect()
+    }
+
+    /// Hiding, moving and widening columns make a layout that a new
+    /// table reads back; the last shown column can't be hidden.
+    #[test]
+    fn columns_and_layout() {
+        let (mut t, path) = state("columns");
+        assert_eq!(t.format().id, "builtin:logback-log4j");
+        assert!(t.is_default_layout());
+        assert_eq!(shown(&t), ["time", "level", "logger", "message"]);
+        // Widths fit the values: the time is 23 characters.
+        assert_eq!(t.width(0), 23);
+        assert!(t.set_hidden(1, false));
+        assert!(t.move_column(4, Some(0)));
+        t.set_width(2, 9);
+        assert_eq!(shown(&t), ["message", "time", "thread", "level", "logger"]);
+        assert!(!t.is_default_layout());
+        let layout = t.layout();
+        assert_eq!(layout.columns[3].width, Some(9));
+
+        let log = LogFile::open(&path).unwrap();
+        let again = TableState::new(t.parsers.clone(), t.index, Some(&layout), &log);
+        assert_eq!(shown(&again), shown(&t));
+        assert_eq!(again.manual_width(2), Some(9));
+
+        for k in [0, 1, 2, 3] {
+            assert!(t.set_hidden(k, true));
+        }
+        assert!(!t.set_hidden(4, true), "the last shown column stays");
+        assert_eq!(shown(&t), ["message"]);
+        std::fs::remove_file(&path).ok();
+    }
+}

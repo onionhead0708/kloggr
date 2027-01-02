@@ -34,7 +34,7 @@ pub const GUIDE: &str = include_str!("../../../docs/user-guide.md");
 /// guide writes it (relative to `docs/`) and its PNG bytes (see
 /// [`shown_guide`]). Taken with
 /// `scripts/screenshots.sh`.
-pub const SCREENSHOTS: [(&str, &[u8]); 4] = [
+pub const SCREENSHOTS: [(&str, &[u8]); 6] = [
     (
         "screenshots/main-window.png",
         include_bytes!("../../../docs/screenshots/main-window.png"),
@@ -46,6 +46,14 @@ pub const SCREENSHOTS: [(&str, &[u8]); 4] = [
     (
         "screenshots/highlighters.png",
         include_bytes!("../../../docs/screenshots/highlighters.png"),
+    ),
+    (
+        "screenshots/table-mode.png",
+        include_bytes!("../../../docs/screenshots/table-mode.png"),
+    ),
+    (
+        "screenshots/table-formats.png",
+        include_bytes!("../../../docs/screenshots/table-formats.png"),
     ),
     (
         "screenshots/dark-style.png",

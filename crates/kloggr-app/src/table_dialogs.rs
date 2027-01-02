@@ -347,9 +347,10 @@ impl FormatsEditor {
             cx.new(|cx| InputState::new(window, cx).placeholder(placeholder))
         };
         let name = input(tr!("Name"), window, cx);
-        let files = input(tr!("**/app*.log, **/logs/*.txt"), window, cx);
+        // Examples, not translated.
+        let files = input("**/app*.log, **/logs/*.txt".into(), window, cx);
         let pattern = input(
-            tr!("(?P<time>\\S+ \\S+) (?P<level>\\w+) (?P<message>.*)"),
+            r"(?P<time>\S+ \S+) (?P<level>\w+) (?P<message>.*)".into(),
             window,
             cx,
         );
@@ -857,7 +858,8 @@ fn file_stem(name: &str) -> String {
 /// the first time value each time column can't read.
 struct Preview {
     names: Vec<String>,
-    rows: Vec<Option<Vec<String>>>,
+    /// Each line, with its cells if it splits.
+    rows: Vec<(String, Option<Vec<String>>)>,
     split: usize,
     total: usize,
     bad_times: Vec<(String, String)>,
@@ -887,12 +889,13 @@ fn preview(f: &Format, lines: &[String]) -> Result<Preview, String> {
             }
         }
         if rows.len() < PREVIEW_ROWS {
-            rows.push(ok.then(|| {
+            let cells = ok.then(|| {
                 fields
                     .iter()
                     .map(|r| r.clone().map_or(String::new(), |r| line[r].to_owned()))
                     .collect()
-            }));
+            });
+            rows.push((line.clone(), cells));
         }
     }
     Ok(Preview {
@@ -1246,20 +1249,44 @@ impl FormatsEditor {
         });
         let preview_el = match &preview {
             Ok(p) => {
-                let cell = |t: String| div().w(px(120.)).flex_none().truncate().child(t);
+                // Each column as wide as its values (at most 32
+                // characters), the last one taking the rest.
+                let widths: Vec<usize> = (0..p.names.len())
+                    .map(|k| {
+                        p.rows
+                            .iter()
+                            .filter_map(|(_, c)| c.as_ref()?.get(k))
+                            .chain(p.names.get(k))
+                            .map(|t| kloggr_core::text::columns(t))
+                            .max()
+                            .unwrap_or(0)
+                            .clamp(4, 32)
+                    })
+                    .collect();
+                let n = widths.len();
+                let cell = move |k: usize, t: String| {
+                    let d = div().truncate().child(t);
+                    if k + 1 == n {
+                        d.flex_1().min_w_0()
+                    } else {
+                        // About 7 px a character at the preview's size.
+                        d.w(px(widths[k] as f32 * 7.2 + 4.)).flex_none()
+                    }
+                };
                 let header = h_flex()
-                    .gap_2()
+                    .gap_3()
                     .text_color(muted)
-                    .children(p.names.iter().map(|n| cell(n.clone())));
-                let rows = p.rows.iter().map(|r| match r {
+                    .children(p.names.iter().enumerate().map(|(k, n)| cell(k, n.clone())));
+                let rows = p.rows.iter().map(|(line, cells)| match cells {
                     Some(cells) => h_flex()
-                        .gap_2()
-                        .children(cells.iter().map(|c| cell(c.clone())))
+                        .gap_3()
+                        .children(cells.iter().enumerate().map(|(k, c)| cell(k, c.clone())))
                         .into_any_element(),
+                    // A line that doesn't split, as it is.
                     None => div()
                         .text_color(muted)
                         .truncate()
-                        .child(tr!("(doesn't split)"))
+                        .child(line.clone())
                         .into_any_element(),
                 });
                 let count = if p.total == 0 {
@@ -1288,7 +1315,7 @@ impl FormatsEditor {
                         v_flex()
                             .id("format-preview")
                             .h(px(150.))
-                            .overflow_scroll()
+                            .overflow_y_scroll()
                             .border_1()
                             .border_color(border)
                             .rounded_md()
@@ -1490,8 +1517,9 @@ mod tests {
             .unwrap();
         let p = preview(&f, &lines()).unwrap();
         assert_eq!((p.split, p.total), (2, 3));
-        assert!(p.rows[1].is_none());
-        assert_eq!(p.rows[0].as_ref().unwrap()[0], "2027-01-02 09:58:00.158");
+        assert!(p.rows[1].1.is_none());
+        assert_eq!(p.rows[1].0, "java.lang.IllegalStateException: boom");
+        assert_eq!(p.rows[0].1.as_ref().unwrap()[0], "2027-01-02 09:58:00.158");
         assert!(p.bad_times.is_empty());
         // A layout that doesn't read the values: a warning with the value.
         let mut f = f;
@@ -1505,7 +1533,7 @@ mod tests {
             p.bad_times,
             vec![("time".to_owned(), "2027-01-02 09:58:00.158".to_owned())]
         );
-        assert!(LOGBACK.starts_with(&p.rows[0].as_ref().unwrap()[0]));
+        assert!(LOGBACK.starts_with(&p.rows[0].1.as_ref().unwrap()[0]));
     }
 
     /// A built-in format can't be edited; Duplicate makes an editable copy,

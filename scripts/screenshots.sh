@@ -39,6 +39,7 @@ style = "$1"
 
 [shortcuts]
 "mainwindow.highlighters" = ["ctrl-alt-h"]
+"mainwindow.table_formats" = ["ctrl-alt-f"]
 EOF
     touch "$work/orders.log"
     env -u WAYLAND_DISPLAY KLOGGR_CONFIG_DIR="$work/cfg" "$bin" "$work/orders.log" \
@@ -96,6 +97,22 @@ xdotool key ctrl+alt+h
 sleep 1.5
 shot highlighters.png 900x580+152+76
 xdotool key Escape
+
+# Table mode (#53): the sample log split into columns, a search's matches
+# highlighted in the cells; then the Table Formats dialog on its format.
+xdotool mousemove 600 200 click 1
+xdotool key ctrl+shift+t
+sleep 1.5
+search 'timeout'
+xdotool mousemove 600 200 click 1
+sleep 1
+shot table-mode.png
+xdotool key ctrl+alt+f
+sleep 1.5
+shot table-formats.png
+xdotool key Escape
+xdotool key ctrl+shift+t
+sleep 1
 
 # The dark style, with a boolean search.
 start dark
