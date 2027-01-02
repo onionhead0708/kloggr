@@ -810,3 +810,311 @@ pub fn open_columns_dialog(window: &mut Window, cx: &mut gpui::App) {
         cx,
     );
 }
+
+/// The Table Formats dialog (mock): the formats on the left, the chosen one
+/// on the right, with a live preview on the open file's lines.
+pub struct FormatsEditor {
+    name: Entity<InputState>,
+    files: Entity<InputState>,
+    pattern: Entity<InputState>,
+    layout: Entity<InputState>,
+    lines: Vec<String>,
+}
+
+impl FormatsEditor {
+    pub fn new(lines: Vec<String>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        Self {
+            name: cx.new(|cx| InputState::new(window, cx).default_value("orders-service")),
+            files: cx
+                .new(|cx| InputState::new(window, cx).default_value("**/orders-service*.log*")),
+            pattern: cx.new(|cx| InputState::new(window, cx).default_value(PATTERN)),
+            layout: cx
+                .new(|cx| InputState::new(window, cx).default_value("yyyy-MM-dd HH:mm:ss,SSS")),
+            lines,
+        }
+    }
+}
+
+impl Render for FormatsEditor {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme().clone();
+        let border = theme.border;
+        let muted = theme.muted_foreground;
+        let mono = theme.mono_font_family.clone();
+        let label = |t: &'static str| div().w(px(130.)).flex_none().child(t);
+        let item = |t: &'static str, tag: Option<&'static str>, selected: bool| {
+            h_flex()
+                .px_2()
+                .py_0p5()
+                .gap_1()
+                .rounded_sm()
+                .when(selected, |d| d.bg(theme.selection))
+                .child(
+                    div()
+                        .flex_1()
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .child(t),
+                )
+                .children(tag.map(|t| div().text_xs().text_color(muted).child(t)))
+        };
+        let group = |t: &'static str| {
+            div()
+                .px_2()
+                .pt_1()
+                .text_xs()
+                .text_color(muted)
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(t)
+        };
+        let list = v_flex()
+            .w(px(260.))
+            .flex_none()
+            .gap_1()
+            .child(
+                v_flex()
+                    .h(px(430.))
+                    .border_1()
+                    .border_color(border)
+                    .rounded_md()
+                    .py_1()
+                    .child(group("YOURS"))
+                    .child(item("orders-service", Some("copy of logback"), true))
+                    .child(item("nginx JSON", None, false))
+                    .child(item("batch jobs (pipes)", None, false))
+                    .child(group("BUILT-IN (read-only)"))
+                    .child(item("logback / log4j", Some("🔒"), false))
+                    .child(item("Python logging", Some("🔒"), false))
+                    .child(item("Python logging (basicConfig)", Some("🔒"), false))
+                    .child(item("Android logcat", Some("🔒"), false))
+                    .child(item("HTTP access log", Some("🔒"), false))
+                    .child(item("syslog / journalctl", Some("🔒"), false))
+                    .child(item("ISO 8601", Some("🔒"), false)),
+            )
+            .child(
+                h_flex()
+                    .gap_1()
+                    .child(Button::new("f-add").label("Add").small().outline())
+                    .child(Button::new("f-dup").label("Duplicate").small().outline())
+                    .child(Button::new("f-del").label("Delete").small().outline()),
+            )
+            .child(
+                h_flex()
+                    .gap_1()
+                    .child(Button::new("f-imp").label("Import…").small().ghost())
+                    .child(Button::new("f-exp").label("Export…").small().ghost()),
+            );
+
+        // Columns of the format.
+        let head = |t: &'static str, w: f32| {
+            div()
+                .w(px(w))
+                .flex_none()
+                .px_1()
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(t)
+        };
+        let cols = [
+            ("time", "Time", "yyyy-MM-dd HH:mm:ss,SSS", false, true),
+            ("thread", "Text", "", true, false),
+            ("level", "Text", "", false, false),
+            ("logger", "Text", "", false, false),
+            ("message", "Text", "", false, false),
+            ("ms", "Number", "", false, false),
+        ];
+        let mut col_list = v_flex().border_1().border_color(border).rounded_md().child(
+            h_flex()
+                .bg(theme.secondary)
+                .border_b_1()
+                .border_color(border)
+                .py_0p5()
+                .child(head("Column", 110.))
+                .child(head("Type", 110.))
+                .child(head("Time layout", 250.))
+                .child(head("Hidden by default", 150.)),
+        );
+        for (i, (n, k, l, hidden, error)) in cols.iter().enumerate() {
+            col_list = col_list.child(
+                h_flex()
+                    .py_0p5()
+                    .when(i == 0, |d| d.bg(gpui::hsla(0., 0.8, 0.55, 0.10)))
+                    .child(
+                        div()
+                            .w(px(110.))
+                            .flex_none()
+                            .px_1()
+                            .font_family(mono.clone())
+                            .child(*n),
+                    )
+                    .child(
+                        div().w(px(110.)).flex_none().px_1().child(
+                            Button::new(SharedString::from(format!("kind-{i}")))
+                                .label(*k)
+                                .xsmall()
+                                .ghost()
+                                .dropdown_caret(true),
+                        ),
+                    )
+                    .child(
+                        div()
+                            .w(px(250.))
+                            .flex_none()
+                            .px_1()
+                            .when(*error, |d| d.child(Input::new(&self.layout).xsmall()))
+                            .when(!*error, |d| {
+                                d.text_color(muted)
+                                    .child(if *k == "Time" { *l } else { "—" })
+                            }),
+                    )
+                    .child(div().w(px(150.)).flex_none().px_1().child(
+                        Checkbox::new(SharedString::from(format!("hid-{i}"))).checked(*hidden),
+                    )),
+            );
+        }
+
+        // Live preview on the open file.
+        let re = Regex::new(PATTERN).unwrap();
+        let mut preview = v_flex()
+            .border_1()
+            .border_color(border)
+            .rounded_md()
+            .font_family(mono.clone())
+            .text_xs();
+        let pcols = ["time", "level", "logger", "message", "ms"];
+        let pw = [190., 60., 200., 330., 50.];
+        let mut h = h_flex()
+            .bg(theme.secondary)
+            .border_b_1()
+            .border_color(border)
+            .py_0p5();
+        for (c, w) in pcols.iter().zip(pw) {
+            h = h.child(
+                div()
+                    .w(px(w))
+                    .flex_none()
+                    .px_1()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(*c),
+            );
+        }
+        preview = preview.child(h);
+        let mut split = 0;
+        let mut shown = 0;
+        for l in self.lines.iter().skip(26).take(200) {
+            let caps = re.captures(l);
+            if caps.is_some() {
+                split += 1;
+            }
+            if shown >= 6 {
+                continue;
+            }
+            shown += 1;
+            let mut row = h_flex().py_0p5();
+            match &caps {
+                Some(c) => {
+                    for (k, (name, w)) in pcols.iter().zip(pw).enumerate() {
+                        let v = c.name(name).map_or("", |m| m.as_str()).to_string();
+                        row = row.child(
+                            div()
+                                .w(px(w))
+                                .flex_none()
+                                .px_1()
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .when(k == 0, |d| d.text_color(gpui::hsla(0., 0.8, 0.45, 1.)))
+                                .child(v),
+                        );
+                    }
+                }
+                None => {
+                    row = row
+                        .child(
+                            div()
+                                .w(px(450.))
+                                .flex_none()
+                                .px_1()
+                                .text_color(muted)
+                                .child("↳ belongs to the row above"),
+                        )
+                        .child(
+                            div()
+                                .px_1()
+                                .text_color(muted)
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .child(l.replace('\t', "  ")),
+                        );
+                }
+            }
+            preview = preview.child(row);
+        }
+
+        let editor = v_flex()
+            .flex_1()
+            .min_w_0()
+            .gap_2()
+            .child(h_flex().gap_2().child(label("Name")).child(div().flex_1().child(Input::new(&self.name).small())))
+            .child(h_flex().gap_2().child(label("Files")).child(div().flex_1().child(Input::new(&self.files).small())))
+            .child(
+                h_flex()
+                    .gap_2()
+                    .items_start()
+                    .child(label("Columns from"))
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .gap_1()
+                            .child(
+                                h_flex()
+                                    .gap_4()
+                                    .child(Radio::new("fr-re").label("Regular expression (named groups)").checked(true))
+                                    .child(Radio::new("fr-sep").label("Separator").checked(false))
+                                    .child(Radio::new("fr-ws").label("Runs of spaces").checked(false)),
+                            )
+                            .child(div().font_family(mono.clone()).child(Input::new(&self.pattern).small())),
+                    ),
+            )
+            .child(
+                h_flex()
+                    .gap_2()
+                    .child(label("Lines that don't split"))
+                    .child(Radio::new("fc-above").label("Belong to the row above").checked(true))
+                    .child(Radio::new("fc-own").label("Rows of their own").checked(false)),
+            )
+            .child(col_list)
+            .child(
+                div()
+                    .text_color(gpui::hsla(0., 0.8, 0.45, 1.))
+                    .child("⚠ time: the layout doesn't read \"2027-01-02 09:58:03.073\" (',' expected before the fraction, found '.')"),
+            )
+            .child(
+                h_flex()
+                    .gap_2()
+                    .child(div().font_weight(FontWeight::SEMIBOLD).child("Preview"))
+                    .child(div().text_color(muted).child(format!(
+                        "orders-service.log, lines 27–226: {split} of 200 split, {} belong to the row above",
+                        200 - split
+                    ))),
+            )
+            .child(preview);
+
+        h_flex()
+            .gap_3()
+            .items_start()
+            .text_sm()
+            .child(list)
+            .child(editor)
+    }
+}
+
+pub fn open_formats_dialog(lines: Vec<String>, window: &mut Window, cx: &mut gpui::App) {
+    let editor = cx.new(|cx| FormatsEditor::new(lines, window, cx));
+    crate::dialogs::open_editor(
+        "Table Formats".into(),
+        1240.,
+        editor,
+        |_, _, _| true,
+        window,
+        cx,
+    );
+}

@@ -2721,6 +2721,23 @@ impl Render for Crawler {
                 }
             }
         }
+        if crate::table_proto::mode("formats")
+            && !self.table_dialog_shown
+            && self.table_proto.is_some()
+        {
+            self.table_dialog_shown = true;
+            let lines: Vec<String> = self.log.as_ref().map_or(Vec::new(), |log| {
+                (0..log.line_count().min(400))
+                    .filter_map(|i| {
+                        log.line(i)
+                            .map(|l| String::from_utf8_lossy(&l).into_owned())
+                    })
+                    .collect()
+            });
+            window.defer(cx, move |window, cx| {
+                crate::table_proto::open_formats_dialog(lines, window, cx)
+            });
+        }
         if crate::table_proto::mode("dialog")
             && !self.table_dialog_shown
             && self.table_proto.is_some()
