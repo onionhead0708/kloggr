@@ -1,0 +1,868 @@
+//! The rows of table mode (#53) once a search, the column filters or a sort
+//! apply: one pass over the file that finds each row's lines (its first
+//! line and the stack trace lines after it), which rows are kept, and, for
+//! a sort, their order. klogg has no table mode (klogg#510).
+//!
+//! - A row is kept when its first line passes every column filter and, with
+//!   a search, when **any** of its lines matches (the owner's choice A).
+//!   The lines of the rows left out are [`TableRows::left_out`]: the view
+//!   hides them, as it hides the lines of Hide Matching Lines (#10).
+//! - Sorting by a column keeps at most `limit` rows (Options, 100,000 by
+//!   default): all of them when there are no more, else the first `limit`
+//!   in that order (the top N), so memory stays bounded. Cells that are
+//!   empty or can't be read sort last both ways, and ties keep the file's
+//!   order.
+//! - Newest first (the time column) needs no pass: see [`reversed_line`].
+//! - A growing file is read on from where the pass stopped
+//!   ([`TableRows::extend`]): new rows are filtered and slot into the sort.
+//!
+//! The pass reads each line's first [`PARSE_LIMIT`] bytes only, in blocks
+//! on rayon's threads, like the search.
+
+use std::cmp::Ordering;
+use std::ops::Range;
+use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
+
+use rayon::prelude::*;
+
+use super::filter::RowFilter;
+use super::table::PARSE_LIMIT;
+use super::{Fields, Kind, Parser, RECORD_LIMIT};
+use crate::file::LogFile;
+use crate::line_index::Cancelled;
+use crate::search::LineSet;
+
+/// The default sort limit, in rows.
+pub const DEFAULT_SORT_LIMIT: usize = 100_000;
+/// The sort limits Options accepts.
+pub const SORT_LIMITS: std::ops::RangeInclusive<usize> = 1_000..=10_000_000;
+/// Bytes of a text cell kept as its sort key: cells equal that far keep
+/// the file's order.
+pub const TEXT_KEY: usize = 64;
+/// Lines read by one job.
+const BLOCK_LINES: usize = 16 * 1024;
+
+/// A row's value in the sorted column.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Key {
+    Time(i64),
+    Number(f64),
+    Text(Box<[u8]>),
+}
+
+impl Key {
+    fn cmp(&self, other: &Key) -> Ordering {
+        match (self, other) {
+            (Key::Time(a), Key::Time(b)) => a.cmp(b),
+            (Key::Number(a), Key::Number(b)) => a.total_cmp(b),
+            (Key::Text(a), Key::Text(b)) => a.cmp(b),
+            // One column has one kind: never mixed.
+            _ => Ordering::Equal,
+        }
+    }
+}
+
+/// Sorting by a column.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Sort {
+    /// The parser's column.
+    pub column: usize,
+    pub descending: bool,
+    /// The most rows kept.
+    pub limit: usize,
+}
+
+/// What the rows are asked for.
+#[derive(Clone, Debug, Default)]
+pub struct Query {
+    pub filter: RowFilter,
+    /// The search's matching lines: rows without one are left out.
+    pub matches: Option<std::sync::Arc<LineSet>>,
+    /// Lines hidden by Hide Matching Lines (#10): a row whose first line is
+    /// hidden is left out, and its other hidden lines aren't shown.
+    pub hidden: Option<std::sync::Arc<LineSet>>,
+    pub sort: Option<Sort>,
+}
+
+impl Query {
+    /// Whether the rows are the file's: no pass is needed.
+    pub fn is_plain(&self) -> bool {
+        self.filter.is_empty() && self.matches.is_none() && self.sort.is_none()
+    }
+}
+
+/// A row kept by a sort: its lines `head..end`, of which `shown` aren't
+/// hidden.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Record {
+    pub head: usize,
+    pub end: usize,
+    pub shown: usize,
+    key: Option<Key>,
+}
+
+/// The row being read when the pass stopped: the next lines may belong to
+/// it.
+#[derive(Clone, Debug)]
+struct Open {
+    head: usize,
+    end: usize,
+    /// Its first line passes the filters (and isn't hidden).
+    head_passes: bool,
+    key: Option<Key>,
+    /// It is a line alone (no first line within [`RECORD_LIMIT`]): no line
+    /// joins it.
+    alone: bool,
+}
+
+/// A first line found by a block's job.
+#[derive(Debug)]
+struct Head {
+    line: usize,
+    passes: bool,
+    key: Option<Key>,
+}
+
+/// The rows of a query, read up to [`line_count`](Self::line_count).
+#[derive(Clone, Debug, Default)]
+pub struct TableRows {
+    /// The lines of the rows left out (file order; a sort shows only its
+    /// records).
+    left_out: LineSet,
+    /// The lines that belong to the row above (a stack trace's), for
+    /// folding.
+    continuations: LineSet,
+    /// With a sort: the kept rows, in order once [`extend`](Self::extend)
+    /// returns.
+    records: Option<Vec<Record>>,
+    /// Rows kept, sorted or not.
+    kept: usize,
+    /// Lines read.
+    lines: usize,
+    open: Option<Open>,
+    /// Whether the open row was counted (kept) or left out when the last
+    /// pass ended, to undo before reading on.
+    open_counted: Option<bool>,
+    sort: Option<Sort>,
+}
+
+/// Progress of a pass: lines read of `total`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Progress {
+    pub done: usize,
+    pub total: usize,
+}
+
+impl TableRows {
+    /// Reads `log`'s lines for `query`, from the start.
+    pub fn build(
+        log: &LogFile,
+        parser: &Parser,
+        query: &Query,
+        cancel: &AtomicBool,
+        progress: impl FnMut(Progress),
+    ) -> Result<Self, Cancelled> {
+        let mut rows = TableRows {
+            records: query.sort.map(|_| Vec::new()),
+            sort: query.sort,
+            ..TableRows::default()
+        };
+        rows.extend(log, parser, query, cancel, progress)?;
+        Ok(rows)
+    }
+
+    /// Lines read: the rest of a growing file is read by
+    /// [`extend`](Self::extend).
+    pub fn line_count(&self) -> usize {
+        self.lines
+    }
+
+    /// Rows kept, including those a sort's limit leaves out.
+    pub fn kept(&self) -> usize {
+        self.kept
+    }
+
+    /// Whether a sort keeps fewer rows than were kept: the top N.
+    pub fn is_top(&self) -> bool {
+        self.records.as_ref().is_some_and(|r| r.len() < self.kept)
+    }
+
+    pub fn sort(&self) -> Option<Sort> {
+        self.sort
+    }
+
+    /// The lines of the rows left out.
+    pub fn left_out(&self) -> &LineSet {
+        &self.left_out
+    }
+
+    /// The lines that belong to the row above.
+    pub fn continuations(&self) -> &LineSet {
+        &self.continuations
+    }
+
+    /// With a sort: the rows shown, in order.
+    pub fn records(&self) -> Option<&[Record]> {
+        self.records.as_deref()
+    }
+
+    /// Reads the lines added since (a growing file): they join the last
+    /// row, or are new rows, filtered and sorted in.
+    pub fn extend(
+        &mut self,
+        log: &LogFile,
+        parser: &Parser,
+        query: &Query,
+        cancel: &AtomicBool,
+        mut progress: impl FnMut(Progress),
+    ) -> Result<(), Cancelled> {
+        let count = log.line_count();
+        if count < self.lines {
+            // A truncated file is read again by the caller.
+            return Ok(());
+        }
+        self.reopen(query);
+        let total = count - self.lines;
+        let batch = BLOCK_LINES * rayon::current_num_threads().max(1) * 4;
+        let start = self.lines;
+        let mut from = self.lines;
+        while from < count {
+            if cancel.load(AtomicOrdering::Relaxed) {
+                return Err(Cancelled);
+            }
+            let to = from.saturating_add(batch).min(count);
+            let heads: Vec<Head> = (from..to)
+                .step_by(BLOCK_LINES)
+                .collect::<Vec<_>>()
+                .into_par_iter()
+                .map(|b| scan(log, parser, query, b..(b + BLOCK_LINES).min(to)))
+                .flatten()
+                .collect();
+            self.feed(parser, query, heads, to);
+            self.prune();
+            from = to;
+            progress(Progress {
+                done: from - start,
+                total,
+            });
+        }
+        self.close_open(query);
+        self.finish();
+        Ok(())
+    }
+
+    /// Undoes what the last pass counted for its open row, which the next
+    /// lines may still join.
+    fn reopen(&mut self, query: &Query) {
+        let (Some(open), Some(counted)) = (&self.open, self.open_counted.take()) else {
+            return;
+        };
+        if counted {
+            self.kept -= 1;
+            if let Some(records) = &mut self.records
+                && let Some(i) = records.iter().rposition(|r| r.head == open.head)
+            {
+                records.remove(i);
+            }
+        } else {
+            for l in open.head..open.end {
+                // Lines the user hides stay in the set only as the rows'.
+                self.left_out.remove(l);
+            }
+        }
+        let _ = query;
+    }
+
+    /// Takes the first lines found in the lines up to `to`, in order.
+    fn feed(&mut self, parser: &Parser, query: &Query, heads: Vec<Head>, to: usize) {
+        let alone_passes = query.filter.accepts(parser, b"", None);
+        let joins = parser.joins_continuations();
+        let mut next = self.lines;
+        let mut heads = heads.into_iter().peekable();
+        while next < to {
+            let head_at = heads.peek().map_or(to, |h| h.line);
+            // Lines before the next first line: the open row's, or alone.
+            while next < head_at {
+                let joins_open = joins
+                    && self
+                        .open
+                        .as_ref()
+                        .is_some_and(|o| !o.alone && next - o.head <= RECORD_LIMIT);
+                if joins_open {
+                    let open = self.open.as_mut().expect("open row");
+                    let end = head_at.min(open.head + RECORD_LIMIT + 1);
+                    for l in next..end {
+                        self.continuations.insert(l);
+                    }
+                    open.end = end;
+                    next = end;
+                } else {
+                    self.close_open(query);
+                    let hidden = query.hidden.as_ref().is_some_and(|h| h.contains(next));
+                    self.open = Some(Open {
+                        head: next,
+                        end: next + 1,
+                        head_passes: alone_passes && !hidden,
+                        key: None,
+                        alone: true,
+                    });
+                    next += 1;
+                }
+            }
+            if let Some(h) = heads.next() {
+                self.close_open(query);
+                self.open = Some(Open {
+                    head: h.line,
+                    end: h.line + 1,
+                    head_passes: h.passes,
+                    key: h.key,
+                    alone: false,
+                });
+                next = h.line + 1;
+            }
+        }
+        self.lines = to;
+    }
+
+    /// Counts the open row as kept or left out.
+    fn close_open(&mut self, query: &Query) {
+        let Some(open) = self.open.take() else {
+            return;
+        };
+        let lines = open.head..open.end;
+        let keep = open.head_passes
+            && query.matches.as_ref().is_none_or(|m| {
+                m.iter_from(lines.start)
+                    .next()
+                    .is_some_and(|l| l < lines.end)
+            });
+        if keep {
+            self.kept += 1;
+            if let Some(records) = &mut self.records {
+                let hidden = query.hidden.as_ref().map_or(0, |h| {
+                    h.iter_from(lines.start)
+                        .take_while(|&l| l < lines.end)
+                        .count()
+                });
+                records.push(Record {
+                    head: lines.start,
+                    end: lines.end,
+                    shown: lines.len() - hidden,
+                    key: open.key.clone(),
+                });
+            }
+        } else {
+            self.left_out.insert_range(lines.start..=lines.end - 1);
+        }
+        // The last row read may still grow: remember how it was counted.
+        self.open = Some(open);
+        self.open_counted = Some(keep);
+    }
+
+    /// Keeps a sort's records below twice the limit while reading.
+    fn prune(&mut self) {
+        let (Some(records), Some(sort)) = (&mut self.records, self.sort) else {
+            return;
+        };
+        if records.len() > 2 * sort.limit {
+            records.select_nth_unstable_by(sort.limit, |a, b| order(a, b, sort.descending));
+            records.truncate(sort.limit);
+        }
+    }
+
+    /// Sorts the records and keeps the limit.
+    fn finish(&mut self) {
+        let (Some(records), Some(sort)) = (&mut self.records, self.sort) else {
+            return;
+        };
+        let cmp = |a: &Record, b: &Record| order(a, b, sort.descending);
+        if records.len() > sort.limit {
+            records.select_nth_unstable_by(sort.limit, cmp);
+            records.truncate(sort.limit);
+        }
+        records.sort_unstable_by(cmp);
+    }
+
+    /// A file that grew: whether its open row was counted, for tests.
+    #[cfg(test)]
+    fn open_head(&self) -> Option<usize> {
+        self.open.as_ref().map(|o| o.head)
+    }
+}
+
+/// The order of two records: by key, empty keys last both ways, then by
+/// line.
+fn order(a: &Record, b: &Record, descending: bool) -> Ordering {
+    let by_key = match (&a.key, &b.key) {
+        (Some(x), Some(y)) => {
+            let o = x.cmp(y);
+            if descending { o.reverse() } else { o }
+        }
+        (Some(_), None) => Ordering::Less,
+        (None, Some(_)) => Ordering::Greater,
+        (None, None) => Ordering::Equal,
+    };
+    by_key.then(a.head.cmp(&b.head))
+}
+
+/// The first lines in `lines`, with whether each passes the filters and
+/// its key for the sort. With continuations kept apart, a line that doesn't
+/// split isn't a first line; otherwise every line is one.
+fn scan(log: &LogFile, parser: &Parser, query: &Query, lines: Range<usize>) -> Vec<Head> {
+    let block = log.text_block(lines.clone());
+    let encoding = log.encoding();
+    let joins = parser.joins_continuations();
+    let needs_fields = !query.filter.is_empty() || query.sort.is_some();
+    let mut scratch = parser.scratch();
+    let mut fields: Fields = Vec::new();
+    let mut out = Vec::new();
+    for (k, bytes) in block.iter_heads(PARSE_LIMIT).enumerate() {
+        let line = lines.start + k;
+        let text = encoding.decode(&bytes);
+        let text = text.as_bytes();
+        let hidden = query.hidden.as_ref().is_some_and(|h| h.contains(line));
+        let split = if needs_fields {
+            parser.fields_with(text, &mut scratch, &mut fields)
+        } else {
+            parser.is_match(text)
+        };
+        if joins && !split {
+            continue;
+        }
+        let fields = split.then_some(&fields);
+        let passes = !hidden
+            && query.filter.line_may_pass(text)
+            && query.filter.accepts(parser, text, fields);
+        let key = match (query.sort, passes) {
+            (Some(sort), true) => key_of(parser, sort.column, text, fields),
+            _ => None,
+        };
+        out.push(Head { line, passes, key });
+    }
+    out
+}
+
+/// A row's sort key in `column`.
+fn key_of(parser: &Parser, column: usize, text: &[u8], fields: Option<&Fields>) -> Option<Key> {
+    let cell = &text[fields?.get(column)?.clone()?];
+    let c = parser.columns().get(column)?;
+    match c.kind {
+        Kind::Time => c.time_key(cell).map(Key::Time),
+        Kind::Number => c.number(cell).map(Key::Number),
+        Kind::Text => Some(Key::Text(cell[..cell.len().min(TEXT_KEY)].into())),
+    }
+}
+
+/// The rows of a sort as the view shows them: each record's lines one
+/// after the other, or only their first lines when folded.
+#[derive(Clone, Debug, Default)]
+pub struct SortedRows {
+    records: Vec<Record>,
+    /// The first view row of each record, then the row count.
+    starts: Vec<usize>,
+    /// Record indices by first line.
+    by_head: Vec<usize>,
+    folded: bool,
+    hidden: Option<std::sync::Arc<LineSet>>,
+}
+
+impl SortedRows {
+    pub fn new(rows: &TableRows, folded: bool, hidden: Option<std::sync::Arc<LineSet>>) -> Self {
+        let records = rows.records().unwrap_or_default().to_vec();
+        let mut starts = Vec::with_capacity(records.len() + 1);
+        let mut at = 0;
+        for r in &records {
+            starts.push(at);
+            at += if folded { 1 } else { r.shown.max(1) };
+        }
+        starts.push(at);
+        let mut by_head: Vec<usize> = (0..records.len()).collect();
+        by_head.sort_unstable_by_key(|&i| records[i].head);
+        Self {
+            records,
+            starts,
+            by_head,
+            folded,
+            hidden,
+        }
+    }
+
+    pub fn row_count(&self) -> usize {
+        *self.starts.last().unwrap_or(&0)
+    }
+
+    pub fn records(&self) -> &[Record] {
+        &self.records
+    }
+
+    fn is_hidden(&self, line: usize) -> bool {
+        self.hidden.as_ref().is_some_and(|h| h.contains(line))
+    }
+
+    /// The line shown in view row `row`.
+    pub fn line_at(&self, row: usize) -> Option<usize> {
+        if row >= self.row_count() {
+            return None;
+        }
+        let i = self.starts.partition_point(|&s| s <= row) - 1;
+        let r = &self.records[i];
+        let k = row - self.starts[i];
+        if r.shown == r.end - r.head {
+            return Some(r.head + k);
+        }
+        (r.head..r.end).filter(|&l| !self.is_hidden(l)).nth(k)
+    }
+
+    /// The view row showing `line`, or of the row it is in when it isn't
+    /// shown (folded, or hidden); `None` when its row isn't kept.
+    pub fn row_of(&self, line: usize) -> Option<usize> {
+        let pos = self
+            .by_head
+            .partition_point(|&i| self.records[i].head <= line);
+        let i = *self.by_head.get(pos.checked_sub(1)?)?;
+        let r = &self.records[i];
+        if line >= r.end {
+            return None;
+        }
+        if self.folded {
+            return Some(self.starts[i]);
+        }
+        let before = (r.head..line).filter(|&l| !self.is_hidden(l)).count();
+        Some(self.starts[i] + before.min(r.shown.saturating_sub(1)))
+    }
+
+    /// The record shown in view row `row`, and whether the row is its first
+    /// line.
+    pub fn record_at(&self, row: usize) -> Option<(&Record, bool)> {
+        if row >= self.row_count() {
+            return None;
+        }
+        let i = self.starts.partition_point(|&s| s <= row) - 1;
+        Some((&self.records[i], self.starts[i] == row))
+    }
+}
+
+/// Newest first without a pass: the rows in reverse, each row's lines
+/// still in the file's order (a stack trace under its line).
+///
+/// `row` counts from the top of `count` rows; `splits(k)` says whether row
+/// `k` of the file order is a first line. Only the rows around `row` are
+/// read: the row it falls in, at most [`RECORD_LIMIT`] lines each way.
+/// Returns the file-order row shown.
+pub fn reversed_line(
+    parser: &Parser,
+    row: usize,
+    count: usize,
+    splits: impl FnMut(usize) -> bool,
+) -> Option<usize> {
+    if row >= count {
+        return None;
+    }
+    // The rows of the reversed order are the file's rows from the end, so
+    // view row `row` falls in the file row holding line `count - 1 - row`,
+    // at the same distance from that row's end as from its start.
+    let q = count - 1 - row;
+    let r = parser.record_of(q, count, splits);
+    Some(r.start + (r.end - 1 - q))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::format::filter::ColumnFilter;
+    use crate::format::{ColumnSpec, Format};
+    use std::io::Write as _;
+    use std::sync::Arc;
+
+    const LOG: &str = "\
+2027-01-02 10:00:00 INFO 120 started
+2027-01-02 10:00:01 ERROR 30 failed
+\tat a.B(B.java:1)
+\tat c.D(D.java:2)
+2027-01-02 10:00:02 WARN 7 slow
+2027-01-02 10:00:03 INFO 300 done
+java.lang.Exception: NullPointer here
+2027-01-02 10:00:04 DEBUG - idle
+";
+
+    fn parser() -> Parser {
+        Parser::new(Format {
+            name: "t".into(),
+            pattern: Some(r"^(?P<time>\S+ \S+) (?P<level>\S+) (?P<ms>\S+) (?P<message>.*)$".into()),
+            columns: vec![
+                ColumnSpec {
+                    name: "time".into(),
+                    kind: Kind::Time,
+                    ..ColumnSpec::default()
+                },
+                ColumnSpec {
+                    name: "ms".into(),
+                    kind: Kind::Number,
+                    ..ColumnSpec::default()
+                },
+            ],
+            ..Format::default()
+        })
+        .unwrap()
+    }
+
+    fn log_of(name: &str, text: &str) -> (std::path::PathBuf, LogFile) {
+        let path =
+            std::env::temp_dir().join(format!("kloggr-rows-{}-{name}.log", std::process::id()));
+        std::fs::write(&path, text).unwrap();
+        let log = LogFile::open(&path).unwrap();
+        (path, log)
+    }
+
+    fn rows(log: &LogFile, query: &Query) -> TableRows {
+        TableRows::build(log, &parser(), query, &AtomicBool::new(false), |_| {}).unwrap()
+    }
+
+    fn filter(column: usize, text: &str) -> RowFilter {
+        RowFilter::new(vec![
+            ColumnFilter::new(&parser(), column, text, true).unwrap(),
+        ])
+    }
+
+    fn sorted_heads(rows: &TableRows) -> Vec<usize> {
+        rows.records().unwrap().iter().map(|r| r.head).collect()
+    }
+
+    #[test]
+    fn filters_keep_whole_rows() {
+        let (path, log) = log_of("filter", LOG);
+        let r = rows(
+            &log,
+            &Query {
+                filter: filter(1, "ERROR|WARN"),
+                ..Query::default()
+            },
+        );
+        assert_eq!(r.kept(), 2);
+        assert_eq!(r.left_out().iter().collect::<Vec<_>>(), vec![0, 5, 6, 7]);
+        assert_eq!(r.continuations().iter().collect::<Vec<_>>(), vec![2, 3, 6]);
+        assert!(!r.is_top() && r.records().is_none());
+        std::fs::remove_file(path).ok();
+    }
+
+    #[test]
+    fn a_search_keeps_rows_with_any_matching_line() {
+        let (path, log) = log_of("search", LOG);
+        // Line 3 is a stack trace line of the row at line 1; line 6 of 5.
+        let matches: LineSet = [3usize, 6].into_iter().collect();
+        let r = rows(
+            &log,
+            &Query {
+                matches: Some(Arc::new(matches)),
+                ..Query::default()
+            },
+        );
+        assert_eq!(r.kept(), 2);
+        assert_eq!(r.left_out().iter().collect::<Vec<_>>(), vec![0, 4, 7]);
+        // With a filter too: AND.
+        let matches: LineSet = [3usize, 6].into_iter().collect();
+        let r = rows(
+            &log,
+            &Query {
+                matches: Some(Arc::new(matches)),
+                filter: filter(1, "INFO"),
+                ..Query::default()
+            },
+        );
+        assert_eq!(r.kept(), 1);
+        std::fs::remove_file(path).ok();
+    }
+
+    #[test]
+    fn sorting_by_number_keeps_stack_traces_and_puts_empty_last() {
+        let (path, log) = log_of("sort", LOG);
+        let sort = |descending, limit| Query {
+            sort: Some(Sort {
+                column: 2,
+                descending,
+                limit,
+            }),
+            ..Query::default()
+        };
+        let up = rows(&log, &sort(false, 100));
+        // 7, 30, 120, 300, then "-" (not a number) last.
+        assert_eq!(sorted_heads(&up), vec![4, 1, 0, 5, 7]);
+        let down = rows(&log, &sort(true, 100));
+        assert_eq!(sorted_heads(&down), vec![5, 0, 1, 4, 7]);
+        // The view shows each row's lines together.
+        let view = SortedRows::new(&down, false, None);
+        let shown: Vec<usize> = (0..view.row_count())
+            .map(|r| view.line_at(r).unwrap())
+            .collect();
+        assert_eq!(shown, vec![5, 6, 0, 1, 2, 3, 4, 7]);
+        for (row, &line) in shown.iter().enumerate() {
+            assert_eq!(view.row_of(line), Some(row));
+        }
+        // Folded: first lines only; a stack trace line gives its row's.
+        let folded = SortedRows::new(&down, true, None);
+        assert_eq!(folded.row_count(), 5);
+        assert_eq!(folded.line_at(2), Some(1));
+        assert_eq!(folded.row_of(3), Some(2));
+        // The top 2.
+        let top = rows(&log, &sort(true, 2));
+        assert_eq!(sorted_heads(&top), vec![5, 0]);
+        assert!(top.is_top() && top.kept() == 5);
+        assert_eq!(SortedRows::new(&top, false, None).row_of(4), None);
+        std::fs::remove_file(path).ok();
+    }
+
+    #[test]
+    fn sorting_text_and_time_is_stable() {
+        let (path, log) = log_of("sort-text", LOG);
+        let by = |column| {
+            rows(
+                &log,
+                &Query {
+                    sort: Some(Sort {
+                        column,
+                        descending: false,
+                        limit: 100,
+                    }),
+                    ..Query::default()
+                },
+            )
+        };
+        // DEBUG, ERROR, INFO (0, then 5: the file's order), WARN.
+        assert_eq!(sorted_heads(&by(1)), vec![7, 1, 0, 5, 4]);
+        assert_eq!(sorted_heads(&by(0)), vec![0, 1, 4, 5, 7]);
+        std::fs::remove_file(path).ok();
+    }
+
+    #[test]
+    fn hidden_lines_and_rows() {
+        let (path, log) = log_of("hidden", LOG);
+        // Line 4 (a first line) and 2 (a stack trace line) are hidden.
+        let hidden: Arc<LineSet> = Arc::new([2usize, 4].into_iter().collect());
+        let q = Query {
+            hidden: Some(hidden.clone()),
+            sort: Some(Sort {
+                column: 0,
+                descending: true,
+                limit: 100,
+            }),
+            ..Query::default()
+        };
+        let r = rows(&log, &q);
+        assert_eq!(sorted_heads(&r), vec![7, 5, 1, 0]);
+        let view = SortedRows::new(&r, false, Some(hidden));
+        let shown: Vec<usize> = (0..view.row_count())
+            .map(|r| view.line_at(r).unwrap())
+            .collect();
+        assert_eq!(shown, vec![7, 5, 6, 1, 3, 0]);
+        assert_eq!(
+            view.row_of(2),
+            Some(4),
+            "a hidden line gives the next shown"
+        );
+        std::fs::remove_file(path).ok();
+    }
+
+    #[test]
+    fn a_growing_file_is_read_on() {
+        let (path, log) = log_of("grow", LOG);
+        let matches = |lines: &[usize]| Some(Arc::new(lines.iter().copied().collect::<LineSet>()));
+        let q = Query {
+            // Only line 9 (added later) matches, a stack trace line of the
+            // last row read (line 7).
+            matches: matches(&[9]),
+            ..Query::default()
+        };
+        let mut r = rows(&log, &q);
+        assert_eq!(r.kept(), 0);
+        assert_eq!(r.open_head(), Some(7));
+        let mut f = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .unwrap();
+        f.write_all(b"\tat x.Y\n\tat NullPointer\n2027-01-02 10:00:05 INFO 1 next\n")
+            .unwrap();
+        drop(f);
+        let grown = LogFile::open(&path).unwrap();
+        r.extend(&grown, &parser(), &q, &AtomicBool::new(false), |_| {})
+            .unwrap();
+        assert_eq!(r.line_count(), 11);
+        assert_eq!(r.kept(), 1, "the last row took the new lines");
+        assert!(!r.left_out().contains(7) && !r.left_out().contains(9));
+        assert!(r.left_out().contains(10));
+
+        // A sort slots the new rows in.
+        let q = Query {
+            sort: Some(Sort {
+                column: 2,
+                descending: true,
+                limit: 100,
+            }),
+            ..Query::default()
+        };
+        let mut r = rows(&log, &q);
+        r.extend(&grown, &parser(), &q, &AtomicBool::new(false), |_| {})
+            .unwrap();
+        assert_eq!(sorted_heads(&r), vec![5, 0, 1, 4, 10, 7]);
+        assert_eq!(
+            r.records().unwrap().last().unwrap().end,
+            10,
+            "line 7's row grew"
+        );
+        std::fs::remove_file(path).ok();
+    }
+
+    #[test]
+    fn cancel_and_progress() {
+        let (path, log) = log_of("cancel", LOG);
+        let cancel = AtomicBool::new(true);
+        let q = Query {
+            filter: filter(1, "INFO"),
+            ..Query::default()
+        };
+        assert!(TableRows::build(&log, &parser(), &q, &cancel, |_| {}).is_err());
+        let mut seen = Vec::new();
+        TableRows::build(&log, &parser(), &q, &AtomicBool::new(false), |p| {
+            seen.push(p)
+        })
+        .unwrap();
+        assert_eq!(seen.last(), Some(&Progress { done: 8, total: 8 }));
+        std::fs::remove_file(path).ok();
+    }
+
+    #[test]
+    fn reversed_keeps_stack_traces_under_their_row() {
+        let p = parser();
+        let lines: Vec<&str> = LOG.lines().collect();
+        let splits = |k: usize| p.is_match(lines[k].as_bytes());
+        let shown: Vec<usize> = (0..lines.len())
+            .map(|r| reversed_line(&p, r, lines.len(), splits).unwrap())
+            .collect();
+        assert_eq!(shown, vec![7, 5, 6, 4, 1, 2, 3, 0]);
+        assert_eq!(reversed_line(&p, 8, 8, splits), None);
+    }
+
+    #[test]
+    fn huge_lines_are_read_by_their_head() {
+        let mut text = String::from(LOG);
+        let long = format!("2027-01-02 10:00:09 ERROR 5 {}\n", "x".repeat(20_000_000));
+        text.push_str(&long);
+        let (path, log) = log_of("huge", &text);
+        let start = std::time::Instant::now();
+        let r = rows(
+            &log,
+            &Query {
+                filter: filter(1, "=ERROR"),
+                ..Query::default()
+            },
+        );
+        assert_eq!(r.kept(), 2);
+        assert!(start.elapsed() < std::time::Duration::from_secs(1));
+        let head = log.text_line_head(8, PARSE_LIMIT).unwrap();
+        assert_eq!(head.len(), PARSE_LIMIT);
+        assert_eq!(
+            log.text_line_head(0, PARSE_LIMIT).unwrap(),
+            log.text_line(0).unwrap()
+        );
+        std::fs::remove_file(path).ok();
+    }
+}

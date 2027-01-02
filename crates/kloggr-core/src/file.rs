@@ -222,6 +222,22 @@ impl TextBlock<'_> {
             .then(|| (&self.data[..], &self.bounds[..]))
     }
 
+    /// The first `limit` bytes of each line, as shown and searched (see
+    /// [`LogFile::text_line_head`]): cut before the ANSI sequences are
+    /// taken out.
+    pub fn iter_heads(&self, limit: usize) -> impl ExactSizeIterator<Item = Cow<'_, [u8]>> + '_ {
+        (1..self.bounds.len().max(1)).map(move |k| {
+            let line = self
+                .lf
+                .strip_eol(clamped(&self.data, self.bounds[k - 1]..self.bounds[k]));
+            let line = &line[..cut_len(line.len(), limit, self.lf.width)];
+            match self.strip {
+                Some(encoding) => strip_ansi(line, encoding),
+                None => Cow::Borrowed(line),
+            }
+        })
+    }
+
     /// The lines as shown and searched (see [`LogFile::text_line`]).
     pub fn iter(&self) -> impl ExactSizeIterator<Item = Cow<'_, [u8]>> + '_ {
         (1..self.bounds.len().max(1)).map(move |k| {
@@ -234,6 +250,13 @@ impl TextBlock<'_> {
             }
         })
     }
+}
+
+/// `len` cut to `limit`, in whole code units of `width` bytes.
+fn cut_len(len: usize, limit: usize, width: u8) -> usize {
+    let unit = usize::from(width.max(1));
+    let end = len.min(limit);
+    end - end % unit
 }
 
 /// `line` without ANSI colour sequences. Only ASCII-compatible encodings:
@@ -876,6 +899,43 @@ impl LogFile {
     /// [`line`](Self::line).
     pub fn text_line(&self, n: usize) -> Option<Cow<'_, [u8]>> {
         let line = self.line(n)?;
+        Some(match (self.options.hide_ansi, line) {
+            (false, line) => line,
+            (true, Cow::Borrowed(line)) => strip_ansi(line, self.encoding),
+            (true, Cow::Owned(line)) => Cow::Owned(strip_ansi(&line, self.encoding).into_owned()),
+        })
+    }
+
+    /// The first `limit` bytes of line `n` (in whole code units) as
+    /// [`text_line`](Self::text_line) gives them: cut before the ANSI
+    /// sequences are taken out, so a huge line costs no more than `limit`.
+    pub fn text_line_head(&self, n: usize, limit: usize) -> Option<Cow<'_, [u8]>> {
+        let span = self.index.line_span(n)?;
+        let lf = self.encoding.line_feed();
+        // A line ends with at most two code units of line end (CR LF).
+        let eol = 2 * usize::from(lf.width.max(1));
+        let cut = |b: &[u8], whole: bool| -> usize {
+            let line_len = if whole {
+                lf.strip_eol(b).len()
+            } else {
+                b.len()
+            };
+            cut_len(line_len, limit, lf.width)
+        };
+        let whole = span.len() <= limit + eol;
+        let range = if whole {
+            span
+        } else {
+            span.start..span.start + limit
+        };
+        let line: Cow<'_, [u8]> = match self.source.get(range) {
+            Cow::Borrowed(b) => Cow::Borrowed(&b[..cut(b, whole)]),
+            Cow::Owned(mut b) => {
+                let end = cut(&b, whole);
+                b.truncate(end);
+                Cow::Owned(b)
+            }
+        };
         Some(match (self.options.hide_ansi, line) {
             (false, line) => line,
             (true, Cow::Borrowed(line)) => strip_ansi(line, self.encoding),

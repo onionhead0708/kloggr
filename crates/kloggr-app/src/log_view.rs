@@ -47,7 +47,7 @@ use kloggr_core::highlight::{Color, ColorLabels, ColorLines, Colors, CompiledSet
 use kloggr_core::options::AnsiMode;
 use kloggr_core::search::find::{self, Direction, Found};
 use kloggr_core::search::overview::{self, Overview};
-use kloggr_core::search::{FilteredLines, HiddenLines, LineKind, Matcher};
+use kloggr_core::search::{FilteredLines, HiddenLines, LineKind, LineSet, Matcher};
 use kloggr_core::settings::FrozenView;
 use kloggr_core::text;
 use kloggr_core::{DigitsBuffer, Drag, LogFile, Position, Selection, Viewport};
@@ -611,7 +611,11 @@ pub struct LogView {
     /// Whether rows are the filter's rows (the filtered view) or all lines.
     filtered: bool,
     /// The main view's hidden lines (#10): its rows are the other lines.
+    /// In table mode also the rows the filters and the search leave out.
     hidden: Option<Arc<HiddenLines>>,
+    /// Table mode (#53): the rows sorted, or newest first, over the rows
+    /// the hidden lines leave.
+    order: Option<crate::table::RowOrder>,
     _observe_filter: Option<Subscription>,
     selection: Selection,
     /// Line moved to by the keyboard (klogg: `selectionCurrentEndPos_`).
@@ -712,6 +716,7 @@ impl LogView {
             filter: None,
             filtered: false,
             hidden: None,
+            order: None,
             _observe_filter: None,
             selection: Selection::None,
             cursor: 0,
@@ -767,6 +772,7 @@ impl LogView {
         self.log = log;
         // Another file or snapshot: its hidden lines are found again.
         self.hidden = None;
+        self.order = None;
         self.reset(cx);
     }
 
@@ -1053,6 +1059,14 @@ impl LogView {
     }
 
     fn row_count(&self, cx: &App) -> usize {
+        match (&self.order, self.filtered) {
+            (Some(crate::table::RowOrder::Sorted(s)), false) => s.row_count(),
+            _ => self.base_row_count(cx),
+        }
+    }
+
+    /// The rows before a table's order: the lines less the hidden ones.
+    fn base_row_count(&self, cx: &App) -> usize {
         match (&self.log, &self.filter) {
             (None, _) => 0,
             (Some(_), Some(filter)) if self.filtered => filter.read(cx).row_count(),
@@ -1068,7 +1082,7 @@ impl LogView {
     /// Whether rows aren't the file's lines: the filtered view, or a main
     /// view hiding lines (#10).
     fn mapped(&self) -> bool {
-        self.filtered || self.hidden.is_some()
+        self.filtered || self.hidden.is_some() || self.order.is_some()
     }
 
     /// The file line shown in `row`.
@@ -1076,7 +1090,35 @@ impl LogView {
         if self.filtered {
             return self.filter.as_ref()?.read(cx).line_at(row);
         }
-        if row >= self.row_count(cx) {
+        match &self.order {
+            Some(crate::table::RowOrder::Sorted(s)) => s.line_at(row),
+            Some(crate::table::RowOrder::Reversed(known)) => {
+                let (count, parser) = (self.base_row_count(cx), self.table.as_ref()?.parser());
+                let base = kloggr_core::format::rows::reversed_line(parser, row, count, |k| {
+                    self.base_splits(k, known.as_deref(), cx)
+                })?;
+                self.base_line_of(base, cx)
+            }
+            None => self.base_line_of(row, cx),
+        }
+    }
+
+    /// Whether base row `k` (file order, less the hidden lines) starts a
+    /// table row: not a continuation line.
+    fn base_splits(&self, k: usize, known: Option<&LineSet>, cx: &App) -> bool {
+        let Some(line) = self.base_line_of(k, cx) else {
+            return true;
+        };
+        match (known, &self.table, &self.log) {
+            (Some(continuations), _, _) => !continuations.contains(line),
+            (None, Some(t), Some(log)) => t.splits(log, line),
+            _ => true,
+        }
+    }
+
+    /// The file line in base row `row` (the rows before a table's order).
+    fn base_line_of(&self, row: usize, cx: &App) -> Option<usize> {
+        if row >= self.base_row_count(cx) {
             return None;
         }
         match &self.hidden {
@@ -1089,6 +1131,31 @@ impl LogView {
     /// The row showing `line`, or the closest one before it (in the main
     /// view hiding lines, the next shown line's).
     fn row_of(&self, line: usize, cx: &App) -> usize {
+        if !self.filtered {
+            match &self.order {
+                // A line whose row a sort leaves out: the first row.
+                Some(crate::table::RowOrder::Sorted(s)) => return s.row_of(line).unwrap_or(0),
+                Some(crate::table::RowOrder::Reversed(known)) => {
+                    let count = self.base_row_count(cx);
+                    let b = self.base_row_of(line, cx).min(count.saturating_sub(1));
+                    let Some(t) = self.table.as_ref() else {
+                        return 0;
+                    };
+                    let r = t
+                        .parser()
+                        .record_of(b, count, |k| self.base_splits(k, known.as_deref(), cx));
+                    // The inverse of `reversed_line`.
+                    let q = r.start + r.end - 1 - b;
+                    return count.saturating_sub(1).saturating_sub(q);
+                }
+                None => {}
+            }
+        }
+        self.base_row_of(line, cx)
+    }
+
+    /// [`row_of`](Self::row_of) before a table's order.
+    fn base_row_of(&self, line: usize, cx: &App) -> usize {
         match (&self.filter, &self.hidden) {
             (Some(filter), _) if self.filtered => filter.read(cx).row_of(line),
             (_, Some(h)) if line >= h.line_count() => h.row_count() + line - h.line_count(),
@@ -1100,6 +1167,8 @@ impl LogView {
     /// The hidden lines just before `line` (#10), drawn as a gap.
     fn hidden_before(&self, line: usize) -> usize {
         match &self.hidden {
+            // Table mode: the rows filtered out aren't marked (#53).
+            _ if self.table.is_some() => 0,
             Some(h) if !self.filtered && line <= h.line_count() => h.hidden_before(line),
             _ => 0,
         }
@@ -1135,6 +1204,49 @@ impl LogView {
             self.viewport.set_top(self.row_of(top, cx) as f64);
         }
         cx.notify();
+    }
+
+    /// Table mode (#53): the rows sorted, newest first, or in the file's
+    /// order (`None`), keeping the selected line and the top line in place.
+    pub fn set_order(&mut self, order: Option<crate::table::RowOrder>, cx: &mut Context<Self>) {
+        if self.filtered {
+            return;
+        }
+        let cursor = self.line_of(self.cursor, cx);
+        let selected = !matches!(self.selection, Selection::None);
+        let top = self.line_of(self.viewport.first_line(), cx);
+        let reorders = order.as_ref().map(std::mem::discriminant)
+            != self.order.as_ref().map(std::mem::discriminant);
+        self.order = order;
+        let rows = self.row_count(cx);
+        self.viewport.set_line_count(rows);
+        if let Some(line) = cursor {
+            self.cursor = self.row_of(line, cx).min(rows.saturating_sub(1));
+        }
+        self.selection = if selected && rows > 0 {
+            Selection::Line(self.cursor)
+        } else {
+            Selection::None
+        };
+        // A new order starts at its top; the same one keeps its place.
+        if reorders {
+            self.viewport.set_top(0.0);
+            self.following = false;
+        } else if self.following && !self.is_reversed() {
+            self.viewport.set_top(f64::MAX);
+        } else if let Some(top) = top {
+            self.viewport.set_top(self.row_of(top, cx) as f64);
+        }
+        cx.notify();
+    }
+
+    /// Newest first (#53): new lines arrive at the top.
+    pub fn is_reversed(&self) -> bool {
+        matches!(self.order, Some(crate::table::RowOrder::Reversed(_)))
+    }
+
+    pub fn order(&self) -> Option<&crate::table::RowOrder> {
+        self.order.as_ref()
     }
 
     /// The file line of each row.
@@ -1458,6 +1570,14 @@ impl LogView {
         } else {
             0..self.row_count(cx)
         };
+        // Table mode's sorted rows: their lines, in the file's order.
+        if let Some(order) = self.order.as_ref().filter(|_| !self.filtered) {
+            let _ = order;
+            let lines: kloggr_core::search::LineSet =
+                rows.clone().filter_map(|r| self.line_of(r, cx)).collect();
+            let count = lines.len();
+            return Some(SaveLines::Rows(lines, 0..count));
+        }
         Some(match (&self.filter, &self.hidden) {
             (Some(filter), _) if self.filtered => {
                 SaveLines::Rows(filter.read(cx).rows().clone(), rows)
@@ -4210,12 +4330,14 @@ impl Element for LogElement {
                 let rows = vp.line_count();
                 let first = vp.first_line();
                 let shown = (vp.rows().ceil() as usize).min(rows);
-                let (top, bottom) = if view.hidden.is_some() {
+                let (top, bottom) = if view.hidden.is_some() || view.order.is_some() {
                     let line = |row: usize| view.line_of(row, cx).unwrap_or(lines);
                     let last = (first + shown).min(rows).saturating_sub(1);
+                    // Newest first, the last row shown is the oldest.
+                    let (a, b) = (line(first), line(last));
                     (
-                        overview::y_of_line(line(first), lines, height),
-                        overview::y_of_line(line(last) + 1, lines, height),
+                        overview::y_of_line(a.min(b), lines, height),
+                        overview::y_of_line(a.max(b) + 1, lines, height),
                     )
                 } else {
                     let top = overview::y_of_line(first, lines, height);

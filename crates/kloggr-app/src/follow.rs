@@ -295,6 +295,7 @@ impl Crawler {
                     self.apply_table(cx);
                 }
                 self.refresh_search(cx);
+                self.table_grew(cx);
                 self.update_notes(cx);
                 self.check_watches(cx);
             }
@@ -481,6 +482,8 @@ impl Crawler {
     /// stopped: the caller closes the tab, as klogg does.
     pub(crate) fn stop(&mut self, cx: &mut Context<Self>) -> bool {
         self.stop_search();
+        // Table mode's pass (#53): the table keeps the rows it had.
+        self.stop_rows();
         for view in [&self.main, &self.filtered] {
             view.update(cx, |v, _| v.cancel_save());
         }

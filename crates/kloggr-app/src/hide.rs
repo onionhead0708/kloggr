@@ -214,6 +214,10 @@ impl Crawler {
                     c.hide.checked_to = count;
                     c.hide.busy = false;
                     c.push_hidden(cx);
+                    // Table mode (#53): rows starting on a hidden line go.
+                    if c.is_table_mode() {
+                        c.apply_rows(cx);
+                    }
                     // Lines added meanwhile.
                     c.grow_hidden(cx);
                     cx.notify();
@@ -280,7 +284,8 @@ impl Crawler {
     /// [`push_hidden`](Self::push_hidden) when only the lines from `from`
     /// on changed (the file grew).
     fn push_hidden_from(&mut self, from: Option<usize>, cx: &mut Context<Self>) {
-        let lines = self.hide.lines.clone();
+        // With table mode's rows left out and folded lines (#53).
+        let lines = self.main_hidden(cx);
         self.main.update(cx, |v, cx| v.set_hidden(lines, cx));
         self.push_hidden_to_results_from(from, cx);
         cx.notify();

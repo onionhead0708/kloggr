@@ -519,7 +519,7 @@ pub struct Crawler {
     /// Lines and bytes of the file snapshot the running search covers.
     search_covers: (usize, usize),
     /// The running search only adds the lines appended to the file.
-    updating: bool,
+    pub(crate) updating: bool,
     /// Matches an auto-refresh found since the user last looked (#30): the
     /// status bar's "● N new matches".
     pub(crate) new_matches: Option<NewMatches>,
@@ -546,6 +546,10 @@ pub struct Crawler {
     notes_split: Entity<ResizableState>,
     cancel: Arc<AtomicBool>,
     _search: Option<Task<()>>,
+    /// Table mode (#53): the rows the search, the filters and the sort
+    /// give, and the pass finding them.
+    pub(crate) rows: crate::table_rows::TableRowsState,
+    pub(crate) _rows: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -773,6 +777,8 @@ impl Crawler {
             highlighter_sets: None,
             cancel: Arc::default(),
             _search: None,
+            rows: Default::default(),
+            _rows: None,
             _subscriptions: subscriptions,
         }
     }
@@ -859,15 +865,8 @@ impl Crawler {
         }
         self.table = on.then(Default::default);
         self.apply_table(cx);
-        // No search in table mode until it filters the rows (PR 3): the
-        // search stops and its highlights go, and comes back after.
-        if on {
-            let pattern = self.last_pattern.take();
-            self.clear_search(cx);
-            self.last_pattern = pattern;
-        } else if let Some(pattern) = self.last_pattern.clone() {
-            self.run(pattern, cx);
-        }
+        // The search stays: in table mode it filters the rows (#53, the
+        // owner's choice A), and the results view has it again after.
         cx.emit(CrawlerEvent::SessionChanged);
         cx.emit(CrawlerEvent::Status);
     }
@@ -911,6 +910,8 @@ impl Crawler {
             _ => None,
         };
         self.main.update(cx, |v, cx| v.set_table(state, cx));
+        // The rows for the format (the filters and sort name its columns).
+        self.apply_rows(cx);
         cx.notify();
     }
 
@@ -1258,16 +1259,13 @@ impl Crawler {
     /// `replaceCurrentSearch`).
     pub fn start_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.close_suggestions(cx);
-        // Table mode (#53): Search is greyed until it filters the rows.
-        if self.is_table_mode() {
-            return;
-        }
         let text = self.input.read(cx).value().to_string();
         if text.is_empty() {
             self.clear_search(cx);
             return;
         }
-        if std::mem::take(&mut self.keep_results) && self.log.is_some() {
+        // Table mode (#53): no results tabs.
+        if std::mem::take(&mut self.keep_results) && self.log.is_some() && !self.is_table_mode() {
             self.new_results(window, cx);
         }
         let without = self.exclusion(cx);
@@ -1279,7 +1277,7 @@ impl Crawler {
         self.run(self.options.pattern(&text).without(without), cx);
         // Options > Search: the arrow keys then go through the results
         // (klogg issue #171; klogg keeps the focus in the search box).
-        if Preferences::get(cx).search.focus_results {
+        if Preferences::get(cx).search.focus_results && !self.is_table_mode() {
             let focus = self.filtered.focus_handle(cx);
             window.focus(&focus, cx);
         }
@@ -1344,6 +1342,10 @@ impl Crawler {
         self.filtered.update(cx, |v, cx| v.reset(cx));
         self.set_search_highlight(None, cx);
         self.info = SearchInfo::default();
+        // Table mode (#53): the rows the search left out come back.
+        if self.is_table_mode() {
+            self.apply_rows(cx);
+        }
         cx.notify();
     }
 
@@ -1508,13 +1510,6 @@ impl Crawler {
         cx: &mut Context<Self>,
     ) {
         self.stop_search();
-        // Table mode: kept for when it is turned off (see `set_table_mode`).
-        if self.is_table_mode() {
-            self.set_search_highlight(None, cx);
-            self.last_pattern = Some(pattern);
-            cx.notify();
-            return;
-        }
         self.updating = update.is_some();
         let from = update.unwrap_or(0);
         if !self.updating {
@@ -1699,6 +1694,9 @@ impl Crawler {
                     let line = self.current_line;
                     self.filtered.update(cx, |v, cx| v.show_line(line, cx));
                 }
+                // Table mode (#53): the matches filter the rows.
+                let updated = self.updating;
+                self.table_search_done(updated, cx);
                 // The file may have grown during the search.
                 self.refresh_search(cx);
             }
@@ -2359,6 +2357,10 @@ impl Crawler {
         self.input
             .update(cx, |input, cx| input.set_value("", window, cx));
         self.close_suggestions(cx);
+        // Table mode (#53): clearing the box shows every row again.
+        if self.is_table_mode() && self.last_pattern.is_some() {
+            self.clear_search(cx);
+        }
         let focus = self.input.focus_handle(cx);
         window.focus(&focus, cx);
         cx.notify();
@@ -2388,11 +2390,10 @@ impl Crawler {
             Button::new("search")
                 .icon(KloggrIcon::Search)
                 .map(|b| {
-                    // Table mode (#53, the owner): greyed until the search
-                    // filters the rows, with the column filters.
+                    // Table mode (#53): the search keeps the rows with a
+                    // match.
                     if table_mode {
-                        b.tooltip(tr!("Search in table mode comes with the filters"))
-                            .disabled(true)
+                        b.tooltip(tr!("Show the rows with a match (Enter)"))
                     } else {
                         b.tooltip(tr!("Search (Enter)"))
                     }
@@ -5533,12 +5534,12 @@ java.lang.IllegalStateException: boom
         assert!(cx.debug_bounds("table-strip").is_none());
     }
 
-    /// Until the search filters the rows (PR 3), table mode has no search
-    /// (the owner): the bar is in the strip above the table with Search
-    /// greyed, nothing runs or is highlighted, there are no results, and
-    /// the last search comes back with the lines.
+    /// Table mode (#53, the owner's choice A): the search keeps the rows
+    /// with a match in any of their lines; the search bar is in the strip,
+    /// without the results' controls; turning table mode off gives the
+    /// results view its matches.
     #[gpui::test]
-    fn no_search_in_table_mode(cx: &mut TestAppContext) {
+    fn the_search_filters_rows_in_table_mode(cx: &mut TestAppContext) {
         let log = TempLog::with_text("table-search", LOGBACK);
         let (crawler, cx) = crawler(cx, &log);
         cx.update(|_, cx| crate::table::TableFormats::init(None, cx));
@@ -5549,13 +5550,16 @@ java.lang.IllegalStateException: boom
         let highlighted = |crawler: &Entity<Crawler>, cx: &mut VisualTestContext| {
             crawler.read_with(cx, |c, cx| c.main.read(cx).has_search_highlight())
         };
-        assert!(highlighted(&crawler, cx));
+        let shown = |crawler: &Entity<Crawler>, cx: &mut VisualTestContext| {
+            crawler.read_with(cx, |c, cx| c.main.read(cx).shown_lines(cx))
+        };
         let below = cx.debug_bounds("search-split").unwrap();
         assert!(cx.debug_bounds("table-strip").is_none());
 
         crawler.update(cx, |c, cx| c.set_table_mode(true, cx));
         cx.run_until_parked();
-        assert!(!highlighted(&crawler, cx));
+        assert!(highlighted(&crawler, cx));
+        assert_eq!(shown(&crawler, cx), [0, 4], "the rows with \"main\"");
         // The search bar is in the strip, above the table.
         let strip = cx.debug_bounds("table-strip").unwrap();
         let split = cx.debug_bounds("search-split").unwrap();
@@ -5564,25 +5568,26 @@ java.lang.IllegalStateException: boom
         // Keep results is hidden, and its shortcut does nothing.
         cx.dispatch_action(ToggleKeepResults);
         assert!(!crawler.read_with(cx, |c, _| c.keep_results));
-        // No "2 matches found", and no results to export.
-        assert_eq!(matches(&crawler, cx), Vec::<usize>::new());
-        assert_eq!(info(&crawler, cx).text, "");
-        // Enter, or a search started anyway (auto-refresh), doesn't run.
-        let before = info(&crawler, cx);
-        search(&crawler, cx, "ERROR", SearchOptions::default());
-        crawler.update_in(cx, |c, window, cx| {
-            c.run(c.options.pattern("ERROR"), cx);
-            c.search_within_results(window, cx);
-        });
+        // A match on a stack trace line keeps its whole row.
+        search(&crawler, cx, "boom", SearchOptions::default());
+        assert_eq!(shown(&crawler, cx), [1, 2, 3]);
+        // Search within results, which makes results, does nothing.
+        crawler.update_in(cx, |c, window, cx| c.search_within_results(window, cx));
         cx.run_until_parked();
-        assert!(!crawler.read_with(cx, |c, _| c.is_searching()));
-        assert!(!highlighted(&crawler, cx));
-        assert_eq!(info(&crawler, cx).text, before.text);
+        assert_eq!(shown(&crawler, cx), [1, 2, 3]);
+        // No match: no rows. Clearing the box gives them all back.
+        search(&crawler, cx, "nothing here", SearchOptions::default());
+        assert_eq!(shown(&crawler, cx), Vec::<usize>::new());
+        crawler.update_in(cx, |c, window, cx| c.clear_search_text(window, cx));
+        cx.run_until_parked();
+        assert_eq!(shown(&crawler, cx), [0, 1, 2, 3, 4]);
 
-        // Off again: the last search (the one started in table mode) runs.
+        // Off again: every line, and the results view has the matches.
+        search(&crawler, cx, "ERROR", SearchOptions::default());
         crawler.update(cx, |c, cx| c.set_table_mode(false, cx));
         cx.run_until_parked();
         assert_eq!(matches(&crawler, cx), [1]);
+        assert_eq!(shown(&crawler, cx), [0, 1, 2, 3, 4]);
         assert!(highlighted(&crawler, cx));
         assert!(cx.debug_bounds("table-strip").is_none());
     }
@@ -5826,6 +5831,99 @@ java.lang.IllegalStateException: boom
             format(&crawler, cx).as_deref(),
             Some("builtin:logback-log4j")
         );
+    }
+
+    /// Table mode (#53): a column filter, the sort by each header click,
+    /// newest first and fold, in the session; a growing file's new rows
+    /// are filtered and slot into the sort.
+    #[gpui::test]
+    fn filters_sort_and_fold(cx: &mut TestAppContext) {
+        let log = TempLog::with_text("table-rows", LOGBACK);
+        let (crawler, cx) = crawler(cx, &log);
+        cx.update(|_, cx| crate::table::TableFormats::init(None, cx));
+        crawler.update(cx, |c, cx| c.set_table_mode(true, cx));
+        cx.run_until_parked();
+        let shown = |cx: &mut VisualTestContext| {
+            crawler.read_with(cx, |c, cx| c.main.read(cx).shown_lines(cx))
+        };
+        let column = |name: &str, cx: &mut VisualTestContext| {
+            crawler.read_with(cx, |c, cx| {
+                let main = c.main.read(cx);
+                let t = main.table().unwrap();
+                t.parser()
+                    .columns()
+                    .iter()
+                    .position(|c| c.name == name)
+                    .unwrap()
+            })
+        };
+        let (level, time) = (column("level", cx), column("time", cx));
+        let click = |k: usize, cx: &mut VisualTestContext| {
+            crawler.update(cx, |c, cx| c.table_header_clicked(k, cx));
+            cx.run_until_parked();
+        };
+
+        crawler.update(cx, |c, cx| c.set_table_filter(level, "ERROR|WARN", cx));
+        cx.run_until_parked();
+        assert_eq!(shown(cx), [1, 2, 3, 4], "a row with its stack trace");
+        // A bad filter: its error, and no filter.
+        crawler.update(cx, |c, cx| c.set_table_filter(level, "/(/", cx));
+        cx.run_until_parked();
+        assert_eq!(shown(cx), [0, 1, 2, 3, 4]);
+        assert_eq!(crawler.read_with(cx, |c, _| c.rows.errors.len()), 1);
+        crawler.update(cx, |c, cx| c.set_table_filter(level, "", cx));
+        cx.run_until_parked();
+
+        // Level ascending (ERROR, INFO, WARN), descending, then file order.
+        click(level, cx);
+        assert_eq!(shown(cx), [1, 2, 3, 0, 4]);
+        click(level, cx);
+        assert_eq!(shown(cx), [4, 0, 1, 2, 3]);
+        click(level, cx);
+        assert_eq!(shown(cx), [0, 1, 2, 3, 4]);
+        // The time column: newest first, then oldest first again.
+        click(time, cx);
+        assert!(crawler.read_with(cx, |c, _| c.table_newest_first()));
+        assert_eq!(shown(cx), [4, 1, 2, 3, 0]);
+        // Folded: first lines only, newest first too.
+        crawler.update(cx, |c, cx| c.set_table_fold(true, cx));
+        cx.run_until_parked();
+        assert_eq!(shown(cx), [4, 1, 0]);
+        click(time, cx);
+        assert_eq!(shown(cx), [0, 1, 4]);
+
+        // Kept in the session with the filter, and restored.
+        crawler.update(cx, |c, cx| {
+            c.set_table_fold(false, cx);
+            c.set_table_filter(level, "ERROR|INFO", cx);
+            c.table_header_clicked(level, cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(shown(cx), [1, 2, 3, 0]);
+        let saved = crawler.read_with(cx, |c, _| c.table.clone().unwrap());
+        assert_eq!(saved.filters.len(), 1);
+        assert_eq!(
+            saved.sort.as_ref().and_then(|s| s.column.as_deref()),
+            Some("level")
+        );
+        crawler.update(cx, |c, cx| c.set_table_mode(false, cx));
+        cx.run_until_parked();
+        assert_eq!(shown(cx), [0, 1, 2, 3, 4]);
+        crawler.update(cx, |c, cx| {
+            c.table = Some(saved.clone());
+            c.apply_table(cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(shown(cx), [1, 2, 3, 0]);
+
+        // New rows are filtered and slot into the sort.
+        append(
+            &log,
+            "2027-01-02 09:58:02.000 [main] ERROR c.e.Api - again\n2027-01-02 09:58:03.000 [main] WARN  c.e.Api - no\n",
+        );
+        file_changed(&crawler, cx);
+        cx.run_until_parked();
+        assert_eq!(shown(cx), [1, 2, 3, 5, 0]);
     }
 
     /// Table mode: Ctrl+Shift+T (Cmd+Shift+T on macOS), as typed; no

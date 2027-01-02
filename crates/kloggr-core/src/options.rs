@@ -337,6 +337,9 @@ pub struct View {
     /// The text colour of both log views; `None`: the theme's.
     #[serde(with = "crate::highlight::color::optional")]
     pub view_foreground: Option<Color>,
+    /// Table mode (#53): the most rows a column sort keeps. With more rows,
+    /// the table shows the first this many in that order (the top N).
+    pub table_sort_limit: usize,
 }
 
 impl Default for View {
@@ -362,6 +365,7 @@ impl Default for View {
             selection_color: None,
             view_background: None,
             view_foreground: None,
+            table_sort_limit: crate::format::rows::DEFAULT_SORT_LIMIT,
         }
     }
 }

@@ -1,0 +1,535 @@
+//! Table mode's search, column filters, sort and fold (#53): which rows
+//! the table shows, and in what order. klogg has no table mode
+//! (klogg#510).
+//!
+//! The search, the filters and a column sort need a pass over the file
+//! (`kloggr_core::format::rows`), run on a worker with progress and Stop.
+//! Its result reaches the main view in two ways:
+//! - the lines of the rows left out become **hidden lines**, with those of
+//!   Hide Matching Lines (#10) and, folded, the stack trace lines;
+//! - a sort gives the view its rows in order ([`RowOrder::Sorted`]).
+//!
+//! Newest first needs no pass ([`RowOrder::Reversed`]).
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use gpui::Context;
+use kloggr_core::format::filter::{ColumnFilter, FilterError, RowFilter};
+use kloggr_core::format::rows::{self, Progress, Query, Sort, SortedRows, TableRows};
+use kloggr_core::format::{Kind, Parser};
+use kloggr_core::search::{HiddenLines, LineSet};
+use kloggr_core::settings::{SavedFilter, SavedSort};
+
+use crate::crawler::{Crawler, CrawlerEvent};
+use crate::preferences::Preferences;
+use crate::table::RowOrder;
+use crate::{background, tr};
+
+/// A tab's table rows.
+#[derive(Default)]
+pub(crate) struct TableRowsState {
+    /// The last pass's rows; `None`: the file's rows, unfiltered.
+    pub(crate) rows: Option<Arc<TableRows>>,
+    /// The pass running, and how far it is.
+    pub(crate) busy: Option<Progress>,
+    /// The filters that can't be used, by parser column.
+    pub(crate) errors: Vec<(usize, String)>,
+    /// The query `rows` answer, to read on as the file grows.
+    query: Option<(Arc<Parser>, Arc<Query>)>,
+    /// The file grew during a pass: read on when it ends.
+    grew: bool,
+    cancel: Arc<AtomicBool>,
+    generation: u64,
+}
+
+/// The words of a filter error, translated.
+pub(crate) fn filter_error(e: &FilterError) -> String {
+    match e {
+        FilterError::Regex(message) => crate::crawler::error_gist(message),
+        FilterError::Number => tr!("Not a number").to_string(),
+        FilterError::Time => tr!("Not a time").to_string(),
+        FilterError::EmptyRange => tr!("The range ends before it starts").to_string(),
+    }
+}
+
+/// The sort's limit from Options, within what it accepts.
+fn sort_limit(cx: &gpui::App) -> usize {
+    let limit = Preferences::get(cx).view.table_sort_limit;
+    limit.clamp(*rows::SORT_LIMITS.start(), *rows::SORT_LIMITS.end())
+}
+
+/// The first time column: its header toggles newest first.
+pub(crate) fn time_column(parser: &Parser) -> Option<usize> {
+    parser.columns().iter().position(|c| c.kind == Kind::Time)
+}
+
+impl Crawler {
+    /// The parser column named `name`.
+    fn column_named(&self, name: &str, cx: &gpui::App) -> Option<usize> {
+        let main = self.main.read(cx);
+        let t = main.table()?;
+        t.parser().columns().iter().position(|c| c.name == name)
+    }
+
+    /// The sort's column (parser column) and direction; `None` for the
+    /// file's order or newest first.
+    pub(crate) fn table_sort(&self, cx: &gpui::App) -> Option<(usize, bool)> {
+        let sort = self.table.as_ref()?.sort.as_ref()?;
+        let column = self.column_named(sort.column.as_deref()?, cx)?;
+        Some((column, sort.descending))
+    }
+
+    /// Newest first (the time column's header).
+    pub(crate) fn table_newest_first(&self) -> bool {
+        self.table
+            .as_ref()
+            .and_then(|t| t.sort.as_ref())
+            .is_some_and(|s| s.column.is_none())
+    }
+
+    /// A header click on parser column `column`: the time column toggles
+    /// newest first; another sorts ascending, descending, then goes back to
+    /// the file's order.
+    pub(crate) fn table_header_clicked(&mut self, column: usize, cx: &mut Context<Self>) {
+        let (name, is_time) = {
+            let main = self.main.read(cx);
+            let Some(t) = main.table() else { return };
+            let Some(c) = t.parser().columns().get(column) else {
+                return;
+            };
+            (c.name.clone(), time_column(t.parser()) == Some(column))
+        };
+        let current = self.table.as_ref().and_then(|t| t.sort.clone());
+        let next = if is_time {
+            match current {
+                Some(SavedSort { column: None, .. }) => None,
+                _ => Some(SavedSort {
+                    column: None,
+                    descending: true,
+                }),
+            }
+        } else {
+            match current {
+                Some(SavedSort {
+                    column: Some(c),
+                    descending: false,
+                }) if c == name => Some(SavedSort {
+                    column: Some(name),
+                    descending: true,
+                }),
+                Some(SavedSort {
+                    column: Some(c),
+                    descending: true,
+                }) if c == name => None,
+                _ => Some(SavedSort {
+                    column: Some(name),
+                    descending: false,
+                }),
+            }
+        };
+        self.set_table_sort(next, cx);
+    }
+
+    /// Sorts by a column (`Some` with a name), newest first (`Some` without
+    /// one), or the file's order (`None`).
+    pub(crate) fn set_table_sort(&mut self, sort: Option<SavedSort>, cx: &mut Context<Self>) {
+        let Some(t) = self.table.as_mut() else { return };
+        if t.sort == sort {
+            return;
+        }
+        t.sort = sort;
+        self.apply_rows(cx);
+        cx.emit(CrawlerEvent::SessionChanged);
+    }
+
+    /// The filter text of parser column `column`.
+    pub(crate) fn table_filter(&self, column: usize, cx: &gpui::App) -> String {
+        let main = self.main.read(cx);
+        let Some(name) = main
+            .table()
+            .and_then(|t| t.parser().columns().get(column))
+            .map(|c| c.name.as_str())
+        else {
+            return String::new();
+        };
+        self.table
+            .as_ref()
+            .and_then(|t| t.filters.iter().find(|f| f.column == name))
+            .map(|f| f.text.clone())
+            .unwrap_or_default()
+    }
+
+    /// Sets the filter of parser column `column` (empty: none).
+    pub(crate) fn set_table_filter(&mut self, column: usize, text: &str, cx: &mut Context<Self>) {
+        let Some(name) = self
+            .main
+            .read(cx)
+            .table()
+            .and_then(|t| t.parser().columns().get(column))
+            .map(|c| c.name.clone())
+        else {
+            return;
+        };
+        let Some(t) = self.table.as_mut() else { return };
+        let text = text.trim();
+        let before = t.filters.clone();
+        t.filters.retain(|f| f.column != name);
+        if !text.is_empty() {
+            t.filters.push(SavedFilter {
+                column: name,
+                text: text.to_owned(),
+            });
+        }
+        if t.filters != before {
+            self.apply_rows(cx);
+            cx.emit(CrawlerEvent::SessionChanged);
+        }
+    }
+
+    /// Clear filters: every column filter goes (the search stays).
+    pub(crate) fn clear_table_filters(&mut self, cx: &mut Context<Self>) {
+        let Some(t) = self.table.as_mut() else { return };
+        if t.filters.is_empty() {
+            return;
+        }
+        t.filters.clear();
+        self.apply_rows(cx);
+        cx.emit(CrawlerEvent::SessionChanged);
+    }
+
+    /// The filters that apply, by parser column (those with errors left
+    /// out).
+    pub(crate) fn table_filter_count(&self, cx: &gpui::App) -> usize {
+        let errors = self.rows.errors.len();
+        let count = self.table.as_ref().map_or(0, |t| {
+            t.filters
+                .iter()
+                .filter(|f| self.column_named(&f.column, cx).is_some())
+                .count()
+        });
+        count.saturating_sub(errors)
+    }
+
+    /// Fold: each row shows its first line only.
+    pub(crate) fn set_table_fold(&mut self, fold: bool, cx: &mut Context<Self>) {
+        let Some(t) = self.table.as_mut() else { return };
+        if t.fold == fold {
+            return;
+        }
+        t.fold = fold;
+        self.apply_rows(cx);
+        cx.emit(CrawlerEvent::SessionChanged);
+    }
+
+    pub(crate) fn table_fold(&self) -> bool {
+        self.table.as_ref().is_some_and(|t| t.fold)
+    }
+
+    /// The query the table asks for now; `None` outside table mode or
+    /// without a format.
+    fn table_query(&mut self, cx: &mut Context<Self>) -> Option<(Arc<Parser>, Query)> {
+        let saved = self.table.clone()?;
+        let parser = Arc::new(self.main.read(cx).table()?.parser().clone());
+        self.rows.errors.clear();
+        let mut filters = Vec::new();
+        for f in &saved.filters {
+            let Some(column) = parser.columns().iter().position(|c| c.name == f.column) else {
+                continue;
+            };
+            match ColumnFilter::new(&parser, column, &f.text, self.options.match_case) {
+                Ok(filter) => filters.push(filter),
+                Err(e) => self.rows.errors.push((column, filter_error(&e))),
+            }
+        }
+        let matches = self
+            .last_pattern
+            .is_some()
+            .then(|| Arc::new(self.filter.read(cx).matches().clone()));
+        let hidden = self
+            .hide
+            .lines
+            .as_ref()
+            .map(|h| Arc::new(h.lines().clone()));
+        let sort = saved.sort.as_ref().and_then(|s| {
+            let column = parser
+                .columns()
+                .iter()
+                .position(|c| Some(&c.name) == s.column.as_ref())?;
+            Some(Sort {
+                column,
+                descending: s.descending,
+                limit: sort_limit(cx),
+            })
+        });
+        Some((
+            parser,
+            Query {
+                filter: RowFilter::new(filters),
+                matches,
+                hidden,
+                sort,
+            },
+        ))
+    }
+
+    /// Finds the table's rows again: the search, a filter, the sort, fold,
+    /// the format or the file changed. The table keeps its rows until the
+    /// pass ends.
+    pub(crate) fn apply_rows(&mut self, cx: &mut Context<Self>) {
+        self.rows.cancel.store(true, Ordering::Relaxed);
+        self.rows.cancel = Arc::default();
+        self.rows.generation += 1;
+        self.rows.busy = None;
+        self.rows.grew = false;
+        // A search still running gives its matches when done.
+        let searching = self.searching && !self.updating;
+        let (Some((parser, query)), Some(log)) = (self.table_query(cx), self.log.clone()) else {
+            self.rows.rows = None;
+            self.rows.query = None;
+            self.push_rows(cx);
+            return;
+        };
+        if searching {
+            cx.notify();
+            return;
+        }
+        if query.is_plain() && !self.table_fold() {
+            self.rows.rows = None;
+            self.rows.query = None;
+            self.push_rows(cx);
+            return;
+        }
+        let query = Arc::new(query);
+        self.rows.query = Some((parser.clone(), query.clone()));
+        self.run_rows(log, parser, query, None, cx);
+    }
+
+    /// Reads the lines added since the last pass (the file grew).
+    pub(crate) fn grow_rows(&mut self, cx: &mut Context<Self>) {
+        let (Some(rows), Some((parser, _)), Some(log)) = (
+            self.rows.rows.clone(),
+            self.rows.query.clone(),
+            self.log.clone(),
+        ) else {
+            return;
+        };
+        if self.rows.busy.is_some() {
+            self.rows.grew = true;
+            return;
+        }
+        if log.line_count() <= rows.line_count() {
+            return;
+        }
+        // The search's new matches, the hide pattern's new lines.
+        let Some((_, query)) = self.table_query(cx) else {
+            return;
+        };
+        let query = Arc::new(query);
+        self.rows.query = Some((parser.clone(), query.clone()));
+        self.run_rows(log, parser, query, Some(rows), cx);
+    }
+
+    /// The file grew: the rows read on, unless a search reads the new lines
+    /// first (it reads them on when it is done).
+    pub(crate) fn table_grew(&mut self, cx: &mut Context<Self>) {
+        let search_refreshes = self.last_pattern.is_some() && self.options.auto_refresh;
+        if self.is_table_mode() && !search_refreshes {
+            self.grow_rows(cx);
+        }
+    }
+
+    /// The search is done: its matches filter the rows.
+    pub(crate) fn table_search_done(&mut self, updated: bool, cx: &mut Context<Self>) {
+        if !self.is_table_mode() {
+            return;
+        }
+        if updated && self.rows.rows.is_some() {
+            self.grow_rows(cx);
+        } else {
+            self.apply_rows(cx);
+        }
+    }
+
+    fn run_rows(
+        &mut self,
+        log: Arc<kloggr_core::file::LogFile>,
+        parser: Arc<Parser>,
+        query: Arc<Query>,
+        from: Option<Arc<TableRows>>,
+        cx: &mut Context<Self>,
+    ) {
+        let cancel = self.rows.cancel.clone();
+        let generation = self.rows.generation;
+        self.rows.busy = Some(Progress {
+            done: 0,
+            total: log.line_count() - from.as_ref().map_or(0, |r| r.line_count()),
+        });
+        let (tx, rx) = async_channel::unbounded();
+        background::spawn_blocking(
+            "kloggr-table",
+            move || {
+                let progress = |p| {
+                    tx.send_blocking(Err(p)).ok();
+                };
+                let result = match from {
+                    Some(rows) => {
+                        let mut rows = Arc::unwrap_or_clone(rows);
+                        rows.extend(&log, &parser, &query, &cancel, progress)
+                            .map(|()| rows)
+                    }
+                    None => TableRows::build(&log, &parser, &query, &cancel, progress),
+                };
+                if let Ok(rows) = result {
+                    tx.send_blocking(Ok(rows)).ok();
+                }
+            },
+            cx,
+        );
+        self._rows = Some(cx.spawn(async move |this, cx| {
+            while let Ok(event) = rx.recv().await {
+                let done = event.is_ok();
+                let gone = this
+                    .update(cx, |c, cx| {
+                        if c.rows.generation != generation {
+                            return;
+                        }
+                        match event {
+                            Err(p) => c.rows.busy = Some(p),
+                            Ok(rows) => {
+                                c.rows.busy = None;
+                                c.rows.rows = Some(Arc::new(rows));
+                                c.push_rows(cx);
+                                if std::mem::take(&mut c.rows.grew) {
+                                    c.grow_rows(cx);
+                                }
+                            }
+                        }
+                        cx.emit(CrawlerEvent::Status);
+                        cx.notify();
+                    })
+                    .is_err();
+                if gone || done {
+                    break;
+                }
+            }
+        }));
+        cx.emit(CrawlerEvent::Status);
+        cx.notify();
+    }
+
+    /// Stop: the pass ends; the table keeps the rows it had.
+    pub(crate) fn stop_rows(&mut self) -> bool {
+        self.rows.cancel.store(true, Ordering::Relaxed);
+        self.rows.generation += 1;
+        self._rows = None;
+        self.rows.busy.take().is_some()
+    }
+
+    /// The main view's hidden lines: Hide Matching Lines' (#10) and, in
+    /// table mode, the rows left out and the folded lines.
+    pub(crate) fn main_hidden(&self, cx: &gpui::App) -> Option<Arc<HiddenLines>> {
+        let user = self.hide.lines.clone();
+        let Some(rows) = self.rows.rows.as_ref().filter(|_| self.is_table_mode()) else {
+            return user;
+        };
+        // A sort gives its own rows.
+        if rows.records().is_some() {
+            return user;
+        }
+        let fold = self.table_fold();
+        if rows.left_out().is_empty() && !(fold && !rows.continuations().is_empty()) {
+            return user;
+        }
+        let mut set: LineSet = user.as_ref().map(|h| h.lines().clone()).unwrap_or_default();
+        set.union_with(rows.left_out());
+        if fold {
+            set.union_with(rows.continuations());
+        }
+        let lines = self.log.as_ref().map_or(0, |l| l.line_count());
+        let _ = cx;
+        Some(Arc::new(HiddenLines::new(set, lines)))
+    }
+
+    /// Gives the main view the table's rows: hidden lines, then the order.
+    pub(crate) fn push_rows(&mut self, cx: &mut Context<Self>) {
+        let hidden = self.main_hidden(cx);
+        self.main.update(cx, |v, cx| v.set_hidden(hidden, cx));
+        let order = self.table_order(cx);
+        self.main.update(cx, |v, cx| v.set_order(order, cx));
+        cx.emit(CrawlerEvent::Status);
+        cx.notify();
+    }
+
+    fn table_order(&self, _cx: &gpui::App) -> Option<RowOrder> {
+        if !self.is_table_mode() {
+            return None;
+        }
+        let rows = self.rows.rows.as_ref();
+        if let Some(rows) = rows.filter(|r| r.records().is_some()) {
+            let hidden = self
+                .hide
+                .lines
+                .as_ref()
+                .map(|h| Arc::new(h.lines().clone()));
+            return Some(RowOrder::Sorted(Arc::new(SortedRows::new(
+                rows,
+                self.table_fold(),
+                hidden,
+            ))));
+        }
+        self.table_newest_first().then(|| {
+            // Folded, the stack trace lines are hidden: each row is a line.
+            let known = rows.map(|r| Arc::new(r.continuations().clone()));
+            RowOrder::Reversed(known)
+        })
+    }
+
+    /// The strip's words for the rows (#53): how many are shown of how
+    /// many, the filters, and the sort.
+    pub(crate) fn table_rows_text(&self, cx: &gpui::App) -> Option<String> {
+        if let Some(p) = self.rows.busy {
+            let percent = (p.done * 100).checked_div(p.total).unwrap_or(0);
+            return Some(tr!("Reading the rows… {percent} %", percent = percent).to_string());
+        }
+        let rows = self.rows.rows.as_ref()?;
+        let kept = rows.kept();
+        Some(match self.table_sort(cx) {
+            Some((column, descending)) if rows.is_top() => {
+                let name = self.column_name(column, cx);
+                let arrow = if descending { "↓" } else { "↑" };
+                tr!(
+                    "Top {count} of {total} rows by {column} {arrow}",
+                    count = group(rows.records().map_or(0, <[_]>::len)),
+                    total = group(kept),
+                    column = name,
+                    arrow = arrow
+                )
+                .to_string()
+            }
+            _ => tr!("{count} rows", count = group(kept)).to_string(),
+        })
+    }
+
+    pub(crate) fn column_name(&self, column: usize, cx: &gpui::App) -> String {
+        self.main
+            .read(cx)
+            .table()
+            .and_then(|t| t.parser().columns().get(column))
+            .map(|c| c.name.clone())
+            .unwrap_or_default()
+    }
+}
+
+/// A count with thousands separators, as the status bar writes them.
+pub(crate) fn group(n: usize) -> String {
+    let digits = n.to_string();
+    let mut out = String::new();
+    for (i, c) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    out
+}

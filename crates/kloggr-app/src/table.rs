@@ -172,6 +172,16 @@ pub fn choose(parsers: &[Parser], log: &LogFile, id: Option<&str>) -> Option<usi
     parsers.iter().position(|p| std::ptr::eq(p, found))
 }
 
+/// Table mode's rows in another order than the file's (#53).
+#[derive(Clone, Debug)]
+pub enum RowOrder {
+    /// Sorted by a column: the rows kept, in order.
+    Sorted(Arc<kloggr_core::format::rows::SortedRows>),
+    /// Newest first: the file's rows backwards. The continuation lines,
+    /// when a pass found them, else each line is split to know.
+    Reversed(Option<Arc<kloggr_core::search::LineSet>>),
+}
+
 /// The format and columns of a view in table mode.
 pub struct TableState {
     parsers: Arc<[Parser]>,
@@ -277,6 +287,16 @@ impl TableState {
     /// belong to the row above), else in the last one.
     pub fn spanning(&self) -> bool {
         self.format().continuation == Continuation::RowAbove
+    }
+
+    /// Whether line `line` splits: it starts a row, unless its format
+    /// gives lines that don't split rows of their own.
+    pub fn splits(&self, log: &LogFile, line: usize) -> bool {
+        if !self.parser().joins_continuations() {
+            return true;
+        }
+        log.text_line_head(line, table::PARSE_LIMIT)
+            .is_some_and(|l| self.parser().is_match(log.encoding().decode(&l).as_bytes()))
     }
 
     /// Line `bytes` (as shown) as a row.
