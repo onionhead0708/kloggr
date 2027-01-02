@@ -197,10 +197,14 @@ impl FilteredLines {
         if !self.has_context() {
             return;
         }
-        // With hidden lines the context after a match can reach further
-        // back than `after` lines: rebuilt (new hidden lines rebuild it too).
-        if line_count < old || self.hidden.is_some() {
+        if line_count < old {
             self.rebuild_context();
+            return;
+        }
+        // With hidden lines the context after a match can reach further
+        // back than `after` lines: the tail is done again.
+        if self.hidden.is_some() {
+            self.rebuild_from(old);
             return;
         }
         // Only matches within `after` lines of the old end gain context.
@@ -234,6 +238,57 @@ impl FilteredLines {
         }
     }
 
+    /// [`set_hidden`](Self::set_hidden) for a set that differs from the
+    /// current one only at `from` and after: the file grew, and its new
+    /// lines were checked (following). Only the context that can reach
+    /// those lines is done again.
+    pub fn set_hidden_from(&mut self, hidden: Option<Arc<HiddenLines>>, from: usize) {
+        if hidden.is_none() || self.hidden.is_none() {
+            return self.set_hidden(hidden);
+        }
+        self.hidden = hidden;
+        if self.has_context() {
+            self.rebuild_from(from);
+        }
+    }
+
+    /// The lines from `from` on changed (grown, or hidden differently):
+    /// does the context of the matches whose windows reach them again.
+    fn rebuild_from(&mut self, from: usize) {
+        let Some(h) = self.hidden.clone() else {
+            return self.rebuild_context();
+        };
+        if !self.has_context() {
+            return;
+        }
+        self.generation += 1;
+        // The line `n` shown lines before `line` (0 when there are fewer).
+        let back = |line: usize, n: usize| {
+            let mut l = line;
+            for _ in 0..n {
+                match h.prev_shown(l) {
+                    Some(p) => l = p,
+                    None => return 0,
+                }
+            }
+            l
+        };
+        // Only lines from `from` on can have changed: they are dropped, and
+        // done again with the matches whose windows reach them, from
+        // `reach` on (the earlier ones end `after` shown lines before).
+        let reach = back(from, self.after);
+        self.with_context.remove_from(from);
+        self.all.remove_from(from);
+        let mut tail = LineSet::new();
+        for m in self.matches.iter_from(reach) {
+            self.context_into(m, &mut tail);
+        }
+        self.with_context.union_with(&tail);
+        self.with_context.union_with(&self.records);
+        self.all.union_with(&self.with_context);
+        self.all.union_with(&self.marks);
+    }
+
     fn context_of(&self, line: usize) -> std::ops::RangeInclusive<usize> {
         let last = self.line_count.saturating_sub(1).max(line);
         line.saturating_sub(self.before)..=(line + self.after).min(last)
@@ -241,27 +296,33 @@ impl FilteredLines {
 
     /// Adds the context lines of the match on `line` to `out`.
     fn context_into(&self, line: usize, out: &mut LineSet) {
-        let hidden = self
-            .hidden
-            .as_ref()
-            .filter(|h| line < h.line_count() && h.hidden_count() > 0);
         let range = self.context_of(line);
-        let Some(h) = hidden.filter(|h| {
-            // Nothing hidden in the window: the plain range (cheap).
-            h.lines().rank(*range.end() + 1) != h.lines().rank(*range.start())
+        let Some(h) = self.hidden.as_ref().filter(|h| {
+            line < h.line_count()
+                // Nothing hidden in the window: the plain range (cheap).
+                && h.lines()
+                    .iter_from(*range.start())
+                    .next()
+                    .is_some_and(|l| l <= *range.end())
         }) else {
             out.insert_range(range);
             return;
         };
-        // Rows of the main view: `row` is the first shown line from `line`.
-        let row = h.shown_before(line);
-        let own = usize::from(!h.is_hidden(line));
+        // The shown lines next to it, as rows of the main view are.
         out.insert(line);
-        let shown = (row.saturating_sub(self.before)..row).chain(row + own..row + own + self.after);
-        for r in shown {
-            match h.line_at(r) {
-                Some(l) if l < self.line_count.max(line + 1) => {
-                    out.insert(l);
+        let mut l = line;
+        for _ in 0..self.before {
+            let Some(p) = h.prev_shown(l) else { break };
+            out.insert(p);
+            l = p;
+        }
+        let end = self.line_count.max(line + 1);
+        let mut l = line + 1;
+        for _ in 0..self.after {
+            match h.next_shown(l) {
+                Some(n) if n < end => {
+                    out.insert(n);
+                    l = n + 1;
                 }
                 _ => break,
             }
@@ -609,6 +670,83 @@ mod tests {
     }
 
     /// #194: context lines are the shown ones, as in the main view.
+    /// Context with hidden lines against a model (`before` shown lines
+    /// before each match, `after` after), built at once, as a followed file
+    /// grows (the real order: line count, hidden set, then matches), and
+    /// with hidden runs longer than the steps walked one by one (#196).
+    #[test]
+    fn hidden_context_matches_a_model() {
+        let mut seed = 0x2545_f491_4f6c_dd1du64;
+        let mut rand = move |n: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed % n.max(1) as u64) as usize
+        };
+        let model = |count: usize, hidden: &[bool], matches: &[usize], b: usize, a: usize| {
+            let shown: Vec<usize> = (0..count).filter(|&l| !hidden[l]).collect();
+            let mut out = std::collections::BTreeSet::new();
+            for &m in matches {
+                out.insert(m);
+                out.extend(shown.iter().rev().filter(|&&l| l < m).take(b));
+                out.extend(shown.iter().filter(|&&l| l > m).take(a));
+            }
+            out.into_iter().collect::<Vec<_>>()
+        };
+        let set = |hidden: &[bool], count: usize| {
+            let lines: LineSet = (0..count).filter(|&l| hidden[l]).collect();
+            Some(Arc::new(HiddenLines::new(lines, count)))
+        };
+        for case in 0..400 {
+            let count = 1 + rand(300);
+            // Runs: sometimes long, to go past the stepped lines.
+            let run = if case % 3 == 0 { 80 } else { 4 };
+            let mut hidden = vec![false; count];
+            let mut l = 0;
+            while l < count {
+                let len = 1 + rand(run);
+                let on = rand(3) != 0;
+                for h in hidden.iter_mut().skip(l).take(len) {
+                    *h = on;
+                }
+                l += len;
+            }
+            let matches: Vec<usize> = (0..count).filter(|&l| !hidden[l] && rand(8) == 0).collect();
+            let (b, a) = (rand(5), rand(5));
+            // At once.
+            let mut f = FilteredLines::new();
+            f.set_context(b, a, count);
+            f.set_hidden(set(&hidden, count));
+            f.add_matches(&matches);
+            let want = model(count, &hidden, &matches, b, a);
+            assert_eq!(rows(&f), want, "case {case}: at once");
+            // Growing in steps, the new lines shown first, then checked.
+            let mut g = FilteredLines::new();
+            g.set_context(b, a, 0);
+            let mut at = 0;
+            while at < count {
+                let next = (at + 1 + rand(60)).min(count);
+                g.set_line_count(next);
+                let unchecked: Vec<bool> = (0..next).map(|l| l < at && hidden[l]).collect();
+                g.set_hidden_from(set(&unchecked, next), at);
+                g.set_hidden_from(set(&hidden[..next], next), at);
+                let new: Vec<usize> = matches
+                    .iter()
+                    .copied()
+                    .filter(|&m| m >= at && m < next)
+                    .collect();
+                g.add_matches(&new);
+                let seen: Vec<usize> = matches.iter().copied().filter(|&m| m < next).collect();
+                assert_eq!(
+                    rows(&g),
+                    model(next, &hidden[..next], &seen, b, a),
+                    "case {case}: grown to {next}"
+                );
+                at = next;
+            }
+        }
+    }
+
     #[test]
     fn context_leaves_out_hidden_lines() {
         let hidden = |lines: &[usize], count| {
@@ -673,5 +811,59 @@ mod tests {
         f.set_whole_records(false);
         assert_eq!(rows(&f), [2, 12]);
         assert_eq!(f.shown_with_matches(), 1);
+    }
+}
+
+/// How long context with hidden lines takes on big files (#196). Run it in
+/// a release build:
+/// `cargo test --release -p kloggr-core --lib hidden_context_time -- --ignored --nocapture`
+#[cfg(test)]
+mod timing {
+    use super::*;
+
+    #[test]
+    #[ignore = "timing: run in a release build"]
+    fn hidden_context_time() {
+        for lines in [1_000_000usize, 10_000_000] {
+            // 99% hidden: one shown line in 100; a match every 10 shown.
+            let mut hidden = Vec::with_capacity(lines);
+            let mut matches = Vec::new();
+            for l in 0..lines {
+                if l % 100 != 0 {
+                    hidden.push(l);
+                } else if (l / 100) % 10 == 0 {
+                    matches.push(l);
+                }
+            }
+            let mut set = LineSet::new();
+            set.append_sorted(&hidden);
+            let h = Arc::new(HiddenLines::new(set, lines));
+            let mut f = FilteredLines::new();
+            f.set_context(3, 3, lines);
+            f.add_matches(&matches);
+            let t = std::time::Instant::now();
+            f.set_hidden(Some(h.clone()));
+            let full = t.elapsed();
+            // A follow tick: 100 new lines, then the hidden set grows.
+            let t = std::time::Instant::now();
+            f.set_line_count(lines + 100);
+            let mut grown = (*h).clone();
+            grown.set_line_count(lines + 100);
+            let new: Vec<usize> = (lines..lines + 100).filter(|l| l % 100 != 0).collect();
+            let h2 = Arc::new(grown.clone());
+            f.set_hidden_from(Some(h2), lines);
+            grown.add(&new);
+            f.set_hidden_from(Some(Arc::new(grown)), lines);
+            let tick = t.elapsed();
+            eprintln!(
+                "{lines} lines, {} matches: rebuild {full:?}, follow tick {tick:?}",
+                matches.len()
+            );
+            if !cfg!(debug_assertions) && lines == 10_000_000 {
+                // Measured 45 ms and 2 ms (0.73 s for both before).
+                assert!(full.as_millis() < 200, "{full:?}");
+                assert!(tick.as_millis() < 50, "{tick:?}");
+            }
+        }
     }
 }

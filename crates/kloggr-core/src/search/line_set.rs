@@ -99,6 +99,32 @@ impl LineSet {
         self.0.iter().map(|l| l as usize)
     }
 
+    /// The lines from `line` on, in order; cheaper than [`next_after`]
+    /// (no rank) for walking a few lines.
+    ///
+    /// [`next_after`]: Self::next_after
+    pub fn iter_from(&self, line: usize) -> impl Iterator<Item = usize> + '_ {
+        let mut it = self.0.iter();
+        it.advance_to(line as u64);
+        it.map(|l| l as usize)
+    }
+
+    /// The lines before `line`, last first.
+    pub fn iter_back_before(&self, line: usize) -> impl Iterator<Item = usize> + '_ {
+        let mut it = self.0.iter();
+        match line.checked_sub(1) {
+            Some(last) => it.advance_back_to(last as u64),
+            // Nothing is before line 0: an empty iterator.
+            None => it.advance_to(u64::MAX),
+        }
+        it.rev().map(|l| l as usize).filter(move |&l| l < line)
+    }
+
+    /// Removes the lines from `line` on.
+    pub fn remove_from(&mut self, line: usize) {
+        self.0.remove_range(line as u64..);
+    }
+
     /// Splits `0..total` into `buckets` equal parts and counts the lines of
     /// the set in each, up to `cap`, leaving out lines where `skip` is true.
     /// Returns `(bucket, count)` for the non-empty buckets, in order.

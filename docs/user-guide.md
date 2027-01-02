@@ -348,7 +348,9 @@ many lines before and after each match in the filtered view, like
 (highlighters still colour them), and a thin line separates groups that
 aren't next to each other in the file. They change the view at once, also
 while following a file; the match count and the overview bar count only the
-matches. With **Marks** shown alone there is no context. Empty is 0. The
+matches. With **Marks** shown alone there is no context. Lines hidden
+from the main view (**Hide matching lines**, below) don't count: After 3
+shows the next three shown lines. Empty is 0. The
 fields start from **Options > General > Context lines**, apply to every
 results tab of the file, and are not saved with the file or the session.
 
