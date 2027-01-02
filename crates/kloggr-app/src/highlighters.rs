@@ -96,6 +96,7 @@ pub fn shortcuts() -> Vec<Shortcut> {
             context: view,
             keys: keys(label + 1),
             action: Box::new(SetColorLabel { label }),
+            menu_first: false,
         })
         .collect();
     out.push(Shortcut::new(
@@ -111,6 +112,7 @@ pub fn shortcuts() -> Vec<Shortcut> {
         context: view,
         keys: keys(0),
         action: Box::new(ClearColorLabels),
+        menu_first: false,
     });
     // Color Lines (#42), beside the labels: Alt+Shift+1…9, Alt+Shift+D,
     // Alt+Shift+0 (Option on macOS).
@@ -142,6 +144,7 @@ pub fn shortcuts() -> Vec<Shortcut> {
         context: view,
         keys: vec![format!("alt-shift-{}", color + 1)],
         action: Box::new(SetColorLine { color }),
+        menu_first: false,
     }));
     out.push(Shortcut::new(
         "logview.color_lines_next",
