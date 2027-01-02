@@ -571,8 +571,9 @@ impl Crawler {
                 s
             })
         };
-        let context_before = context_input(defaults.0, tr!("Before"), cx);
-        let context_after = context_input(defaults.1, tr!("After"), cx);
+        // The arrows say which is which; "0" is what empty means.
+        let context_before = context_input(defaults.0, "0".into(), cx);
+        let context_after = context_input(defaults.1, "0".into(), cx);
         let qf = QuickFind::new(window, cx);
         let go_to = GoToLine::new(window, cx);
         let main_focus = main.focus_handle(cx);
@@ -1823,13 +1824,14 @@ impl Crawler {
 
     /// The search history (klogg: the search combo box's list), with
     /// klogg's "Clear search history" and "Edit search history".
-    fn history_button(&self, _: &mut Context<Self>) -> impl IntoElement {
+    /// The recent searches drop-down, inside the search box at its end, so
+    /// the two read as one control (#195).
+    fn history_button(&self, _: &mut Context<Self>) -> impl IntoElement + use<> {
         Button::new("history")
             .icon(IconName::ChevronDown)
             .tooltip(tr!("Recent searches"))
-            .small()
-            // Like the Filters button next to it.
-            .outline()
+            .xsmall()
+            .ghost()
             .dropdown_menu(|menu, _, cx| {
                 let history = SavedSearches::get(cx).history;
                 let mut menu = menu.max_h(px(420.));
@@ -1953,7 +1955,11 @@ impl Crawler {
     fn context_event(&mut self, event: &InputEvent, window: &mut Window, cx: &mut Context<Self>) {
         match event {
             InputEvent::PressEnter { .. } => self.start_search(window, cx),
-            InputEvent::Change => self.context_edited(cx),
+            InputEvent::Change => {
+                self.context_edited(cx);
+                // A bad value changes nothing but its border.
+                cx.notify();
+            }
             _ => {}
         }
     }
@@ -2112,24 +2118,27 @@ impl Crawler {
     }
 
     /// The context fields, after the visibility drop-down: lines before and
-    /// after each match.
+    /// after each match. Each is a narrow box with its arrow inside, and
+    /// the tooltip on both (#195); a value that isn't a line count gets a
+    /// red border (the last good one stays in use).
     fn context_fields(&self, cx: &gpui::App) -> impl IntoElement {
-        let muted = cx.theme().muted_foreground;
-        // An arrow before each field says which it is once a number hides
-        // the placeholder.
+        let (muted, danger) = (cx.theme().muted_foreground, cx.theme().danger);
         let field = |id: &'static str,
                      arrow: &'static str,
                      input: &Entity<InputState>,
                      tip: gpui::SharedString| {
+            let bad = kloggr_core::options::parse_context_lines(&input.read(cx).value()).is_none();
             div()
                 .id(id)
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap_0p5()
+                .w(px(60.))
                 .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
-                .child(div().text_sm().text_color(muted).child(arrow))
-                .child(div().w(px(64.)).child(Input::new(input).small()))
+                .when(bad, |d| d.debug_selector(move || format!("{id}-error")))
+                .child(
+                    Input::new(input)
+                        .small()
+                        .prefix(div().text_sm().text_color(muted).child(arrow))
+                        .when(bad, |i| i.border_color(danger).focus_bordered(false)),
+                )
         };
         div()
             .flex()
@@ -2369,13 +2378,13 @@ impl Crawler {
                     .child(
                         Input::new(&self.input)
                             .small()
+                            .suffix(self.history_button(cx))
                             .when(self.info.error, |input| {
                                 input.border_color(cx.theme().danger).focus_bordered(false)
                             }),
                     )
                     .children(self.render_suggestions(cx)),
             )
-            .child(self.history_button(cx))
             .child(clear)
             .child(action_button)
             .child(
@@ -3679,6 +3688,21 @@ mod tests {
         // Not a number: that field keeps its last value; empty is 0.
         set(cx, "x", "");
         assert_eq!(rows(cx), [4, 5, 11, 12]);
+        // It shows with a red border (#195).
+        let errors = |cx: &mut VisualTestContext| {
+            crawler.update(cx, |_, cx| cx.notify());
+            cx.run_until_parked();
+            (
+                cx.debug_bounds("context-before-error").is_some(),
+                cx.debug_bounds("context-after-error").is_some(),
+            )
+        };
+        assert_eq!(errors(cx), (true, false));
+        set(cx, "99", "1001");
+        assert_eq!(errors(cx), (false, true));
+        set(cx, "x", "");
+        set(cx, "1", "");
+        assert_eq!(errors(cx), (false, false));
         // A new search, and the next results tab, keep them.
         assert_eq!(
             search(&crawler, cx, "^line 9 ", SearchOptions::default()),
