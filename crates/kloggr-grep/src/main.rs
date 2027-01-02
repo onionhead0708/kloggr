@@ -19,7 +19,7 @@ use std::time::Instant;
 use kloggr_core::encoding::Encoding;
 use kloggr_core::file::{LogFile, OpenOptions};
 use kloggr_core::format::delimited::{Delimited, RowWriter};
-use kloggr_core::format::{self, Formats, Parser};
+use kloggr_core::format::{self, Formats, Layout, Parser};
 use kloggr_core::search::{self, Matcher, Pattern};
 
 const USAGE: &str = "\
@@ -44,6 +44,9 @@ Options:
       --encoding NAME    read the files as NAME (e.g. utf-16le, latin1)
                          instead of detecting the encoding
       --hide-ansi        remove ANSI color sequences before matching
+      --time             print indexing and search times on stderr
+      --help             show this help
+  -V, --version          show the version
 
 Columns (kloggr's log formats, as in its table mode):
       --csv              print the matching lines split into columns, as CSV
@@ -52,15 +55,15 @@ Columns (kloggr's log formats, as in its table mode):
                          one whose file patterns match the file, else the
                          one detected from its lines); alone, prints TSV
       --columns A,B,...  the columns to print, in this order (default: the
-                         format's shown columns)
+                         columns kloggr's table shows for the format)
       --bom              start CSV with a UTF-8 byte order mark (for Excel)
       --no-formula-guard don't put ' before cells starting with = + - @
       --list-formats     list the log formats and their columns
-  With -H and -n, the file and line number come first as columns. A line
-  that doesn't split goes whole in the last column.
-      --time             print indexing and search times on stderr
-      --help             show this help
-  -V, --version          show the version
+  With -H and -n, the file and line number come first as columns. Lines
+  that don't split (a stack trace) join their row's last column, one per
+  line, and a match in them prints that row; a line with no row above it
+  goes whole in the last column. Separators inside quotes aren't
+  recognized, and numbers are read with a '.' whatever the locale.
 
 Exit status: 0 if a line was printed or counted, 1 if none, 2 on an error.";
 
@@ -232,8 +235,9 @@ fn column_list(text: &str) -> Vec<String> {
 }
 
 /// The user's formats (`formats.toml` in kloggr's settings) and the
-/// built-in ones; formats that can't be used are reported on stderr.
-fn parsers() -> Vec<Parser> {
+/// built-in ones, with the saved column layouts; formats that can't be used
+/// are reported on stderr.
+fn parsers() -> (Vec<Parser>, Vec<Layout>) {
     let formats = kloggr_core::settings::config_dir()
         .map(|d| Formats::load(&d))
         .unwrap_or_default();
@@ -241,7 +245,7 @@ fn parsers() -> Vec<Parser> {
     for e in errors {
         eprintln!("kloggr-grep: warning: {e}");
     }
-    parsers
+    (parsers, formats.layouts)
 }
 
 fn list_formats(parsers: &[Parser], out: &mut impl Write) -> io::Result<()> {
@@ -270,7 +274,7 @@ fn main() -> ExitCode {
     let args = match Args::parse(std::env::args_os().skip(1)) {
         Ok(Parsed::Run(args)) => args,
         Ok(Parsed::ListFormats) => {
-            let _ = list_formats(&parsers(), &mut io::stdout().lock());
+            let _ = list_formats(&parsers().0, &mut io::stdout().lock());
             return ExitCode::SUCCESS;
         }
         Ok(Parsed::Help) => {
@@ -451,14 +455,23 @@ struct Table {
     format: Option<String>,
     columns: Option<Vec<String>>,
     parsers: Vec<Parser>,
+    /// The column layouts saved in kloggr, which give the default columns.
+    layouts: Vec<Layout>,
     /// The current file's parser, and the index of each printed column.
     current: Option<(usize, Vec<usize>)>,
+    /// The end of the last row printed: a later match in the same row (a
+    /// stack trace line) isn't printed again.
+    printed: usize,
     /// The printed columns' names, from the first file.
     header: Option<Vec<String>>,
 }
 
 impl Table {
-    fn new(args: &Args, kind: Delimited, parsers: Vec<Parser>) -> Result<Self, String> {
+    fn new(
+        args: &Args,
+        kind: Delimited,
+        (parsers, layouts): (Vec<Parser>, Vec<Layout>),
+    ) -> Result<Self, String> {
         if let Some(name) = &args.format
             && !parsers.iter().any(|p| p.name().eq_ignore_ascii_case(name))
         {
@@ -473,7 +486,9 @@ impl Table {
             format: args.format.clone(),
             columns: args.columns.clone(),
             parsers,
+            layouts,
             current: None,
+            printed: 0,
             header: None,
         })
     }
@@ -516,9 +531,15 @@ impl Table {
                         })
                 })
                 .collect::<Result<_, _>>()?,
-            None => (0..parser.columns().len())
-                .filter(|&k| !parser.columns()[k].hidden)
-                .collect(),
+            // The columns shown in kloggr's table for this format.
+            None => {
+                let layout = self.layouts.iter().find(|l| l.format == parser.format().id);
+                Layout::apply(layout, parser)
+                    .into_iter()
+                    .filter(|c| !c.1)
+                    .map(|c| c.0)
+                    .collect()
+            }
         };
         let names: Vec<String> = picked
             .iter()
@@ -548,6 +569,7 @@ impl Table {
             }
         }
         self.current = Some((index, picked));
+        self.printed = 0;
         Ok(())
     }
 
@@ -565,14 +587,32 @@ impl Table {
         let mut w = RowWriter::new(out, self.kind, false, self.formula_guard)?;
         let mut scratch = parser.scratch();
         let mut fields = Vec::new();
+        let text_of = |k: usize| {
+            log.text_line(k)
+                .map(|raw| String::from_utf8_lossy(&decoded(log, &raw)).into_owned())
+        };
         for &n in lines {
-            let Some(raw) = log.text_line(n) else {
+            if n < self.printed {
+                continue;
+            }
+            // The whole row: the line that splits, and its stack trace.
+            let record = parser.record_of(n, log.line_count(), |k| {
+                text_of(k).is_some_and(|t| parser.is_match(t.as_bytes()))
+            });
+            self.printed = record.end;
+            let n = record.start;
+            let Some(first) = text_of(n) else {
                 continue;
             };
-            let line = decoded(log, &raw);
-            let text = String::from_utf8_lossy(&line);
-            let split = parser.fields_with(text.as_bytes(), &mut scratch, &mut fields);
+            let mut text = first;
+            let head_len = text.len();
+            for k in record.start + 1..record.end {
+                text.push('\n');
+                text.push_str(&text_of(k).unwrap_or_default());
+            }
+            let split = parser.fields_with(&text.as_bytes()[..head_len], &mut scratch, &mut fields);
             let number = (n + 1).to_string();
+            let joined: String;
             let mut row: Vec<&str> = Vec::new();
             if self.with_filename {
                 row.push(prefix.unwrap_or(""));
@@ -587,6 +627,13 @@ impl Table {
                         .iter()
                         .map(|&k| fields[k].clone().map_or("", |r| &text[r])),
                 );
+                // The continuation lines join the last column.
+                if head_len < text.len()
+                    && let Some(cell) = row.last_mut()
+                {
+                    joined = format!("{cell}{}", &text[head_len..]);
+                    *cell = &joined;
+                }
             } else {
                 // A line that doesn't split: whole, in the last column.
                 row.extend(picked.iter().map(|_| ""));
@@ -780,7 +827,8 @@ mod tests {
 
     fn table_of(args: &Args, path: &PathBuf) -> Result<String, Error> {
         let matcher = Matcher::new(&args.pattern()).unwrap();
-        let mut table = Table::new(args, args.table.unwrap(), builtin_parsers()).unwrap();
+        let mut table =
+            Table::new(args, args.table.unwrap(), (builtin_parsers(), Vec::new())).unwrap();
         let mut out = Vec::new();
         grep(args, &matcher, path, Some(&mut table), &mut out)?;
         Ok(String::from_utf8(out).unwrap())
@@ -844,15 +892,23 @@ mod tests {
             csv,
             "line,time,level,logger,message\r\n\
              1,2027-01-02 10:00:01.120,INFO,c.e.App,\"started, ok\"\r\n\
-             2,2027-01-02 10:00:02.007,ERROR,c.e.Api,\"Order \"\"91\"\" failed\"\r\n\
-             3,,,,java.lang.IllegalStateException: failed here\r\n\
+             2,2027-01-02 10:00:02.007,ERROR,c.e.Api,\"Order \"\"91\"\" failed\n\
+             java.lang.IllegalStateException: failed here\"\r\n\
              4,2027-01-02 10:00:03.000,WARN,c.e.Api,'=cmd failed\r\n"
         );
 
         let tsv = table_of(&run(&["--columns", "level,thread", "failed", p]), &path).unwrap();
         assert_eq!(
             tsv,
-            "level\tthread\nERROR\texec-5\n\tjava.lang.IllegalStateException: failed here\nWARN\texec-6\n"
+            "level\tthread\nERROR\texec-5\\njava.lang.IllegalStateException: failed here\nWARN\texec-6\n"
+        );
+        // A match in a stack trace prints its row, once.
+        let trace = table_of(&run(&["--tsv", "-n", "Order|IllegalState", p]), &path).unwrap();
+        assert_eq!(
+            trace,
+            "line\ttime\tlevel\tlogger\tmessage\n\
+             2\t2027-01-02 10:00:02.007\tERROR\tc.e.Api\tOrder \"91\" failed\\n\
+             java.lang.IllegalStateException: failed here\n"
         );
 
         let bom = table_of(
@@ -865,6 +921,32 @@ mod tests {
             "{bom}"
         );
 
+        // The default columns follow the layout saved in kloggr.
+        let layout = Layout {
+            format: "builtin:logback-log4j".into(),
+            columns: vec![
+                format::LayoutColumn {
+                    name: "thread".into(),
+                    ..Default::default()
+                },
+                format::LayoutColumn {
+                    name: "logger".into(),
+                    hidden: true,
+                    ..Default::default()
+                },
+            ],
+        };
+        let args = run(&["--tsv", "started", p]);
+        let matcher = Matcher::new(&args.pattern()).unwrap();
+        let mut table =
+            Table::new(&args, Delimited::Tsv, (builtin_parsers(), vec![layout])).unwrap();
+        let mut out = Vec::new();
+        grep(&args, &matcher, &path, Some(&mut table), &mut out).unwrap();
+        assert_eq!(
+            String::from_utf8(out).unwrap(),
+            "thread\ttime\tlevel\tmessage\nmain\t2027-01-02 10:00:01.120\tINFO\tstarted, ok\n"
+        );
+
         let err = table_of(&run(&["--columns", "nope", "x", p]), &path).unwrap_err();
         assert!(matches!(err, Error::Format(_)), "{err}");
         let text = dir.join("notes.txt");
@@ -875,7 +957,7 @@ mod tests {
             Table::new(
                 &run(&["--format", "klingon", "x", p]),
                 Delimited::Tsv,
-                builtin_parsers()
+                (builtin_parsers(), Vec::new())
             )
             .is_err()
         );

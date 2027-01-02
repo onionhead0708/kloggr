@@ -19,6 +19,37 @@ const MONTHS: [&[u8; 3]; 12] = [
     b"Jan", b"Feb", b"Mar", b"Apr", b"May", b"Jun", b"Jul", b"Aug", b"Sep", b"Oct", b"Nov", b"Dec",
 ];
 
+const FULL_MONTHS: [&[u8]; 12] = [
+    b"January",
+    b"February",
+    b"March",
+    b"April",
+    b"May",
+    b"June",
+    b"July",
+    b"August",
+    b"September",
+    b"October",
+    b"November",
+    b"December",
+];
+
+/// The days in `month` (1–12) of `year`; a date without a year may be
+/// February 29.
+fn days_in_month(year: Option<i64>, month: u32) -> u32 {
+    match month {
+        4 | 6 | 9 | 11 => 30,
+        2 => {
+            let leap = year.is_none_or(|y| y % 4 == 0 && (y % 100 != 0 || y % 400 == 0));
+            if leap { 29 } else { 28 }
+        }
+        _ => 31,
+    }
+}
+
+/// The largest zone offset accepted: ±18 hours, as in Java.
+const MAX_OFFSET: i32 = 18 * 3_600;
+
 /// Days from 1970-01-01 to the given date of the proleptic Gregorian
 /// calendar (Howard Hinnant's `days_from_civil`).
 fn days_from_civil(y: i64, m: u32, d: u32) -> i64 {
@@ -43,21 +74,41 @@ struct Parts {
     micros: u32,
     /// Seconds east of UTC, when the text gives a zone.
     offset: Option<i32>,
+    /// A 12-hour clock (`h`), and AM or PM (`a`) if given.
+    twelve: bool,
+    pm: Option<bool>,
 }
 
 impl Parts {
+    /// The time as a key; `None` for an impossible date or time
+    /// (2027-02-31, month 0, 24:59), which then sorts last.
     fn key(&self) -> Option<TimeKey> {
-        let (month, day) = if self.month == 0 {
-            (1, 1)
-        } else {
-            (self.month, self.day.max(1))
+        let (month, day) = match (self.month, self.day) {
+            // A time of day (or a year) alone.
+            (0, 0) => (1, 1),
+            (0, _) => return None,
+            (m, d) => (m, d.max(1)),
         };
-        if month > 12 || day > 31 || self.hour > 24 || self.minute > 59 || self.second > 60 {
+        if month > 12 || day > days_in_month(self.year, month) {
+            return None;
+        }
+        let hour = if self.twelve {
+            if !(1..=12).contains(&self.hour) {
+                return None;
+            }
+            self.hour % 12 + if self.pm == Some(true) { 12 } else { 0 }
+        } else {
+            self.hour
+        };
+        if hour > 23 || self.minute > 59 || self.second > 60 {
+            return None;
+        }
+        if self.offset.is_some_and(|o| o.abs() > MAX_OFFSET) {
             return None;
         }
         let days = days_from_civil(self.year.unwrap_or(1970), month, day);
         let secs = days * 86_400
-            + i64::from(self.hour) * 3_600
+            + i64::from(hour) * 3_600
             + i64::from(self.minute) * 60
             + i64::from(self.second)
             - i64::from(self.offset.unwrap_or(0));
@@ -114,6 +165,52 @@ impl<'a> Cursor<'a> {
         }
     }
 
+    /// One or two digits.
+    fn number12(&mut self) -> Option<u32> {
+        let first = self.digits(1)?;
+        match self.peek() {
+            Some(c) if c.is_ascii_digit() => {
+                self.i += 1;
+                Some(first * 10 + u32::from(c - b'0'))
+            }
+            _ => Some(first),
+        }
+    }
+
+    /// A month's full name (`January`), in any case.
+    fn full_month_name(&mut self) -> Option<u32> {
+        let rest = &self.s[self.i..];
+        let m = FULL_MONTHS.iter().position(|m| {
+            rest.get(..m.len())
+                .is_some_and(|r| r.eq_ignore_ascii_case(m))
+        })?;
+        self.i += FULL_MONTHS[m].len();
+        Some(m as u32 + 1)
+    }
+
+    /// `AM` or `PM`, in any case: whether it is PM.
+    fn am_pm(&mut self) -> Option<bool> {
+        let r = self.s.get(self.i..self.i + 2)?;
+        let pm = if r.eq_ignore_ascii_case(b"AM") {
+            false
+        } else if r.eq_ignore_ascii_case(b"PM") {
+            true
+        } else {
+            return None;
+        };
+        self.i += 2;
+        Some(pm)
+    }
+
+    /// A weekday's name (`Mon`, `Monday`), skipped: at least 3 letters.
+    fn weekday(&mut self) -> Option<()> {
+        let n = self.s[self.i..]
+            .iter()
+            .take_while(|c| c.is_ascii_alphabetic())
+            .count();
+        (n >= 3).then(|| self.i += n)
+    }
+
     fn month_name(&mut self) -> Option<u32> {
         let name = self.s.get(self.i..self.i + 3)?;
         let m = MONTHS.iter().position(|m| m.eq_ignore_ascii_case(name))?;
@@ -165,6 +262,11 @@ impl<'a> Cursor<'a> {
         };
         self.eat(b':');
         let m = self.digits(2).unwrap_or(0);
+        if h > 18 || m > 59 {
+            // A zone out of range: past the limit, so the time has no key
+            // (rather than being read without its zone).
+            return Some(MAX_OFFSET + 1);
+        }
         Some(sign * (h as i32 * 3_600 + m as i32 * 60))
     }
 
@@ -277,11 +379,20 @@ enum Token {
     Year4,
     Year2,
     Month2,
+    /// One or two digits.
+    Month,
     MonthName,
+    FullMonthName,
     Day2,
     /// One or two digits, or a space and a digit.
     Day,
     Hour2,
+    /// One or two digits.
+    Hour,
+    /// A 12-hour clock: `hh`, `h`.
+    Hour12(bool),
+    AmPm,
+    Weekday,
     Minute2,
     Second2,
     /// That many digits exactly; `S` alone: 1 to 9.
@@ -291,8 +402,7 @@ enum Token {
 }
 
 /// A time layout in the letters of Java's `DateTimeFormatter` and
-/// logback's `%d{…}`: `yyyy`, `yy`, `MM`, `MMM` (Jan), `dd`, `d`, `HH`,
-/// `mm`, `ss`, `S`…, `Z`/`X`/`XXX` (a zone), `'text'` for literal letters.
+/// logback's `%d{…}`: [`LAYOUT_LETTERS`], and `'text'` for literal letters.
 /// Also `epoch-s`, `epoch-ms` and `epoch-us`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TimeLayout {
@@ -305,6 +415,9 @@ enum LayoutKind {
     Epoch(i64),
     Tokens(Vec<Token>),
 }
+
+/// The letters a [`TimeLayout`] knows, for the docs and its errors.
+pub const LAYOUT_LETTERS: &str = "yyyy yy MM M MMM MMMM dd d HH H hh h a mm ss S… EEE EEEE Z X XXX";
 
 /// A layout with a letter kloggr doesn't know.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
@@ -346,10 +459,17 @@ impl TimeLayout {
                         ('y', 4) => Token::Year4,
                         ('y', 2) => Token::Year2,
                         ('M', 2) => Token::Month2,
+                        ('M', 1) => Token::Month,
                         ('M', 3) => Token::MonthName,
+                        ('M', 4) => Token::FullMonthName,
                         ('d', 2) => Token::Day2,
                         ('d', 1) => Token::Day,
                         ('H', 2) => Token::Hour2,
+                        ('H', 1) => Token::Hour,
+                        ('h', 2) => Token::Hour12(true),
+                        ('h', 1) => Token::Hour12(false),
+                        ('a', 1) => Token::AmPm,
+                        ('E', 3 | 4) => Token::Weekday,
                         ('m', 2) => Token::Minute2,
                         ('s', 2) => Token::Second2,
                         ('S', 1) => Token::Fraction(0),
@@ -357,7 +477,7 @@ impl TimeLayout {
                         ('Z' | 'X', 1..=3) => Token::Zone,
                         (c, _) if c.is_ascii_alphabetic() => {
                             return Err(err(format!(
-                                "unknown letters {:?}",
+                                "unknown letters {:?} (known: {LAYOUT_LETTERS})",
                                 c.to_string().repeat(run)
                             )));
                         }
@@ -405,10 +525,19 @@ impl TimeLayout {
                 Token::Year4 => p.year = Some(i64::from(c.digits(4)?)),
                 Token::Year2 => p.year = Some(2000 + i64::from(c.digits(2)?)),
                 Token::Month2 => p.month = c.digits(2)?,
+                Token::Month => p.month = c.number12()?,
                 Token::MonthName => p.month = c.month_name()?,
+                Token::FullMonthName => p.month = c.full_month_name()?,
                 Token::Day2 => p.day = c.digits(2)?,
                 Token::Day => p.day = c.day()?,
                 Token::Hour2 => p.hour = c.digits(2)?,
+                Token::Hour => p.hour = c.number12()?,
+                Token::Hour12(two) => {
+                    p.hour = if *two { c.digits(2)? } else { c.number12()? };
+                    p.twelve = true;
+                }
+                Token::AmPm => p.pm = Some(c.am_pm()?),
+                Token::Weekday => c.weekday()?,
                 Token::Minute2 => p.minute = c.digits(2)?,
                 Token::Second2 => p.second = c.digits(2)?,
                 Token::Fraction(0) => p.micros = c.fraction()?,
@@ -444,7 +573,9 @@ impl fmt::Display for TimeLayout {
 }
 
 /// A number at the start of `text`, after spaces: `1204`, `-3.5`, `+7`,
-/// `12ms` (12), `0.25s`. `None` when it doesn't start with one.
+/// `12ms` (12), `0.25s`. `None` when it doesn't start with one. The
+/// decimal point is always `.`, whatever the locale, and there are no
+/// thousands separators (`1,204` reads as 1).
 pub fn parse_number(text: &[u8]) -> Option<f64> {
     let text = text.trim_ascii_start();
     let mut end = 0;
@@ -500,6 +631,7 @@ mod tests {
             second: s,
             micros: us,
             offset: None,
+            ..Parts::default()
         }
         .key()
         .unwrap()
@@ -613,6 +745,62 @@ mod tests {
         assert!(TimeLayout::new("yyyy-QQ").is_err());
         assert!(TimeLayout::new("'open").is_err());
         assert!(TimeLayout::new("").is_err());
+    }
+
+    /// Impossible dates, times and zones give no key (they sort last).
+    #[test]
+    fn invalid_times() {
+        for bad in [
+            &b"2027-02-31 10:00:00"[..],
+            b"2027-00-15 10:00:00",
+            b"2027-04-31",
+            b"2027-01-02 24:59:00",
+            b"2027-01-02 23:60:00",
+            b"2027-01-02T10:00:00+99:99",
+            b"2027-01-02T10:00:00+19:00",
+        ] {
+            assert_eq!(parse_auto(bad), None, "{}", String::from_utf8_lossy(bad));
+        }
+        // Leap years, a leap second and the widest zone are fine.
+        assert!(parse_auto(b"2028-02-29 10:00:00").is_some());
+        assert!(parse_auto(b"2027-02-29 10:00:00").is_none());
+        assert!(parse_auto(b"2000-02-29").is_some() && parse_auto(b"1900-02-29").is_none());
+        assert!(
+            parse_auto(b"Feb 29 10:00:00").is_some(),
+            "no year: may be leap"
+        );
+        assert!(parse_auto(b"2027-06-30 23:59:60").is_some());
+        assert!(parse_auto(b"2027-01-02T10:00:00-18:00").is_some());
+        let l = TimeLayout::new("dd/MM/yyyy").unwrap();
+        assert_eq!(l.parse(b"31/02/2027"), None);
+    }
+
+    /// 12-hour clocks, weekdays, full month names and one-digit fields.
+    #[test]
+    fn more_layout_letters() {
+        let l = TimeLayout::new("EEE, d MMMM yyyy h:mm:ss a").unwrap();
+        assert_eq!(
+            l.parse(b"Sat, 2 January 2027 1:05:09 PM"),
+            Some(at(2027, 1, 2, 13, 5, 9, 0))
+        );
+        assert_eq!(
+            l.parse(b"Sat, 2 January 2027 12:05:09 am"),
+            Some(at(2027, 1, 2, 0, 5, 9, 0))
+        );
+        assert_eq!(l.parse(b"Sat, 2 January 2027 13:05:09 PM"), None);
+        let l = TimeLayout::new("M/d/yyyy H:mm").unwrap();
+        assert_eq!(l.parse(b"1/2/2027 9:30"), Some(at(2027, 1, 2, 9, 30, 0, 0)));
+        assert_eq!(
+            l.parse(b"12/25/2027 17:30"),
+            Some(at(2027, 12, 25, 17, 30, 0, 0))
+        );
+        let l = TimeLayout::new("EEEE hh:mm a").unwrap();
+        assert_eq!(
+            l.parse(b"Monday 07:00 PM"),
+            Some(at(1970, 1, 1, 19, 0, 0, 0))
+        );
+        let e = TimeLayout::new("yyyy-QQ").unwrap_err().to_string();
+        assert!(e.contains("known: yyyy"), "{e}");
     }
 
     #[test]
