@@ -471,7 +471,7 @@ pub struct Crawler {
     pub(crate) watch_marks: usize,
     /// The last match of the watch list, in the status bar until clicked.
     pub(crate) watch_message: Option<(String, usize)>,
-    searching: bool,
+    pub(crate) searching: bool,
     /// When the running search started, for the log.
     search_started: std::time::Instant,
     /// Line last selected in either view (klogg: `currentLineNumber_`), to
@@ -3779,6 +3779,85 @@ mod tests {
         crawler.update(cx, |c, cx| c.change_hide(|s| s.search_hidden = true, cx));
         cx.run_until_parked();
         assert_eq!(rows(cx), [0, 1, 2, 3]);
+    }
+
+    /// #194: context lines are the lines shown in the main view.
+    #[gpui::test]
+    fn context_leaves_out_hidden_lines(cx: &mut TestAppContext) {
+        let log = TempLog::new("context-hidden", 1);
+        std::fs::write(&log.0, "a\nDEBUG x\nb\nERROR\nDEBUG y\nc\nd\ne\n").unwrap();
+        let (crawler, cx) = crawler(cx, &log);
+        let rows = |cx: &mut VisualTestContext| -> Vec<usize> {
+            crawler.read_with(cx, |c, cx| c.filter().read(cx).rows().iter().collect())
+        };
+        crawler.update(cx, |c, cx| {
+            c.context = (2, 2);
+            c.apply_context(cx);
+        });
+        assert_eq!(search(&crawler, cx, "ERROR", SearchOptions::default()), [3]);
+        assert_eq!(rows(cx), [1, 2, 3, 4, 5]);
+        crawler.update_in(cx, |c, window, cx| {
+            c.show_hide_bar(window, cx);
+            c.hide.saved.text = "DEBUG".into();
+            c.hide.saved.regex = false;
+            c.set_hide_on(true, cx);
+        });
+        cx.run_until_parked();
+        // Two shown lines on each side.
+        assert_eq!(rows(cx), [0, 2, 3, 5, 6]);
+        // Search hidden lines: every line counts.
+        crawler.update(cx, |c, cx| c.change_hide(|s| s.search_hidden = true, cx));
+        cx.run_until_parked();
+        assert_eq!(rows(cx), [1, 2, 3, 4, 5]);
+        // Shown again: every line counts too.
+        crawler.update(cx, |c, cx| c.change_hide(|s| s.search_hidden = false, cx));
+        cx.run_until_parked();
+        assert_eq!(rows(cx), [0, 2, 3, 5, 6]);
+        cx.dispatch_action(crate::hide::ToggleHiddenLines);
+        cx.run_until_parked();
+        assert_eq!(rows(cx), [1, 2, 3, 4, 5]);
+    }
+
+    /// Every results tab leaves the hidden lines out of its context, and a
+    /// followed file's new lines count once they are checked (#196).
+    #[gpui::test]
+    fn hidden_context_in_other_tabs_and_while_following(cx: &mut TestAppContext) {
+        let log = TempLog::new("context-hidden-tabs", 1);
+        std::fs::write(&log.0, "a\nDEBUG x\nb\nERROR\nDEBUG y\nc\nd\ne\n").unwrap();
+        let (crawler, cx) = crawler(cx, &log);
+        let rows = |cx: &mut VisualTestContext| -> Vec<usize> {
+            crawler.read_with(cx, |c, cx| c.filter().read(cx).rows().iter().collect())
+        };
+        crawler.update(cx, |c, cx| {
+            c.context = (2, 2);
+            c.apply_context(cx);
+        });
+        crawler.update_in(cx, |c, window, cx| {
+            c.show_hide_bar(window, cx);
+            c.hide.saved.text = "DEBUG".into();
+            c.hide.saved.regex = false;
+            c.set_hide_on(true, cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(search(&crawler, cx, "ERROR", SearchOptions::default()), [3]);
+        assert_eq!(rows(cx), [0, 2, 3, 5, 6]);
+        // Keep results: the new tab leaves them out too.
+        crawler.update(cx, |c, _| c.keep_results = true);
+        assert_eq!(search(&crawler, cx, "d", SearchOptions::default()), [6]);
+        assert_eq!(crawler.read_with(cx, |c, _| c.current_results), 1);
+        assert_eq!(rows(cx), [3, 5, 6, 7]);
+        // Switching tabs keeps it, both ways.
+        crawler.update_in(cx, |c, window, cx| c.show_results(0, window, cx));
+        assert_eq!(rows(cx), [0, 2, 3, 5, 6]);
+        crawler.update_in(cx, |c, window, cx| c.show_results(1, window, cx));
+        assert_eq!(rows(cx), [3, 5, 6, 7]);
+        // Following: the context after `d` reaches the new lines, without
+        // the new DEBUG line (shown until it is checked).
+        crawler.update(cx, |c, cx| c.set_follow(true, cx));
+        append(&log, "DEBUG z\nf\n");
+        file_changed(&crawler, cx);
+        cx.run_until_parked();
+        assert_eq!(rows(cx), [3, 5, 6, 7, 9]);
     }
 
     /// Hide matching lines (#10): the main view leaves them out, the

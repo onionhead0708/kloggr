@@ -7,6 +7,9 @@
 
 use super::LineSet;
 
+/// Lines stepped one by one before a run is jumped over with ranks.
+const STEPS: usize = 256;
+
 /// The hidden lines of a file of `line_count` lines, and the rows they
 /// leave.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -58,7 +61,7 @@ impl HiddenLines {
     }
 
     /// Shown lines before `line`.
-    fn shown_before(&self, line: usize) -> usize {
+    pub fn shown_before(&self, line: usize) -> usize {
         line - self.hidden.rank(line)
     }
 
@@ -79,6 +82,67 @@ impl HiddenLines {
             }
         }
         Some(lo)
+    }
+
+    /// The first shown line from `from` on, below the line count.
+    ///
+    /// Steps over hidden lines with an iterator, and jumps over long runs:
+    /// a handful of cheap steps for context lines (#196), where a rank per
+    /// row grows with the file.
+    pub fn next_shown(&self, from: usize) -> Option<usize> {
+        let mut c = from;
+        loop {
+            let mut it = self.hidden.iter_from(c);
+            for _ in 0..STEPS {
+                if c >= self.line_count {
+                    return None;
+                }
+                match it.next() {
+                    Some(h) if h == c => c += 1,
+                    _ => return Some(c),
+                }
+            }
+            c = self.run_end(c);
+        }
+    }
+
+    /// The last shown line before `before`.
+    pub fn prev_shown(&self, before: usize) -> Option<usize> {
+        let mut c = before.min(self.line_count);
+        loop {
+            let mut it = self.hidden.iter_back_before(c);
+            for _ in 0..STEPS {
+                let last = c.checked_sub(1)?;
+                match it.next() {
+                    Some(h) if h == last => c = last,
+                    _ => return Some(last),
+                }
+            }
+            if let Some(last) = c.checked_sub(1)
+                && self.hidden.contains(last)
+            {
+                c = self.run_start(last);
+            }
+        }
+    }
+
+    /// The first line from `line` on that isn't hidden.
+    fn run_end(&self, line: usize) -> usize {
+        if !self.hidden.contains(line) {
+            return line;
+        }
+        let base = self.hidden.rank(line);
+        // All of `line..=e` hidden: rank(e + 1) - base == e + 1 - line.
+        let (mut lo, mut hi) = (line, line + (self.hidden.len() - base));
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2;
+            if self.hidden.rank(mid + 1) - base < mid + 1 - line {
+                hi = mid;
+            } else {
+                lo = mid + 1;
+            }
+        }
+        lo
     }
 
     /// The row showing `line`, or the next shown line's if it is hidden

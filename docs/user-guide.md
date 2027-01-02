@@ -348,9 +348,10 @@ that many lines before and after each match in the filtered view, like
 (highlighters still colour them), and a thin line separates groups that
 aren't next to each other in the file. They change the view at once, also
 while following a file; the match count and the overview bar count only the
-matches. With **Marks** shown alone there is no context. Empty is 0; a value
-that isn't a number from 0 to 1,000 gets a red border and the last good one
-stays in use. The
+matches. With **Marks** shown alone there is no context. Lines hidden
+from the main view (**Hide matching lines**, below) don't count: After 3
+shows the next three shown lines. Empty is 0; a value that isn't a number
+from 0 to 1,000 gets a red border and the last good one stays in use. The
 fields start from **Options > General > Context lines**, apply to every
 results tab of the file, and are not saved with the file or the session.
 
@@ -755,7 +756,8 @@ the noise.
   find them too; opening such a result shows its line in the main view.
   With **Whole records**, a record leaves out its hidden lines too, in the
   results and in the "(N lines)" count; with Search hidden lines ticked,
-  records are shown whole.
+  records are shown whole. Context lines are the lines shown too: After 3
+  shows the three shown lines after each match, skipping the hidden ones.
 - Quick find, Go to Line and copying work on the lines shown; Go to Line on
   a hidden line selects the next one shown.
 - While following a file, new lines are checked as they arrive.
