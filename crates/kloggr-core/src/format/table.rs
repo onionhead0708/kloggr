@@ -87,12 +87,31 @@ impl TableRow {
         columns: &[TableColumn],
         spanning: bool,
     ) -> Self {
-        let mut end = line.len().min(PARSE_LIMIT);
-        while !line.is_char_boundary(end) {
-            end -= 1;
-        }
-        let cut = end < line.len();
-        let head = &line[..end];
+        Self::of(
+            Encoding::UTF_8,
+            line.as_bytes(),
+            parser,
+            scratch,
+            fields,
+            columns,
+            spanning,
+        )
+    }
+
+    /// [`new`](Self::new) for a line's bytes in `encoding`: only the first
+    /// [`PARSE_LIMIT`] bytes are decoded and split.
+    pub fn of(
+        encoding: Encoding,
+        bytes: &[u8],
+        parser: &Parser,
+        scratch: &mut Scratch,
+        fields: &mut Fields,
+        columns: &[TableColumn],
+        spanning: bool,
+    ) -> Self {
+        let (head, cut) = decoded_head(encoding, bytes);
+        let end = head.len();
+        let head = &*head;
         if columns.is_empty() || !parser.fields_with(head.as_bytes(), scratch, fields) {
             return Self::whole(columns, spanning);
         }
@@ -267,6 +286,17 @@ impl TableRow {
     }
 }
 
+/// The first [`PARSE_LIMIT`] bytes of a line, decoded, and whether the
+/// line is longer.
+fn decoded_head(encoding: Encoding, bytes: &[u8]) -> (std::borrow::Cow<'_, str>, bool) {
+    let cut = bytes.len() > PARSE_LIMIT;
+    let mut end = bytes.len().min(PARSE_LIMIT);
+    // Whole characters of a multi-byte encoding.
+    let unit = usize::from(encoding.line_feed().width.max(1));
+    end -= end % unit;
+    (encoding.decode(&bytes[..end]), cut)
+}
+
 /// The header: each column's name cut or padded to its width.
 pub fn header_text(names: &[&str], columns: &[TableColumn]) -> String {
     let mut out = String::new();
@@ -290,17 +320,15 @@ pub fn header_text(names: &[&str], columns: &[TableColumn]) -> String {
 /// Grows `widths` (one per parser column) to fit `line`'s fields, up to
 /// [`MAX_AUTO_WIDTH`]. Returns whether the line split.
 pub fn measure(
-    line: &str,
+    encoding: Encoding,
+    bytes: &[u8],
     parser: &Parser,
     scratch: &mut Scratch,
     fields: &mut Fields,
     widths: &mut [usize],
 ) -> bool {
-    let mut end = line.len().min(PARSE_LIMIT);
-    while !line.is_char_boundary(end) {
-        end -= 1;
-    }
-    let head = &line[..end];
+    let (head, _) = decoded_head(encoding, bytes);
+    let head = &*head;
     if !parser.fields_with(head.as_bytes(), scratch, fields) {
         return false;
     }
@@ -436,6 +464,9 @@ mod tests {
         let p = parser();
         let mut widths = vec![0; 3];
         let (mut s, mut f) = (p.scratch(), Vec::new());
+        let measure = |l: &str, p: &Parser, s: &mut Scratch, f: &mut Fields, w: &mut [usize]| {
+            measure(Encoding::UTF_8, l.as_bytes(), p, s, f, w)
+        };
         assert!(measure("10:00:01 WARN x", &p, &mut s, &mut f, &mut widths));
         assert!(measure("10:00 ERROR y", &p, &mut s, &mut f, &mut widths));
         assert!(!measure("nothing", &p, &mut s, &mut f, &mut widths));

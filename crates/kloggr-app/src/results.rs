@@ -110,6 +110,8 @@ impl Results {
                     }
                     LogViewEvent::NoteClicked(id) => this.select_note(id, cx),
                     LogViewEvent::EditNote(id) => this.edit_note(id, window, cx),
+                    // The results views are never tables (#53).
+                    LogViewEvent::TableChanged | LogViewEvent::Table(_) => {}
                 },
             ),
             cx.observe(&filter, |_, _, cx| cx.notify()),

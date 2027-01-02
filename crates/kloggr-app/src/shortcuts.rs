@@ -257,6 +257,7 @@ pub fn all() -> Vec<Shortcut> {
     all.extend(crate::notes::shortcuts());
     all.extend(crate::log_view::shortcuts());
     all.extend(crate::highlighters::shortcuts());
+    all.extend(crate::table::shortcuts());
     all
 }
 

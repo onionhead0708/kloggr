@@ -35,7 +35,9 @@ use crate::follow::{self, Watch};
 use crate::go_to_line::{self, GoToLine};
 use crate::highlighters::Highlighters;
 use crate::icons::{self, KloggrIcon, Lucide};
-use crate::log_view::{self, LabelOp, LimitOp, LineOp, LogView, LogViewEvent, SearchOp};
+use crate::log_view::{
+    self, LabelOp, LimitOp, LineOp, LogView, LogViewEvent, SearchOp, TableRequest,
+};
 use crate::preferences::Preferences;
 use crate::quick_find::{self, QuickFind, Target};
 use crate::results::Results;
@@ -438,6 +440,8 @@ pub struct Crawler {
     pub(crate) records_popup: Option<crate::records_toggle::RecordsPopup>,
     /// Hide matching lines (#10).
     pub(crate) hide: crate::hide::Hide,
+    /// Table mode (#53): on, with the format chosen (`None`: off).
+    pub(crate) table: Option<kloggr_core::settings::SavedTable>,
     pub(crate) _hide_subscription: Option<Subscription>,
     /// What the last search left out: the hide pattern, unless it searched
     /// hidden lines too.
@@ -649,8 +653,13 @@ impl Crawler {
                     }
                     LogViewEvent::NoteClicked(id) => this.select_note(id, cx),
                     LogViewEvent::EditNote(id) => this.edit_note(id, window, cx),
+                    LogViewEvent::TableChanged => this.save_table_layout(cx),
+                    &LogViewEvent::Table(request) => this.table_request(request, window, cx),
                 },
             ),
+            // Formats edited in Tools > Table Formats (#53), or a layout
+            // changed in another tab.
+            cx.observe_global::<crate::table::TableFormats>(|this, cx| this.apply_table(cx)),
             cx.subscribe(&notes, |this, _, event, cx| match event {
                 crate::notes::NotesEvent::Changed => this.show_notes(cx),
                 &crate::notes::NotesEvent::Reveal(line) => {
@@ -716,6 +725,7 @@ impl Crawler {
             records_press_closes: false,
             records_popup: None,
             hide: Default::default(),
+            table: None,
             _hide_subscription: None,
             searched_skipping: None,
             hidden_matches: 0,
@@ -833,7 +843,87 @@ impl Crawler {
         {
             self.set_encoding(self.encoding, cx);
         }
+        self.apply_table(cx);
         cx.notify();
+    }
+
+    /// Table mode is on (#53).
+    pub(crate) fn is_table_mode(&self) -> bool {
+        self.table.is_some()
+    }
+
+    /// View > Table Mode (#53).
+    pub(crate) fn set_table_mode(&mut self, on: bool, cx: &mut Context<Self>) {
+        if on == self.table.is_some() {
+            return;
+        }
+        self.table = on.then(Default::default);
+        self.apply_table(cx);
+        cx.emit(CrawlerEvent::SessionChanged);
+        cx.emit(CrawlerEvent::Status);
+    }
+
+    /// Format ▾: the format with this id, or Auto (`None`).
+    pub(crate) fn set_table_format(&mut self, id: Option<String>, cx: &mut Context<Self>) {
+        let Some(t) = self.table.as_mut() else { return };
+        if t.format == id {
+            return;
+        }
+        t.format = id;
+        self.apply_table(cx);
+        cx.emit(CrawlerEvent::SessionChanged);
+    }
+
+    /// The table's format, columns and widths, from the file and the saved
+    /// formats (#53).
+    pub(crate) fn apply_table(&mut self, cx: &mut Context<Self>) {
+        let state = match (&self.table, &self.log) {
+            (Some(t), Some(log)) => {
+                let parsers = crate::table::TableFormats::parsers(cx);
+                crate::table::choose(&parsers, log, t.format.as_deref()).map(|i| {
+                    let id = parsers[i].format().id.clone();
+                    let layout = crate::table::TableFormats::layout(cx, &id);
+                    let mut state =
+                        crate::table::TableState::new(parsers.clone(), i, layout.as_ref(), log);
+                    state.chosen = t.format.as_deref() == Some(id.as_str());
+                    state
+                })
+            }
+            _ => None,
+        };
+        self.main.update(cx, |v, cx| v.set_table(state, cx));
+        cx.notify();
+    }
+
+    /// Keeps the table's column layout for its format (#53).
+    fn save_table_layout(&mut self, cx: &mut Context<Self>) {
+        if let Some(layout) = self.main.read(cx).table_layout() {
+            crate::table::TableFormats::update(cx, |f| f.set_layout(layout));
+        }
+    }
+
+    /// Reset: the format's own columns (#53).
+    pub(crate) fn reset_table_layout(&mut self, cx: &mut Context<Self>) {
+        let id = self.main.read(cx).table().map(|t| t.format().id.clone());
+        if let Some(id) = id {
+            crate::table::TableFormats::update(cx, |f| f.reset_layout(&id));
+        }
+    }
+
+    fn table_request(
+        &mut self,
+        request: TableRequest,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match request {
+            TableRequest::Columns => crate::table_dialogs::open_columns(cx.entity(), window, cx),
+            TableRequest::EditFormat => {
+                let id = self.main.read(cx).table().map(|t| t.format().id.clone());
+                crate::table_dialogs::open_formats(id, Some(cx.entity()), window, cx)
+            }
+            TableRequest::ResetColumns => self.reset_table_layout(cx),
+        }
     }
 
     /// Set search start / end, Clear search limits (klogg:
@@ -957,6 +1047,8 @@ impl Crawler {
         if let Some(pattern) = self.last_pattern.clone() {
             self.run(pattern, cx);
         }
+        // The columns are measured on the text as decoded.
+        self.apply_table(cx);
         cx.emit(CrawlerEvent::Status);
     }
 
@@ -1008,6 +1100,7 @@ impl Crawler {
             part: self.saved_part(),
             watch_paused: !self.watch_this_file,
             hide: self.saved_hide(),
+            table: self.table.clone(),
         }
     }
 
@@ -1053,6 +1146,7 @@ impl Crawler {
         self.set_follow(context.follow, cx);
         self.watch_this_file = !context.watch_paused;
         self.set_saved_hide(context.hide, cx);
+        self.table = context.table;
         self.set_highlighter_sets(context.highlighter_sets, cx);
         self.color_lines =
             ColorLines::from_pairs(context.color_lines.iter().map(|c| (c.line, c.color)));
@@ -2227,6 +2321,7 @@ impl Crawler {
 
     fn render_search_bar(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let o = self.options;
+        let table_mode = self.is_table_mode();
         let visibility = self.visibility(cx);
         let filtered_focus = self.filtered.focus_handle(cx);
         let pressed = icons::Pressed::of(cx);
@@ -2328,38 +2423,43 @@ impl Crawler {
             // klogg's order: what is shown, the options, the filters, the
             // pattern, clear, search and keep results; then kloggr's Exclude
             // and Follow (in klogg's toolbar).
-            .child(
-                Button::new("visibility")
-                    .label(crate::i18n::tr(visibility.label()))
-                    .tooltip(tr!("Lines shown below (v / shift-v)"))
-                    .small()
-                    .outline()
-                    // As wide as the longest label, so the buttons after it
-                    // don't move when it changes (klogg's combo box).
-                    .w(visibility_width)
-                    .dropdown_caret(true)
-                    .dropdown_menu(move |menu, _, _| {
-                        // Actions go to the filtered view, the pane they change;
-                        // the menu shows their 1/2/3 shortcuts.
-                        let item = |menu: PopupMenu, v: Visibility, action: Box<dyn Action>| {
-                            menu.menu_with_check(
-                                crate::i18n::tr(v.label()),
-                                v == visibility,
-                                action,
-                            )
-                        };
-                        let menu = menu.action_context(filtered_focus.clone());
-                        let menu = item(
-                            menu,
-                            Visibility::MarksAndMatches,
-                            Box::new(ShowMarksAndMatches),
-                        );
-                        let menu = item(menu, Visibility::Marks, Box::new(ShowMarks));
-                        item(menu, Visibility::Matches, Box::new(ShowMatches))
-                    }),
-            )
-            .child(self.context_fields(cx))
-            .child(self.records_toggle(pressed, cx))
+            .when(!table_mode, |bar| {
+                bar.child(
+                    Button::new("visibility")
+                        .label(crate::i18n::tr(visibility.label()))
+                        .tooltip(tr!("Lines shown below (v / shift-v)"))
+                        .small()
+                        .outline()
+                        // As wide as the longest label, so the buttons after it
+                        // don't move when it changes (klogg's combo box).
+                        .w(visibility_width)
+                        .dropdown_caret(true)
+                        .dropdown_menu(move |menu, _, _| {
+                            // Actions go to the filtered view, the pane they change;
+                            // the menu shows their 1/2/3 shortcuts.
+                            let item = |menu: PopupMenu, v: Visibility, action: Box<dyn Action>| {
+                                menu.menu_with_check(
+                                    crate::i18n::tr(v.label()),
+                                    v == visibility,
+                                    action,
+                                )
+                            };
+                            let menu = menu.action_context(filtered_focus.clone());
+                            let menu = item(
+                                menu,
+                                Visibility::MarksAndMatches,
+                                Box::new(ShowMarksAndMatches),
+                            );
+                            let menu = item(menu, Visibility::Marks, Box::new(ShowMarks));
+                            item(menu, Visibility::Matches, Box::new(ShowMatches))
+                        }),
+                )
+            })
+            // Table mode (#53): no results view, so none of its choices.
+            .when(!table_mode, |bar| {
+                bar.child(self.context_fields(cx))
+                    .child(self.records_toggle(pressed, cx))
+            })
             .child(
                 option(
                     "match-case",
@@ -2468,22 +2568,24 @@ impl Crawler {
                     .children(self.render_suggestions(cx)),
             )
             .child(action_button)
-            .child(
-                option(
-                    "keep-results",
-                    Lucide::Pin.into(),
-                    crate::shortcuts::with_keys(
-                        tr!("Keep these results and show the next search in a new tab"),
-                        "crawler.enable_keep_results",
-                        cx,
-                    ),
-                    self.keep_results,
+            .when(!table_mode, |bar| {
+                bar.child(
+                    option(
+                        "keep-results",
+                        Lucide::Pin.into(),
+                        crate::shortcuts::with_keys(
+                            tr!("Keep these results and show the next search in a new tab"),
+                            "crawler.enable_keep_results",
+                            cx,
+                        ),
+                        self.keep_results,
+                    )
+                    .on_click(cx.listener(|this, on: &bool, _, cx| {
+                        this.keep_results = *on;
+                        cx.notify();
+                    })),
                 )
-                .on_click(cx.listener(|this, on: &bool, _, cx| {
-                    this.keep_results = *on;
-                    cx.notify();
-                })),
-            )
+            })
             .child(
                 option(
                     "show-exclude",
@@ -2511,54 +2613,224 @@ impl Crawler {
                 )
                 .on_click(cx.listener(|this, on: &bool, _, cx| this.set_follow(*on, cx))),
             )
-            // kloggr: separators (#48).
-            .child(
-                Button::new("insert-separator")
-                    .icon(Lucide::BetweenHorizontalEnd)
-                    .tooltip(crate::shortcuts::with_keys(
-                        tr!("Add a separator under the last line"),
-                        "crawler.insert_separator",
-                        cx,
-                    ))
-                    .small()
-                    .ghost()
-                    .disabled(self.log.is_none())
-                    .on_click(cx.listener(|this, _, _, cx| this.insert_separator(cx))),
-            )
-            .child(
-                Button::new("previous-separator")
-                    .icon(KloggrIcon::SeparatorPrevious)
-                    .tooltip(crate::shortcuts::with_keys(
-                        tr!("Previous separator"),
-                        "logview.prev_separator",
-                        cx,
-                    ))
-                    .small()
-                    .ghost()
-                    .disabled(self.separators.is_empty())
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.main.update(cx, |v, cx| v.jump_to_separator(false, cx))
-                    })),
-            )
-            .child(
-                Button::new("next-separator")
-                    .icon(KloggrIcon::SeparatorNext)
-                    .tooltip(crate::shortcuts::with_keys(
-                        tr!("Next separator"),
-                        "logview.next_separator",
-                        cx,
-                    ))
-                    .small()
-                    .ghost()
-                    .disabled(self.separators.is_empty())
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.main.update(cx, |v, cx| v.jump_to_separator(true, cx))
-                    })),
-            )
+            // kloggr: separators (#48), not in table mode (#53).
+            .when(!table_mode, |bar| {
+                bar.child(
+                    Button::new("insert-separator")
+                        .icon(Lucide::BetweenHorizontalEnd)
+                        .tooltip(crate::shortcuts::with_keys(
+                            tr!("Add a separator under the last line"),
+                            "crawler.insert_separator",
+                            cx,
+                        ))
+                        .small()
+                        .ghost()
+                        .disabled(self.log.is_none())
+                        .on_click(cx.listener(|this, _, _, cx| this.insert_separator(cx))),
+                )
+                .child(
+                    Button::new("previous-separator")
+                        .icon(KloggrIcon::SeparatorPrevious)
+                        .tooltip(crate::shortcuts::with_keys(
+                            tr!("Previous separator"),
+                            "logview.prev_separator",
+                            cx,
+                        ))
+                        .small()
+                        .ghost()
+                        .disabled(self.separators.is_empty())
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.main.update(cx, |v, cx| v.jump_to_separator(false, cx))
+                        })),
+                )
+                .child(
+                    Button::new("next-separator")
+                        .icon(KloggrIcon::SeparatorNext)
+                        .tooltip(crate::shortcuts::with_keys(
+                            tr!("Next separator"),
+                            "logview.next_separator",
+                            cx,
+                        ))
+                        .small()
+                        .ghost()
+                        .disabled(self.separators.is_empty())
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.main.update(cx, |v, cx| v.jump_to_separator(true, cx))
+                        })),
+                )
+            })
     }
 }
 
 impl Crawler {
+    /// Table mode's strip above the table (#53): the format, the columns,
+    /// and Reset.
+    fn render_table_strip(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        use gpui_component::menu::PopupMenuItem;
+        let this = cx.entity().downgrade();
+        let formats = crate::table::TableFormats::parsers(cx);
+        let state = self.main.read(cx).table();
+        let chosen = self.table.as_ref().and_then(|t| t.format.clone());
+        let current = state.map(|t| t.format().name.clone());
+        let label: gpui::SharedString = match (&current, &chosen) {
+            (Some(name), None) => tr!("Auto: {name}", name = name.clone()),
+            (Some(name), Some(_)) => name.clone().into(),
+            (None, _) => tr!("No format"),
+        };
+        let items: Vec<(String, String, bool)> = formats
+            .iter()
+            .map(|p| {
+                let f = p.format();
+                (f.id.clone(), f.name.clone(), f.is_builtin())
+            })
+            .collect();
+        let set = {
+            let this = this.clone();
+            move |id: Option<String>| {
+                let this = this.clone();
+                move |_: &gpui::ClickEvent, _: &mut Window, cx: &mut gpui::App| {
+                    if let Some(c) = this.upgrade() {
+                        c.update(cx, |c, cx| c.set_table_format(id.clone(), cx));
+                    }
+                }
+            }
+        };
+        let format_button = Button::new("table-format")
+            .label(label)
+            .tooltip(tr!("The format that splits the lines into columns"))
+            .small()
+            .outline()
+            .dropdown_caret(true)
+            .dropdown_menu({
+                let this = this.clone();
+                move |menu, _, _| {
+                    let mut menu = menu.max_h(px(480.)).item(
+                        PopupMenuItem::new(tr!("Auto"))
+                            .checked(chosen.is_none())
+                            .on_click(set(None)),
+                    );
+                    // Yours, then the built-in ones.
+                    let mut builtin_seen = false;
+                    let mut first = true;
+                    for (id, name, builtin) in &items {
+                        if first || (*builtin && !builtin_seen) {
+                            menu = menu.separator();
+                        }
+                        first = false;
+                        builtin_seen |= *builtin;
+                        menu = menu.item(
+                            PopupMenuItem::new(name.clone())
+                                .checked(chosen.as_deref() == Some(id.as_str()))
+                                .on_click(set(Some(id.clone()))),
+                        );
+                    }
+                    let this = this.clone();
+                    menu.separator()
+                        .item(PopupMenuItem::new(tr!("Manage Formats…")).on_click(
+                            move |_, window, cx| {
+                                if let Some(c) = this.upgrade() {
+                                    let id = c
+                                        .read(cx)
+                                        .main
+                                        .read(cx)
+                                        .table()
+                                        .map(|t| t.format().id.clone());
+                                    crate::table_dialogs::open_formats(id, Some(c), window, cx);
+                                }
+                            },
+                        ))
+                }
+            });
+        let columns: Vec<(usize, String, bool)> = state
+            .map(|t| {
+                let names = t.names();
+                t.order()
+                    .iter()
+                    .map(|&(k, hidden)| (k, names[k].to_owned(), hidden))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let shown = columns.iter().filter(|c| !c.2).count();
+        let columns_button = Button::new("table-columns")
+            .label(tr!("Columns"))
+            .tooltip(tr!("Show, hide and order the columns"))
+            .small()
+            .outline()
+            .dropdown_caret(true)
+            .disabled(state.is_none())
+            .dropdown_menu({
+                let this = this.clone();
+                move |menu, _, _| {
+                    let mut menu = menu.max_h(px(480.));
+                    for (k, name, hidden) in &columns {
+                        let (k, hidden, this) = (*k, *hidden, this.clone());
+                        menu = menu.item(
+                            PopupMenuItem::new(name.clone())
+                                .checked(!hidden)
+                                // The last shown column stays.
+                                .disabled(!hidden && shown <= 1)
+                                .on_click(move |_, _, cx| {
+                                    if let Some(c) = this.upgrade() {
+                                        c.update(cx, |c, cx| c.set_column_hidden(k, !hidden, cx));
+                                    }
+                                }),
+                        );
+                    }
+                    let this = this.clone();
+                    menu.separator()
+                        .item(PopupMenuItem::new(tr!("Table Columns…")).on_click(
+                            move |_, window, cx| {
+                                if let Some(c) = this.upgrade() {
+                                    crate::table_dialogs::open_columns(c, window, cx);
+                                }
+                            },
+                        ))
+                }
+            });
+        let reset = Button::new("table-reset")
+            .label(tr!("Reset"))
+            .tooltip(tr!("The format's own columns, order and widths"))
+            .small()
+            .ghost()
+            .disabled(state.is_none_or(|t| t.is_default_layout()))
+            .on_click(cx.listener(|this, _, _, cx| this.reset_table_layout(cx)));
+        let note = state.is_none().then(|| {
+            div()
+                .text_sm()
+                .text_color(cx.theme().muted_foreground)
+                .child(if self.log.is_some() {
+                    tr!("No format matches this file: choose one in the Format menu.")
+                } else {
+                    tr!("Loading…")
+                })
+        });
+        gpui_component::h_flex()
+            .id("table-strip")
+            .debug_selector(|| "table-strip".into())
+            .flex_none()
+            .gap_1()
+            .px_1()
+            .py_1()
+            .border_b_1()
+            .border_color(cx.theme().border)
+            .child(div().text_sm().child(tr!("Format:")))
+            .child(format_button)
+            .child(columns_button)
+            .child(reset)
+            .children(note)
+    }
+
+    /// Columns ▾: shows or hides column `field` (#53).
+    pub(crate) fn set_column_hidden(&mut self, field: usize, hidden: bool, cx: &mut Context<Self>) {
+        let mut changed = false;
+        self.main.update(cx, |v, cx| {
+            v.update_table(|t| changed = t.set_hidden(field, hidden), cx)
+        });
+        if changed {
+            self.save_table_layout(cx);
+        }
+    }
+
     /// The Exclude field under the search box, while it is shown.
     fn render_exclude_row(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
         self.show_exclude.then(|| {
@@ -2703,16 +2975,18 @@ impl Render for Crawler {
         let hide_bar = self.render_hide_bar(window, cx);
         let theme = cx.theme();
         let border = theme.border;
-        let bottom = div()
-            .size_full()
-            .flex()
-            .flex_col()
-            .border_t_1()
-            .border_color(border)
-            .child(self.render_search_bar(window, cx))
-            .children(self.render_exclude_row(cx))
-            .children(self.render_results_tabs(cx))
-            .child(div().flex_1().min_h_0().child(self.filtered.clone()));
+        let bottom = (!self.is_table_mode()).then(|| {
+            div()
+                .size_full()
+                .flex()
+                .flex_col()
+                .border_t_1()
+                .border_color(border)
+                .child(self.render_search_bar(window, cx))
+                .children(self.render_exclude_row(cx))
+                .children(self.render_results_tabs(cx))
+                .child(div().flex_1().min_h_0().child(self.filtered.clone()))
+        });
         div()
             .id("crawler")
             .key_context(CONTEXT)
@@ -2881,24 +3155,55 @@ impl Render for Crawler {
             .on_action(cx.listener(|this, _: &go_to_line::Open, window, cx| {
                 this.open_go_to_line(window, cx)
             }))
+            .on_action(
+                cx.listener(|this, _: &crate::table::ToggleTableMode, _, cx| {
+                    let on = !this.is_table_mode();
+                    this.set_table_mode(on, cx)
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &crate::table::TableColumns, window, cx| {
+                    this.table_request(TableRequest::Columns, window, cx)
+                }),
+            )
             .flex()
             .flex_col()
             .child({
-                let views = v_resizable("crawler-split")
-                    .with_state(&self.split)
-                    .child(
-                        resizable_panel().child(
-                            gpui_component::v_flex()
-                                .size_full()
-                                .children(hide_bar)
-                                .child(div().flex_1().min_h_0().child(self.main.clone())),
-                        ),
-                    )
-                    .child(
-                        resizable_panel()
-                            .size(px(self.filtered_height))
-                            .child(bottom),
-                    );
+                let table_mode = self.is_table_mode();
+                // Table mode (#53): only the table, the search bar below.
+                let views = if table_mode {
+                    gpui_component::v_flex()
+                        .size_full()
+                        .child(self.render_table_strip(cx))
+                        .children(hide_bar)
+                        .child(div().flex_1().min_h_0().child(self.main.clone()))
+                        .child(
+                            div()
+                                .flex_none()
+                                .border_t_1()
+                                .border_color(border)
+                                .child(self.render_search_bar(window, cx))
+                                .children(self.render_exclude_row(cx)),
+                        )
+                        .into_any_element()
+                } else {
+                    v_resizable("crawler-split")
+                        .with_state(&self.split)
+                        .child(
+                            resizable_panel().child(
+                                gpui_component::v_flex()
+                                    .size_full()
+                                    .children(hide_bar)
+                                    .child(div().flex_1().min_h_0().child(self.main.clone())),
+                            ),
+                        )
+                        .child(
+                            resizable_panel()
+                                .size(px(self.filtered_height))
+                                .children(bottom),
+                        )
+                        .into_any_element()
+                };
                 // View > Notes: the notes panel on the right (#56).
                 let content = if crate::notes::mode(cx) {
                     h_resizable("notes-split")

@@ -867,6 +867,7 @@ impl Workspace {
         let view = &Preferences::get(cx).view;
         let no_tab = self.crawler().is_none();
         let following = self.crawler().is_some_and(|c| c.read(cx).is_following());
+        let table_mode = self.crawler().is_some_and(|c| c.read(cx).is_table_mode());
         let frozen = self
             .crawler()
             .map(|c| c.read(cx).frozen_columns(cx))
@@ -949,6 +950,10 @@ impl Workspace {
                 )
                 .checked(view.line_numbers_filtered),
                 MenuItem::separator(),
+                // #53.
+                MenuItem::action(tr!("Table Mode"), crate::table::ToggleTableMode)
+                    .checked(table_mode)
+                    .disabled(no_tab),
                 MenuItem::action(tr!("Text Wrap"), ToggleTextWrap).checked(view.text_wrap),
                 // #10.
                 MenuItem::action(tr!("Hide Matching Lines…"), crate::hide::HideMatchingLines)
@@ -995,6 +1000,10 @@ impl Workspace {
                         MenuItem::action(tr!("Scratchpad"), OpenScratchpad),
                         MenuItem::separator(),
                         MenuItem::action(tr!("Highlighters…"), EditHighlighters),
+                        // #53.
+                        MenuItem::action(tr!("Table Formats…"), crate::table::EditTableFormats),
+                        MenuItem::action(tr!("Table Columns…"), crate::table::TableColumns)
+                            .disabled(!table_mode),
                         MenuItem::submenu({
                             // The sets of the current file (#39).
                             let crawler = self.crawler().map(|c| c.read(cx));
@@ -3674,6 +3683,20 @@ impl Render for Workspace {
             .on_action(cx.listener(|_, _: &EditPredefinedFilters, window, cx| {
                 crate::saved_searches::edit_filters(window, cx)
             }))
+            .on_action(
+                cx.listener(|this, _: &crate::table::EditTableFormats, window, cx| {
+                    // On the current tab's format, if it is in table mode.
+                    let crawler = this.crawler().cloned();
+                    let id = crawler.as_ref().and_then(|c| {
+                        c.read(cx)
+                            .main_view()
+                            .read(cx)
+                            .table()
+                            .map(|t| t.format().id.clone())
+                    });
+                    crate::table_dialogs::open_formats(id, crawler, window, cx)
+                }),
+            )
             .on_action(cx.listener(|_, _: &ToggleOverview, window, cx| {
                 toggle_view_option(|v| &mut v.overview, window, cx)
             }))

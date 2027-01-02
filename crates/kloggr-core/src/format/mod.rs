@@ -483,7 +483,7 @@ pub fn builtin() -> Vec<Format> {
         .collect()
 }
 
-const FORMATS_FILE: &str = "formats.toml";
+pub const FORMATS_FILE: &str = "formats.toml";
 /// The start of the built-in formats' ids.
 pub const BUILTIN_ID: &str = "builtin:";
 

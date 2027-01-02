@@ -143,6 +143,12 @@ impl Viewport {
         self.max_cols = self.max_cols.max(cols);
     }
 
+    /// Forgets the widest line (the lines are drawn differently): it is
+    /// measured again as rows are drawn.
+    pub fn reset_max_cols(&mut self) {
+        self.max_cols = 0;
+    }
+
     /// Largest valid `top`: the last line is at the bottom of the view.
     pub fn max_top(&self) -> f64 {
         (self.line_count as f64 - self.rows.floor()).max(0.0)
