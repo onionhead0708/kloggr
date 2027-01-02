@@ -567,9 +567,11 @@ makes the font bigger or smaller, one point per notch; the size is kept in
 ## Live files
 
 kloggr watches the open files with the system's change notifications. On
-network shares and some mounts these don't arrive: turn on **Check files at
-an interval** in **Options > File** (on by default on Windows). When a file
-grows, the new lines appear;
+network shares and some mounts these don't arrive, and macOS sends them only
+when the program writing the file closes it: turn on **Check files at
+an interval** in **Options > File** (on by default on Windows and macOS).
+Standard input and files from URLs are always checked, at least every second.
+When a file grows, the new lines appear;
 with auto-refresh on, they are searched too. When a file is truncated,
 rewritten or rotated, kloggr indexes it again and drops the marks and
 search results. Checking at an interval looks at the file every second by default.

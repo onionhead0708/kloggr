@@ -23,7 +23,9 @@
 //! starts following.
 
 use crate::msg;
+use std::path::Path;
 use std::sync::Arc;
+use std::time::Duration;
 
 use gpui::{Focusable as _, Window};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -128,6 +130,26 @@ pub(crate) fn watch_settings(cx: &gpui::App) -> (bool, bool, u32) {
     (file.native_watch, file.poll, file.poll_interval_ms)
 }
 
+/// The longest time between two checks of a file kloggr itself writes.
+const OWN_FILE_INTERVAL: Duration = Duration::from_secs(1);
+
+/// How often to check `path`, if at all: at the interval of Options > File
+/// when it is on. A file kloggr writes as it arrives (standard input, a
+/// URL) is checked at least every second whatever the options: its writer
+/// keeps it open, and macOS reports the change only when it is closed
+/// (#212).
+fn check_interval(
+    path: &Path,
+    (_, poll, ms): (bool, bool, u32),
+    cx: &gpui::App,
+) -> Option<Duration> {
+    let option = poll.then(|| Duration::from_millis(u64::from(ms.max(10))));
+    if kloggr_core::stdin::is_capture(path) || crate::remote::is_from_url(path, cx) {
+        return Some(option.map_or(OWN_FILE_INTERVAL, |i| i.min(OWN_FILE_INTERVAL)));
+    }
+    option
+}
+
 /// The file is indexed again from the start (klogg: `FullReindexOperation`).
 pub(crate) struct Reindex {
     /// Progress shown in the status line.
@@ -193,10 +215,9 @@ impl Crawler {
         self.watch.settings = settings;
         let Some(log) = &self.log else { return };
         let (tx, rx) = async_channel::unbounded::<()>();
-        let (native, poll, interval_ms) = settings;
-        if poll {
+        let native = settings.0;
+        if let Some(interval) = check_interval(log.path(), settings, cx) {
             let tx = tx.clone();
-            let interval = std::time::Duration::from_millis(u64::from(interval_ms.max(10)));
             self.watch._poll = Some(cx.spawn(async move |_, cx| {
                 loop {
                     cx.background_executor().timer(interval).await;

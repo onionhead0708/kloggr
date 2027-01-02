@@ -207,6 +207,12 @@ pub fn refresh_windows_on_changes(cx: &mut App) {
     .detach();
 }
 
+/// Whether `path` is a tab's copy of a file from a URL.
+pub fn is_from_url(path: &Path, cx: &App) -> bool {
+    cx.try_global::<Remotes>()
+        .is_some_and(|r| r.by_path.contains_key(path))
+}
+
 /// Stops following `path` (its tab was closed).
 pub fn stop(path: &Path, cx: &mut App) {
     if cx.has_global::<Remotes>()

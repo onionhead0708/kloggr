@@ -4291,6 +4291,41 @@ mod tests {
         assert!(!plain.exists());
     }
 
+    /// #212: a capture shows what arrives while its writer keeps it open,
+    /// with no change notification (macOS sends none until it is closed)
+    /// and checking at an interval turned off.
+    #[gpui::test]
+    fn stdin_tab_updates_without_notifications(cx: &mut TestAppContext) {
+        use std::io::Write as _;
+        let fx = Fixture::new("stdin-poll");
+        let (ws, cx) = workspace(cx, fx.config());
+        cx.update(|_, cx| {
+            let mut o = Preferences::get(cx).clone();
+            o.file.poll = false;
+            Preferences::set(o, None, cx);
+        });
+        let path = kloggr_core::stdin::create_capture(&fx.dir).unwrap();
+        let mut writer = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .unwrap();
+        writer.write_all(b"one\n").unwrap();
+        let capture = kloggr_core::instance::Capture { path, name: None };
+        ws.update_in(cx, |ws, window, cx| ws.open_capture(capture, window, cx));
+        assert_eq!(wait_indexed(&ws, cx), 1);
+        for lines in 2..4 {
+            writer.write_all(b"more\n").unwrap();
+            cx.executor()
+                .advance_clock(std::time::Duration::from_millis(1100));
+            cx.run_until_parked();
+            let count = ws.read_with(cx, |ws, cx| {
+                ws.crawler().unwrap().read(cx).log().unwrap().line_count()
+            });
+            assert_eq!(count, lines);
+        }
+        drop(writer);
+    }
+
     /// #71 / #66 review: a standard input tab moved to another window keeps
     /// its capture (the input goes on) and its name; closing it there ends
     /// the input.
