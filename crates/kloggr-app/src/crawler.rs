@@ -681,6 +681,8 @@ impl Crawler {
                 if this.log.is_some() && follow::watch_settings(cx) != this.watch.settings {
                     this.start_watching(cx);
                 }
+                // Options > View > Sort up to (#53).
+                this.sort_limit_changed(cx);
             }),
             cx.on_focus_in(&main_focus, window, |this, _, _| this.target = Target::Main),
             cx.subscribe_in(
@@ -911,6 +913,7 @@ impl Crawler {
         };
         self.main.update(cx, |v, cx| v.set_table(state, cx));
         // The rows for the format (the filters and sort name its columns).
+        self.push_filter_texts(cx);
         self.apply_rows(cx);
         cx.notify();
     }
@@ -949,6 +952,38 @@ impl Crawler {
                 })
             }
             TableRequest::ResetColumns => self.reset_table_layout(cx),
+            TableRequest::Sort(column) => self.table_header_clicked(column, cx),
+            TableRequest::SortBy(column, descending) => {
+                let name = self.column_name(column, cx);
+                self.set_table_sort(
+                    Some(kloggr_core::settings::SavedSort {
+                        column: Some(name),
+                        descending,
+                    }),
+                    cx,
+                );
+            }
+            TableRequest::FileOrder => self.set_table_sort(None, cx),
+            TableRequest::NewestFirst => self.set_table_sort(
+                Some(kloggr_core::settings::SavedSort {
+                    column: None,
+                    descending: true,
+                }),
+                cx,
+            ),
+            TableRequest::Values(column) => window.defer(cx, move |window, cx| {
+                crate::table_dialogs::open_values(this, column, window, cx)
+            }),
+            TableRequest::Fold => {
+                let fold = !self.table_fold();
+                self.set_table_fold(fold, cx);
+            }
+            TableRequest::FilterRow => self.toggle_filter_row(cx),
+            TableRequest::Filter(column) => {
+                let text = self.main.read(cx).filter_text(column, cx);
+                self.set_table_filter(column, &text, cx);
+            }
+            TableRequest::ClearFilters => self.clear_table_filters(cx),
         }
     }
 
@@ -1187,6 +1222,11 @@ impl Crawler {
     #[cfg(test)]
     pub fn log(&self) -> Option<&LogFile> {
         self.log.as_deref()
+    }
+
+    /// The file, to read on a worker.
+    pub(crate) fn log_arc(&self) -> Option<Arc<LogFile>> {
+        self.log.clone()
     }
 
     pub fn main_view(&self) -> &Entity<LogView> {
@@ -2888,6 +2928,7 @@ impl Crawler {
                     .child(search),
             )
             .children(self.render_exclude_row(cx))
+            .children(self.render_rows_note(cx))
     }
 
     /// Columns ▾: shows or hides column `field` (#53).
@@ -5926,6 +5967,109 @@ java.lang.IllegalStateException: boom
         assert_eq!(shown(cx), [1, 2, 3, 5, 0]);
     }
 
+    /// Table mode (#53): text typed in a column's filter box filters the
+    /// rows after a pause; a click on a column's name sorts by it and the
+    /// header shows it; the strip says how many rows are shown.
+    #[gpui::test]
+    fn filter_row_and_header_clicks(cx: &mut TestAppContext) {
+        use gpui::{Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, point};
+        let log = TempLog::with_text("table-ui", LOGBACK);
+        let (crawler, cx) = crawler(cx, &log);
+        cx.update(|_, cx| crate::table::TableFormats::init(None, cx));
+        crawler.update(cx, |c, cx| c.set_table_mode(true, cx));
+        cx.run_until_parked();
+        let main = crawler.read_with(cx, |c, _| c.main.clone());
+        let level = crawler.read_with(cx, |c, cx| {
+            let main = c.main.read(cx);
+            let t = main.table().unwrap();
+            t.parser()
+                .columns()
+                .iter()
+                .position(|c| c.name == "level")
+                .unwrap()
+        });
+        let shown = |cx: &mut VisualTestContext| main.read_with(cx, |v, cx| v.shown_lines(cx));
+        // Drawn again so that the boxes are placed under the columns.
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        let filter = cx
+            .debug_bounds(Box::leak(format!("table-filter-{level}").into_boxed_str()))
+            .expect("a filter box under the level column");
+        let (cols, header_y) = main.read_with(cx, |v, _| v.header_for_test());
+        let col = cols.iter().find(|c| c.0 == level).unwrap();
+        assert!(filter.left() >= col.1 - px(1.) && filter.top() > header_y);
+        assert!(
+            cx.debug_bounds("table-rows-note").is_some(),
+            "the fold toggle"
+        );
+
+        cx.simulate_click(filter.center(), Modifiers::none());
+        cx.simulate_input("ERROR|WARN");
+        // Not yet: after a pause in the typing.
+        assert_eq!(shown(cx), [0, 1, 2, 3, 4]);
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(400));
+        cx.run_until_parked();
+        assert_eq!(shown(cx), [1, 2, 3, 4]);
+        let text = crawler.read_with(cx, |c, cx| c.table_filter(level, cx));
+        assert_eq!(text, "ERROR|WARN");
+        let marks = main.read_with(cx, |v, _| v.table_marks().clone());
+        assert_eq!(marks.filtered, [level]);
+
+        // A click on "level" (no drag) sorts by it: ▲ in the header.
+        let x = col.1 + px(2.);
+        let click = |cx: &mut VisualTestContext| {
+            cx.simulate_event(MouseDownEvent {
+                button: MouseButton::Left,
+                position: point(x, header_y),
+                modifiers: Modifiers::none(),
+                click_count: 1,
+                first_mouse: false,
+            });
+            cx.simulate_event(MouseUpEvent {
+                button: MouseButton::Left,
+                position: point(x, header_y),
+                modifiers: Modifiers::none(),
+                click_count: 1,
+            });
+            cx.run_until_parked();
+        };
+        click(cx);
+        assert_eq!(shown(cx), [1, 2, 3, 4]);
+        assert_eq!(
+            crawler.read_with(cx, |c, cx| c.table_sort(cx)),
+            Some((level, false))
+        );
+        click(cx);
+        assert_eq!(shown(cx), [4, 1, 2, 3], "WARN before ERROR");
+        let header = main.read_with(cx, |v, _| {
+            let t = v.table().unwrap();
+            t.header_marked(&t.columns(), v.table_marks())
+        });
+        assert!(header.contains("level ▼⏷"), "{header}");
+
+        // Clear Filters empties the box too.
+        crawler.update(cx, |c, cx| c.clear_table_filters(cx));
+        cx.run_until_parked();
+        assert_eq!(main.read_with(cx, |v, cx| v.filter_text(level, cx)), "");
+        assert_eq!(shown(cx), [4, 0, 1, 2, 3]);
+    }
+
+    /// Values…: the values ticked make an "equals any of" filter, none
+    /// when all (or none) are.
+    #[test]
+    fn values_make_a_filter() {
+        use crate::table_dialogs::values_filter;
+        let values = vec![
+            ("ERROR".to_string(), 3),
+            ("INFO".into(), 2),
+            ("WARN".into(), 1),
+        ];
+        assert_eq!(values_filter(&values, &[true, false, true]), "=ERROR|=WARN");
+        assert_eq!(values_filter(&values, &[true, true, true]), "");
+        assert_eq!(values_filter(&values, &[false, false, false]), "");
+    }
+
     /// Table mode: Ctrl+Shift+T (Cmd+Shift+T on macOS), as typed; no
     /// results view or results tabs, and the search bar's results controls
     /// gone; a click gives the line's column, not the table's.
@@ -5951,10 +6095,10 @@ java.lang.IllegalStateException: boom
         // A click on the first character of the message cell: the line's
         // column of that character.
         let main = crawler.read_with(cx, |c, _| c.main.clone());
-        let (cols, y) = main.read_with(cx, |v, _| v.header_for_test());
+        let (cols, _) = main.read_with(cx, |v, _| v.header_for_test());
         let char_w = main.read_with(cx, |v, _| v.char_width_for_test());
         let message = cols.last().unwrap().1 + char_w * 0.5;
-        let row_y = y + char_w * 4.;
+        let row_y = main.read_with(cx, |v, _| v.row_y_for_test(1));
         for event in [true, false] {
             if event {
                 cx.simulate_event(MouseDownEvent {

@@ -213,7 +213,8 @@ impl TableState {
             .iter()
             .map(|c| {
                 (
-                    text_columns(&c.name).clamp(MIN_WIDTH, MAX_AUTO_WIDTH),
+                    // Room for the sort and filter marks after the name.
+                    (text_columns(&c.name) + 3).clamp(MIN_WIDTH, MAX_AUTO_WIDTH),
                     false,
                 )
             })
@@ -394,7 +395,7 @@ impl TableState {
             return;
         };
         let mut fitted = vec![0; parser.columns().len()];
-        fitted[field] = text_columns(&name).clamp(MIN_WIDTH, MAX_AUTO_WIDTH);
+        fitted[field] = (text_columns(&name) + 3).clamp(MIN_WIDTH, MAX_AUTO_WIDTH);
         for line in sample(log) {
             table::measure(
                 log.encoding(),
@@ -485,9 +486,45 @@ impl TableState {
                 .eq(self.order.iter().copied())
     }
 
-    /// The header text for `columns`.
-    pub fn header(&self, columns: &[TableColumn]) -> String {
-        table::header_text(&self.names(), columns)
+    /// The header text with the sort's ▲ or ▼ and a filter's ⏷ after the
+    /// names, the names cut so that the marks show (#53).
+    pub fn header_marked(
+        &self,
+        columns: &[TableColumn],
+        marks: &crate::log_view::TableMarks,
+    ) -> String {
+        let names = self.names();
+        let marked: Vec<String> = names
+            .iter()
+            .enumerate()
+            .map(|(k, name)| {
+                let mut mark = String::new();
+                match marks.sort {
+                    Some((c, false)) if c == k => mark.push('▲'),
+                    Some((c, true)) if c == k => mark.push('▼'),
+                    _ => {}
+                }
+                if marks.newest && marks.time == Some(k) {
+                    mark.push('▼');
+                }
+                if marks.filtered.contains(&k) {
+                    mark.push('⏷');
+                }
+                if mark.is_empty() {
+                    return (*name).to_owned();
+                }
+                let width = columns
+                    .iter()
+                    .find(|c| c.field == k)
+                    .map_or(usize::MAX, |c| c.width);
+                let room = width.saturating_sub(text_columns(&mark) + 1);
+                let mut cut: String = (*name).to_owned();
+                while text_columns(&cut) > room && cut.pop().is_some() {}
+                format!("{cut} {mark}")
+            })
+            .collect();
+        let refs: Vec<&str> = marked.iter().map(String::as_str).collect();
+        table::header_text(&refs, columns)
     }
 }
 

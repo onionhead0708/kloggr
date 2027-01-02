@@ -27,13 +27,15 @@
 //! there.
 
 use crate::dialogs::AlertButtons as _;
+use std::cell::Cell;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    App, Bounds, ClipboardItem, Context, CursorStyle, Element, ElementId, Entity, EventEmitter,
-    FocusHandle, Focusable, Font, GlobalElementId, Hitbox, HitboxBehavior, Hsla,
+    App, AppContext as _, Bounds, ClipboardItem, Context, CursorStyle, Element, ElementId, Entity,
+    EventEmitter, FocusHandle, Focusable, Font, GlobalElementId, Hitbox, HitboxBehavior, Hsla,
     InspectorElementId, InteractiveElement, IntoElement, LayoutId, MouseButton, MouseDownEvent,
     MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, Render, ScrollWheelEvent,
     ShapedLine, SharedString, StatefulInteractiveElement, Style, Styled, Subscription, TextAlign,
@@ -433,7 +435,48 @@ pub enum TableRequest {
     EditFormat,
     /// Reset Columns: the format's own layout.
     ResetColumns,
+    /// A click on a column's name: the next sort (parser column).
+    Sort(usize),
+    /// Sort Ascending / Descending (parser column, descending).
+    SortBy(usize, bool),
+    /// The file's order (Oldest First for the time column).
+    FileOrder,
+    /// Newest First.
+    NewestFirst,
+    /// Values… of a column: its values to tick.
+    Values(usize),
+    /// Fold Stack Traces on or off.
+    Fold,
+    /// Show Filter Row on or off.
+    FilterRow,
+    /// A filter box changed (parser column): its text is
+    /// [`LogView::filter_text`].
+    Filter(usize),
+    /// Clear Filters.
+    ClearFilters,
 }
+
+/// Table mode's sort, filters and fold, as the header shows them (#53).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct TableMarks {
+    /// The sorted parser column, and whether descending.
+    pub sort: Option<(usize, bool)>,
+    /// Newest first, on the time column.
+    pub newest: bool,
+    /// The time column, whose header toggles newest first.
+    pub time: Option<usize>,
+    /// Parser columns with a filter.
+    pub filtered: Vec<usize>,
+    /// Filters that can't be used: (parser column, why).
+    pub errors: Vec<(usize, String)>,
+    pub fold: bool,
+    /// Whether the format has stack trace lines to fold.
+    pub can_fold: bool,
+    pub filter_row: bool,
+}
+
+/// The height of table mode's filter row, under the header (#53).
+const FILTER_ROW: Pixels = px(28.);
 
 /// What a Color Lines action does (#42).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -529,7 +572,7 @@ const HEADER_EDGE_GRAB: Pixels = px(4.);
 
 /// A column of the table header in the last frame (#53): the parser
 /// column, and the x of its start and end (its rule).
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 struct HeaderCol {
     field: usize,
     left: Pixels,
@@ -704,6 +747,21 @@ pub struct LogView {
     /// The header menus built, for tests.
     #[cfg(test)]
     header_menus: usize,
+    /// Table mode: the sort, filters and fold shown (#53).
+    marks: TableMarks,
+    /// Table mode, folded: the lines folded under their rows.
+    folded: Option<Arc<LineSet>>,
+    /// Table mode's filter boxes, by parser column, made at render.
+    filter_inputs: Vec<(usize, Entity<gpui_component::input::InputState>)>,
+    /// Filter texts to put in the boxes at the next render (a session, a
+    /// format, Clear Filters).
+    filter_texts: Option<Vec<(usize, String)>>,
+    _filter_subs: Vec<Subscription>,
+    /// The header's origin and line height in the last frame, to put the
+    /// filter boxes under the columns.
+    header_origin: Option<(Point<Pixels>, Pixels)>,
+    /// The view's own origin in the last frame, under the filter row.
+    root_origin: Rc<Cell<Point<Pixels>>>,
 }
 
 impl LogView {
@@ -757,6 +815,13 @@ impl LogView {
             header_menu: None,
             #[cfg(test)]
             header_menus: 0,
+            marks: TableMarks::default(),
+            folded: None,
+            filter_inputs: Vec::new(),
+            filter_texts: None,
+            _filter_subs: Vec::new(),
+            header_origin: None,
+            root_origin: Rc::default(),
         }
     }
 
@@ -1243,10 +1308,6 @@ impl LogView {
     /// Newest first (#53): new lines arrive at the top.
     pub fn is_reversed(&self) -> bool {
         matches!(self.order, Some(crate::table::RowOrder::Reversed(_)))
-    }
-
-    pub fn order(&self) -> Option<&crate::table::RowOrder> {
-        self.order.as_ref()
     }
 
     /// The file line of each row.
@@ -1831,6 +1892,14 @@ impl LogView {
     /// The header's columns as drawn: (field, left, right), and the
     /// header's middle y.
     #[cfg(test)]
+    /// The middle of view row `row` on screen (from the top shown).
+    #[cfg(test)]
+    pub fn row_y_for_test(&self, row: usize) -> Pixels {
+        let l = self.layout.unwrap();
+        l.text.top() + l.line_height * (row as f32 + 0.5)
+    }
+
+    #[cfg(test)]
     pub fn header_for_test(&self) -> (Vec<(usize, Pixels, Pixels)>, Pixels) {
         let cols = self
             .header_cols
@@ -1862,6 +1931,168 @@ impl LogView {
             self.viewport.reset_max_cols_keeping_left();
             cx.notify();
         }
+    }
+
+    /// Table mode, folded: the stack trace lines, for the rows' "+N
+    /// lines" (#53).
+    pub fn set_folded(&mut self, folded: Option<Arc<LineSet>>, cx: &mut Context<Self>) {
+        self.folded = folded;
+        cx.notify();
+    }
+
+    /// Table mode: the sort, filters and fold to show (#53).
+    pub fn set_table_marks(&mut self, marks: TableMarks, cx: &mut Context<Self>) {
+        if self.marks != marks {
+            self.marks = marks;
+            cx.notify();
+        }
+    }
+
+    /// Table mode: the texts of the filter boxes, by parser column (a
+    /// session, another format, Clear Filters).
+    pub fn set_filter_texts(&mut self, texts: Vec<(usize, String)>, cx: &mut Context<Self>) {
+        self.filter_texts = Some(texts);
+        cx.notify();
+    }
+
+    #[cfg(test)]
+    pub fn table_marks(&self) -> &TableMarks {
+        &self.marks
+    }
+
+    /// Table mode: the text in parser column `column`'s filter box.
+    pub fn filter_text(&self, column: usize, cx: &App) -> String {
+        self.filter_inputs
+            .iter()
+            .find(|(k, _)| *k == column)
+            .map(|(_, i)| i.read(cx).value().to_string())
+            .unwrap_or_default()
+    }
+
+    /// Table mode's filter row: a box under each column shown.
+    fn render_filter_row(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui::AnyElement> {
+        use gpui_component::Sizable as _;
+        use gpui_component::input::{Input, InputEvent, InputState};
+        let columns = self.table.as_ref().map(|t| t.parser().columns().len());
+        let Some(columns) = columns.filter(|_| self.marks.filter_row) else {
+            self.filter_inputs.clear();
+            self._filter_subs.clear();
+            return None;
+        };
+        // A box per parser column, made when the format changes.
+        if self.filter_inputs.len() != columns {
+            self.filter_inputs.clear();
+            self._filter_subs.clear();
+            for k in 0..columns {
+                let input = cx.new(|cx| InputState::new(window, cx).placeholder(tr!("Filter")));
+                let generation = Rc::new(Cell::new(0u64));
+                self._filter_subs.push(cx.subscribe_in(
+                    &input,
+                    window,
+                    move |v, _, event: &InputEvent, _, cx| match event {
+                        // Applied after a short pause in the typing.
+                        InputEvent::Change => {
+                            let g = generation.get() + 1;
+                            generation.set(g);
+                            let generation = generation.clone();
+                            cx.spawn(async move |v, cx| {
+                                cx.background_executor()
+                                    .timer(std::time::Duration::from_millis(300))
+                                    .await;
+                                if generation.get() == g {
+                                    v.update(cx, |_, cx| {
+                                        cx.emit(LogViewEvent::Table(TableRequest::Filter(k)))
+                                    })
+                                    .ok();
+                                }
+                            })
+                            .detach();
+                        }
+                        InputEvent::PressEnter { .. } => {
+                            generation.set(generation.get() + 1);
+                            cx.emit(LogViewEvent::Table(TableRequest::Filter(k)));
+                        }
+                        _ => {
+                            let _ = v;
+                        }
+                    },
+                ));
+                self.filter_inputs.push((k, input));
+            }
+        }
+        if let Some(texts) = self.filter_texts.take() {
+            for (k, input) in &self.filter_inputs {
+                let text = texts
+                    .iter()
+                    .find(|(c, _)| c == k)
+                    .map_or("", |(_, t)| t.as_str());
+                if input.read(cx).value() != text {
+                    let text = text.to_owned();
+                    input.update(cx, |i, cx| i.set_value(text, window, cx));
+                }
+            }
+        }
+        let (header, line_height) = self.header_origin?;
+        let origin = self.root_origin.get();
+        let top = header.y - origin.y + line_height;
+        let errors = self.marks.errors.clone();
+        let theme = cx.theme();
+        let danger = theme.danger;
+        let mut boxes = Vec::new();
+        for c in &self.header_cols {
+            let Some((_, input)) = self.filter_inputs.iter().find(|(k, _)| *k == c.field) else {
+                continue;
+            };
+            let left = c.left - origin.x;
+            let width = (c.right - c.left - px(2.)).max(px(24.));
+            let error = errors
+                .iter()
+                .find(|(k, _)| *k == c.field)
+                .map(|e| e.1.clone());
+            let field = c.field;
+            boxes.push(
+                div()
+                    .id(("table-filter", field))
+                    .debug_selector(move || format!("table-filter-{field}"))
+                    .absolute()
+                    .left(left)
+                    .top(px(2.))
+                    .w(width)
+                    .child(
+                        Input::new(input)
+                            .small()
+                            .px(px(4.))
+                            .when_some(error.clone(), |i, _| {
+                                i.focus_bordered(false).border_color(danger)
+                            }),
+                    )
+                    .when_some(error, |d, e| {
+                        d.tooltip(move |window, cx| {
+                            gpui_component::tooltip::Tooltip::new(e.clone()).build(window, cx)
+                        })
+                    }),
+            );
+        }
+        Some(
+            div()
+                .id("table-filter-row")
+                .debug_selector(|| "table-filter-row".into())
+                .absolute()
+                .left_0()
+                .right_0()
+                .top(top)
+                .h(FILTER_ROW)
+                .occlude()
+                .bg(theme.background)
+                .border_b_1()
+                .border_color(theme.border)
+                .children(boxes)
+                .into_any_element(),
+        )
     }
 
     /// The column layout to keep for the table's format.
@@ -2974,8 +3205,10 @@ impl LogView {
             }
             Some(MouseGrab::HeaderMove { field, x0, .. }) => {
                 let x = event.position.x;
-                if (x - x0).abs() > HEADER_EDGE_GRAB
-                    && let Some((_, before)) = self.header_drop(x)
+                if (x - x0).abs() <= HEADER_EDGE_GRAB {
+                    // A click on a column's name sorts by it.
+                    cx.emit(LogViewEvent::Table(TableRequest::Sort(field)));
+                } else if let Some((_, before)) = self.header_drop(x)
                     && let Some(t) = self.table.as_mut()
                     && t.move_column(field, before)
                 {
@@ -3063,7 +3296,29 @@ impl Focusable for LogView {
 }
 
 impl Render for LogView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Table mode's filter row lies over the view, outside its key and
+        // menu handling, so that the boxes get their keys (#53).
+        let filters = self.render_filter_row(window, cx);
+        let origin = self.root_origin.clone();
+        div()
+            .relative()
+            .size_full()
+            .child(
+                gpui::canvas(
+                    move |bounds, _, _| origin.set(bounds.origin),
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .size_full(),
+            )
+            .child(self.render_view(cx))
+            .children(filters)
+    }
+}
+
+impl LogView {
+    fn render_view(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         div()
             .id("log-view")
             .key_context(CONTEXT)
@@ -3436,6 +3691,67 @@ impl LogView {
         let name = t.names().get(field).copied().unwrap_or("").to_owned();
         let shown = t.order().iter().filter(|o| !o.1).count();
         let default_layout = t.is_default_layout();
+        let marks = view.read(cx).marks.clone();
+        let is_time = marks.time == Some(field);
+        let weak = view.downgrade();
+        let request = move |r: TableRequest| {
+            let weak = weak.clone();
+            move |_: &gpui::ClickEvent, _: &mut Window, cx: &mut App| {
+                if let Some(v) = weak.upgrade() {
+                    v.update(cx, |_, cx| cx.emit(LogViewEvent::Table(r)));
+                }
+            }
+        };
+        // Sorting (#53): the time column reads newest or oldest first.
+        let menu = if is_time {
+            menu.item(
+                PopupMenuItem::new(tr!("Newest First"))
+                    .checked(marks.newest)
+                    .on_click(request(TableRequest::NewestFirst)),
+            )
+            .item(
+                PopupMenuItem::new(tr!("Oldest First"))
+                    .checked(!marks.newest && marks.sort.is_none())
+                    .on_click(request(TableRequest::FileOrder)),
+            )
+        } else {
+            menu.item(
+                PopupMenuItem::new(tr!("Sort Ascending"))
+                    .checked(marks.sort == Some((field, false)))
+                    .on_click(request(TableRequest::SortBy(field, false))),
+            )
+            .item(
+                PopupMenuItem::new(tr!("Sort Descending"))
+                    .checked(marks.sort == Some((field, true)))
+                    .on_click(request(TableRequest::SortBy(field, true))),
+            )
+            .item(
+                PopupMenuItem::new(tr!("File Order"))
+                    .disabled(marks.sort.is_none() && !marks.newest)
+                    .on_click(request(TableRequest::FileOrder)),
+            )
+        };
+        let menu = menu
+            .separator()
+            .item(PopupMenuItem::new(tr!("Values…")).on_click(request(TableRequest::Values(field))))
+            .item(
+                PopupMenuItem::new(tr!("Show Filter Row"))
+                    .checked(marks.filter_row)
+                    .on_click(request(TableRequest::FilterRow)),
+            )
+            .item(
+                PopupMenuItem::new(tr!("Clear Filters"))
+                    .disabled(marks.filtered.is_empty() && marks.errors.is_empty())
+                    .on_click(request(TableRequest::ClearFilters)),
+            )
+            .when(marks.can_fold, |m| {
+                m.item(
+                    PopupMenuItem::new(tr!("Fold Stack Traces"))
+                        .checked(marks.fold)
+                        .on_click(request(TableRequest::Fold)),
+                )
+            })
+            .separator();
         let weak = view.downgrade();
         let on = move |f: fn(&mut LogView, &mut Context<LogView>)| {
             let weak = weak.clone();
@@ -3641,6 +3957,8 @@ struct Row {
     /// Table mode (#53): the line split into cells, so the rules between
     /// the columns are drawn across it.
     cells: bool,
+    /// Table mode, folded: "+N lines" at the right of the row.
+    folded_label: Option<ShapedLine>,
 }
 
 /// Thickness of a separator (#48).
@@ -3759,9 +4077,16 @@ impl Element for LogElement {
             // Table mode (#53): no text wrap, a header above the rows.
             let table_mode = view.table.is_some();
             let text_wrap = options.view.text_wrap && !table_mode;
-            let rows_top = bounds.top()
+            let header_bottom = bounds.top()
                 + if table_mode {
                     metrics.line_height
+                } else {
+                    px(0.)
+                };
+            // Table mode's filter row under the header (#53).
+            let rows_top = header_bottom
+                + if table_mode && view.marks.filter_row {
+                    FILTER_ROW
                 } else {
                     px(0.)
                 };
@@ -4098,6 +4423,26 @@ impl Element for LogElement {
                             && filter.is_some_and(|f| {
                                 f.has_extra() && f.line_at(row - 1).is_some_and(|l| l + 1 != line)
                             });
+                    // Folded stack traces (#53): how many lines the row has.
+                    let folded_label = view
+                        .folded
+                        .as_ref()
+                        .map(|c| {
+                            c.iter_from(line + 1)
+                                .enumerate()
+                                .take_while(|&(i, l)| l == line + 1 + i)
+                                .take(kloggr_core::format::RECORD_LIMIT)
+                                .count()
+                        })
+                        .filter(|&n| n > 0)
+                        .map(|n| {
+                            let text = if n == 1 {
+                                tr!("+1 line").to_string()
+                            } else {
+                                tr!("+{count} lines", count = n).to_string()
+                            };
+                            metrics.shape(window, text.into(), muted)
+                        });
                     let hidden_label = (hidden_before > 0).then(|| {
                         let text = if hidden_before == 1 {
                             tr!("1 hidden line").to_string()
@@ -4174,6 +4519,7 @@ impl Element for LogElement {
                         },
                         gap,
                         hidden_label,
+                        folded_label,
                         separator,
                         cells: trow.as_ref().is_some_and(|t| t.split),
                     });
@@ -4182,11 +4528,11 @@ impl Element for LogElement {
 
             // Table mode: the header, and the columns' edges for the mouse.
             let header_bounds = table_mode
-                .then(|| Bounds::from_corners(bounds.origin, point(text_right, rows_top)));
+                .then(|| Bounds::from_corners(bounds.origin, point(text_right, header_bottom)));
             let header = header_bounds.and_then(|hb| {
                 let t = view.table.as_ref()?;
                 let vp = view.viewport;
-                let names = t.header(&table_columns);
+                let names = t.header_marked(&table_columns, &view.marks);
                 let (shown, _) = screen_text_by(&vp, |from, n| {
                     text::window(kloggr_core::Encoding::UTF_8, names.as_bytes(), from, n)
                 });
@@ -4213,7 +4559,7 @@ impl Element for LogElement {
                 let starts = table_rows::column_starts(&table_columns);
                 let n = table_columns.len();
                 let mut rules = Vec::new();
-                view.header_cols.clear();
+                let before = std::mem::take(&mut view.header_cols);
                 for (i, c) in table_columns.iter().enumerate() {
                     let last = i + 1 == n;
                     let right = if last {
@@ -4239,6 +4585,15 @@ impl Element for LogElement {
                         last,
                     });
                 }
+                // The filter boxes follow the columns: drawn again when
+                // they moved (scrolled, resized).
+                let origin = Some((bounds.origin, metrics.line_height));
+                if view.marks.filter_row
+                    && (before != view.header_cols || view.header_origin != origin)
+                {
+                    cx.notify();
+                }
+                view.header_origin = origin;
                 let drop = match view.grab {
                     Some(MouseGrab::HeaderMove { x0, at, .. })
                         if (at - x0).abs() > HEADER_EDGE_GRAB =>
@@ -4511,6 +4866,24 @@ impl Element for LogElement {
                                 window,
                                 cx,
                             )
+                            .ok();
+                    }
+                    if let Some(label) = &row.folded_label {
+                        let pad = px(6.);
+                        let h = lh * 0.8;
+                        let x = layout.text.right() - label.width - pad * 3.;
+                        let top = row.y + (lh - h) / 2.;
+                        window.paint_quad(
+                            fill(
+                                Bounds::new(point(x - pad, top), size(label.width + pad * 2., h)),
+                                bg,
+                            )
+                            .corner_radii(h / 2.)
+                            .border_widths(px(1.))
+                            .border_color(border),
+                        );
+                        label
+                            .paint(point(x, row.y), lh, TextAlign::Left, None, window, cx)
                             .ok();
                     }
                     if let Some(number) = &row.number {
@@ -5008,7 +5381,7 @@ fn paint_bullet(window: &mut Window, layout: &Layout, row: &Row, colors: &Bullet
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui::{AppContext as _, Modifiers, ScrollDelta, TestAppContext, VisualTestContext};
+    use gpui::{Modifiers, ScrollDelta, TestAppContext, VisualTestContext};
     use std::cell::RefCell;
     use std::io::Write;
     use std::rc::Rc;

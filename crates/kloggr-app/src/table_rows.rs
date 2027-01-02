@@ -195,6 +195,7 @@ impl Crawler {
         }
         t.filters.clear();
         self.apply_rows(cx);
+        self.push_filter_texts(cx);
         cx.emit(CrawlerEvent::SessionChanged);
     }
 
@@ -220,6 +221,51 @@ impl Crawler {
         t.fold = fold;
         self.apply_rows(cx);
         cx.emit(CrawlerEvent::SessionChanged);
+    }
+
+    /// Show Filter Row on or off.
+    pub(crate) fn toggle_filter_row(&mut self, cx: &mut Context<Self>) {
+        let Some(t) = self.table.as_mut() else { return };
+        t.hide_filter_row = !t.hide_filter_row;
+        self.push_marks(cx);
+        cx.emit(CrawlerEvent::SessionChanged);
+    }
+
+    /// Puts the filters' texts in the view's filter boxes.
+    pub(crate) fn push_filter_texts(&mut self, cx: &mut Context<Self>) {
+        let texts: Vec<(usize, String)> = self.table.as_ref().map_or(Vec::new(), |t| {
+            t.filters
+                .iter()
+                .filter_map(|f| Some((self.column_named(&f.column, cx)?, f.text.clone())))
+                .collect()
+        });
+        self.main.update(cx, |v, cx| v.set_filter_texts(texts, cx));
+    }
+
+    /// What the header shows of the sort, filters and fold.
+    pub(crate) fn push_marks(&mut self, cx: &mut Context<Self>) {
+        let marks = {
+            let main = self.main.read(cx);
+            match (main.table(), &self.table) {
+                (Some(t), Some(saved)) => crate::log_view::TableMarks {
+                    sort: self.table_sort(cx),
+                    newest: self.table_newest_first(),
+                    time: time_column(t.parser()),
+                    filtered: saved
+                        .filters
+                        .iter()
+                        .filter_map(|f| self.column_named(&f.column, cx))
+                        .filter(|k| !self.rows.errors.iter().any(|e| e.0 == *k))
+                        .collect(),
+                    errors: self.rows.errors.clone(),
+                    fold: saved.fold,
+                    can_fold: t.parser().joins_continuations(),
+                    filter_row: !saved.hide_filter_row,
+                },
+                _ => Default::default(),
+            }
+        };
+        self.main.update(cx, |v, cx| v.set_table_marks(marks, cx));
     }
 
     pub(crate) fn table_fold(&self) -> bool {
@@ -273,6 +319,15 @@ impl Crawler {
         ))
     }
 
+    /// Options changed: a column sort finds its rows again when its limit
+    /// did.
+    pub(crate) fn sort_limit_changed(&mut self, cx: &mut Context<Self>) {
+        let sorted = self.rows.query.as_ref().and_then(|(_, q)| q.sort);
+        if sorted.is_some_and(|s| s.limit != sort_limit(cx)) {
+            self.apply_rows(cx);
+        }
+    }
+
     /// Finds the table's rows again: the search, a filter, the sort, fold,
     /// the format or the file changed. The table keeps its rows until the
     /// pass ends.
@@ -284,7 +339,9 @@ impl Crawler {
         self.rows.grew = false;
         // A search still running gives its matches when done.
         let searching = self.searching && !self.updating;
-        let (Some((parser, query)), Some(log)) = (self.table_query(cx), self.log.clone()) else {
+        let query = self.table_query(cx);
+        self.push_marks(cx);
+        let (Some((parser, query)), Some(log)) = (query, self.log.clone()) else {
             self.rows.rows = None;
             self.rows.query = None;
             self.push_rows(cx);
@@ -456,7 +513,16 @@ impl Crawler {
         let hidden = self.main_hidden(cx);
         self.main.update(cx, |v, cx| v.set_hidden(hidden, cx));
         let order = self.table_order(cx);
-        self.main.update(cx, |v, cx| v.set_order(order, cx));
+        let folded = self
+            .rows
+            .rows
+            .as_ref()
+            .filter(|_| self.is_table_mode() && self.table_fold())
+            .map(|r| Arc::new(r.continuations().clone()));
+        self.main.update(cx, |v, cx| {
+            v.set_order(order, cx);
+            v.set_folded(folded, cx);
+        });
         cx.emit(CrawlerEvent::Status);
         cx.notify();
     }
@@ -485,30 +551,123 @@ impl Crawler {
         })
     }
 
-    /// The strip's words for the rows (#53): how many are shown of how
-    /// many, the filters, and the sort.
-    pub(crate) fn table_rows_text(&self, cx: &gpui::App) -> Option<String> {
+    /// The strip's row of notes (#53): the pass's progress; how many rows
+    /// are shown and the filters, with Clear Filters; the sort, with File
+    /// Order; and the fold toggle.
+    pub(crate) fn render_rows_note(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+        use gpui::prelude::FluentBuilder as _;
+        use gpui::{InteractiveElement as _, IntoElement as _, ParentElement as _, Styled as _};
+        use gpui_component::button::{Button, ButtonVariants as _};
+        use gpui_component::{ActiveTheme as _, Sizable as _};
+        if !self.is_table_mode() {
+            return None;
+        }
+        let muted = cx.theme().muted_foreground;
+        let mut notes: Vec<gpui::AnyElement> = Vec::new();
+        let text = |t: String| {
+            gpui::div()
+                .text_sm()
+                .text_color(muted)
+                .child(t)
+                .into_any_element()
+        };
+        let link = |id: &'static str, label: gpui::SharedString| {
+            Button::new(id).label(label).xsmall().link()
+        };
         if let Some(p) = self.rows.busy {
             let percent = (p.done * 100).checked_div(p.total).unwrap_or(0);
-            return Some(tr!("Reading the rows… {percent} %", percent = percent).to_string());
+            notes.push(text(
+                tr!("Reading the rows… {percent} %", percent = percent).to_string(),
+            ));
         }
-        let rows = self.rows.rows.as_ref()?;
-        let kept = rows.kept();
-        Some(match self.table_sort(cx) {
-            Some((column, descending)) if rows.is_top() => {
-                let name = self.column_name(column, cx);
-                let arrow = if descending { "↓" } else { "↑" };
+        let rows = self.rows.rows.as_ref().filter(|_| self.rows.busy.is_none());
+        let filters = self.table_filter_count(cx);
+        let searched = self.last_pattern.is_some();
+        if let Some(r) = rows.filter(|_| filters > 0 || searched) {
+            notes.push(text(
                 tr!(
+                    "{count} of {total} rows",
+                    count = group(r.kept()),
+                    total = group(r.total())
+                )
+                .to_string(),
+            ));
+        }
+        if filters > 0 {
+            notes.push(text(if filters == 1 {
+                tr!("1 filter").to_string()
+            } else {
+                tr!("{count} filters", count = filters).to_string()
+            }));
+            notes.push(
+                link("table-clear-filters", tr!("Clear Filters"))
+                    .on_click(cx.listener(|c, _, _, cx| c.clear_table_filters(cx)))
+                    .into_any_element(),
+            );
+        }
+        if let Some((column, descending)) = self.table_sort(cx) {
+            let name = self.column_name(column, cx);
+            let arrow = if descending { "↓" } else { "↑" };
+            let top = rows.filter(|r| r.is_top());
+            notes.push(text(match top {
+                Some(r) => tr!(
                     "Top {count} of {total} rows by {column} {arrow}",
-                    count = group(rows.records().map_or(0, <[_]>::len)),
-                    total = group(kept),
+                    count = group(r.records().map_or(0, <[_]>::len)),
+                    total = group(r.kept()),
                     column = name,
                     arrow = arrow
                 )
-                .to_string()
+                .to_string(),
+                None => tr!("Sorted by {column} {arrow}", column = name, arrow = arrow).to_string(),
+            }));
+        } else if self.table_newest_first() {
+            notes.push(text(tr!("Newest first").to_string()));
+        }
+        if self.table.as_ref().is_some_and(|t| t.sort.is_some()) {
+            notes.push(
+                link("table-file-order", tr!("File Order"))
+                    .on_click(cx.listener(|c, _, _, cx| c.set_table_sort(None, cx)))
+                    .into_any_element(),
+            );
+        }
+        let can_fold = self
+            .main
+            .read(cx)
+            .table()
+            .is_some_and(|t| t.parser().joins_continuations());
+        if notes.is_empty() && !can_fold {
+            return None;
+        }
+        let fold = self.table_fold();
+        // Dots between the notes.
+        let mut row: Vec<gpui::AnyElement> = Vec::new();
+        for (i, n) in notes.into_iter().enumerate() {
+            if i > 0 {
+                row.push(text("·".into()));
             }
-            _ => tr!("{count} rows", count = group(kept)).to_string(),
-        })
+            row.push(n);
+        }
+        Some(
+            gpui_component::h_flex()
+                .id("table-rows-note")
+                .debug_selector(|| "table-rows-note".into())
+                .gap_1()
+                .pl_1()
+                .pr_2()
+                .pb_0p5()
+                .children(row)
+                .child(gpui::div().flex_1())
+                .when(can_fold, |d| {
+                    d.child(
+                        gpui_component::checkbox::Checkbox::new("table-fold")
+                            .label(tr!("Fold stack traces"))
+                            .small()
+                            .checked(fold)
+                            .on_click(cx.listener(|c, on: &bool, _, cx| c.set_table_fold(*on, cx))),
+                    )
+                })
+                .into_any_element(),
+        )
     }
 
     pub(crate) fn column_name(&self, column: usize, cx: &gpui::App) -> String {

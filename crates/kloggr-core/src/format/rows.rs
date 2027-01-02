@@ -137,6 +137,8 @@ pub struct TableRows {
     records: Option<Vec<Record>>,
     /// Rows kept, sorted or not.
     kept: usize,
+    /// Rows read, kept or left out.
+    total: usize,
     /// Lines read.
     lines: usize,
     open: Option<Open>,
@@ -180,6 +182,11 @@ impl TableRows {
     /// Rows kept, including those a sort's limit leaves out.
     pub fn kept(&self) -> usize {
         self.kept
+    }
+
+    /// Rows read, kept or left out.
+    pub fn total(&self) -> usize {
+        self.total
     }
 
     /// Whether a sort keeps fewer rows than were kept: the top N.
@@ -257,6 +264,7 @@ impl TableRows {
         let (Some(open), Some(counted)) = (&self.open, self.open_counted.take()) else {
             return;
         };
+        self.total -= 1;
         if counted {
             self.kept -= 1;
             if let Some(records) = &mut self.records
@@ -329,6 +337,7 @@ impl TableRows {
         let Some(open) = self.open.take() else {
             return;
         };
+        self.total += 1;
         let lines = open.head..open.end;
         let keep = open.head_passes
             && query.matches.as_ref().is_none_or(|m| {
@@ -542,6 +551,67 @@ impl SortedRows {
     }
 }
 
+/// The values of a column, for Values… (#53).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Values {
+    /// Each value and how many rows have it, the most common first.
+    pub values: Vec<(String, usize)>,
+    /// Lines read (from the start).
+    pub lines: usize,
+    /// Every line was read, and no value was left out.
+    pub complete: bool,
+}
+
+/// Counts parser column `column`'s values in the rows of the first
+/// `max_lines` lines, keeping at most `max_values` different ones. Lines
+/// that don't split (stack traces) are skipped.
+pub fn column_values(
+    log: &LogFile,
+    parser: &Parser,
+    column: usize,
+    max_lines: usize,
+    max_values: usize,
+    cancel: &AtomicBool,
+) -> Result<Values, Cancelled> {
+    let lines = log.line_count().min(max_lines);
+    let mut counts: std::collections::HashMap<Vec<u8>, usize> = Default::default();
+    let mut complete = lines == log.line_count();
+    let mut scratch = parser.scratch();
+    let mut fields = Fields::new();
+    for n in 0..lines {
+        if n % BLOCK_LINES == 0 && cancel.load(AtomicOrdering::Relaxed) {
+            return Err(Cancelled);
+        }
+        let Some(line) = log.text_line_head(n, PARSE_LIMIT) else {
+            continue;
+        };
+        if !parser.fields_with(&line, &mut scratch, &mut fields) {
+            continue;
+        }
+        let Some(range) = fields.get(column).cloned().flatten() else {
+            continue;
+        };
+        let value = line[range].trim_ascii();
+        if let Some(c) = counts.get_mut(value) {
+            *c += 1;
+        } else if counts.len() < max_values {
+            counts.insert(value.to_vec(), 1);
+        } else {
+            complete = false;
+        }
+    }
+    let mut values: Vec<(String, usize)> = counts
+        .into_iter()
+        .map(|(v, c)| (String::from_utf8_lossy(&v).into_owned(), c))
+        .collect();
+    values.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    Ok(Values {
+        values,
+        lines,
+        complete,
+    })
+}
+
 /// Newest first without a pass: the rows in reverse, each row's lines
 /// still in the file's order (a stack trace under its line).
 ///
@@ -626,6 +696,28 @@ java.lang.Exception: NullPointer here
 
     fn sorted_heads(rows: &TableRows) -> Vec<usize> {
         rows.records().unwrap().iter().map(|r| r.head).collect()
+    }
+
+    #[test]
+    fn values_of_a_column() {
+        let (path, log) = log_of("values", LOG);
+        let cancel = AtomicBool::new(false);
+        let v = column_values(&log, &parser(), 1, usize::MAX, 100, &cancel).unwrap();
+        assert!(v.complete);
+        assert!(v.values[0].1 >= v.values.last().unwrap().1);
+        let total: usize = v.values.iter().map(|v| v.1).sum();
+        assert!(
+            total > 0 && total < log.line_count(),
+            "stack traces skipped"
+        );
+        // A cap on the values, or on the lines: not complete.
+        let v = column_values(&log, &parser(), 1, usize::MAX, 1, &cancel).unwrap();
+        assert_eq!(v.values.len(), 1);
+        assert!(!v.complete);
+        let v = column_values(&log, &parser(), 1, 2, 100, &cancel).unwrap();
+        assert_eq!(v.lines, 2);
+        assert!(!v.complete);
+        std::fs::remove_file(path).ok();
     }
 
     #[test]
@@ -787,6 +879,7 @@ java.lang.Exception: NullPointer here
             .unwrap();
         assert_eq!(r.line_count(), 11);
         assert_eq!(r.kept(), 1, "the last row took the new lines");
+        assert_eq!(r.total(), rows(&grown, &Query::default()).total());
         assert!(!r.left_out().contains(7) && !r.left_out().contains(9));
         assert!(r.left_out().contains(10));
 

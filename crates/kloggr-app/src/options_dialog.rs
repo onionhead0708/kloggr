@@ -84,6 +84,8 @@ pub struct OptionsEditor {
     font_family: Entity<SelectState<fonts::FontItems>>,
     font_size: Entity<InputState>,
     recent_files: Entity<InputState>,
+    /// Table mode's sort limit (#53).
+    sort_limit: Entity<InputState>,
     poll_interval: Entity<InputState>,
     remote_interval: Entity<InputState>,
     open_last: Entity<InputState>,
@@ -172,6 +174,7 @@ impl OptionsEditor {
             cx,
         );
         let recent_files = input(options.file.recent_files.to_string(), "", window, cx);
+        let sort_limit = input(options.view.table_sort_limit.to_string(), "", window, cx);
         let poll_interval = input(options.file.poll_interval_ms.to_string(), "", window, cx);
         let remote_interval = input(
             options.file.remote_check_interval_s.to_string(),
@@ -307,6 +310,7 @@ impl OptionsEditor {
             font_family,
             font_size,
             recent_files,
+            sort_limit,
             poll_interval,
             remote_interval,
             open_last,
@@ -360,6 +364,20 @@ impl OptionsEditor {
                     )
                     .to_string());
                 }
+            }
+        };
+        let limit = text(&self.sort_limit).replace([',', '_', ' '], "");
+        let limits = kloggr_core::format::rows::SORT_LIMITS;
+        o.view.table_sort_limit = match limit.parse::<usize>() {
+            Ok(n) if limits.contains(&n) => n,
+            _ => {
+                return Err(tr!(
+                    "Sort up to: \"{value}\" is not a number from {min} to {max}",
+                    value = limit,
+                    min = limits.start(),
+                    max = limits.end(),
+                )
+                .to_string());
             }
         };
         let recent = text(&self.recent_files);
@@ -1028,7 +1046,17 @@ impl OptionsEditor {
                 |o| &mut o.view.selection_color,
                 |d| d.selection,
                 cx,
-            ));
+            ))
+            // Table mode (#53): a column sort reads all the rows up to this
+            // many, else the top ones.
+            .child(heading(tr!("Table mode")))
+            .child(
+                h_flex()
+                    .gap_2()
+                    .child(div().text_sm().child(tr!("Sort up to")))
+                    .child(div().w(px(96.)).child(Input::new(&self.sort_limit).small()))
+                    .child(div().text_sm().child(tr!("rows, else the top ones"))),
+            );
         let appearance = v_flex()
             .gap_2()
             .child(row(
