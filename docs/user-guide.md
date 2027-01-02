@@ -1055,6 +1055,18 @@ kloggr's are different, so set them in **Tools > Options…**.
 for more detail), as does **Options > General > Write a log file** from the
 next start; **Help > About** (on macOS **kloggr > About kloggr**) shows where it is.
 
+kloggr is under the GPL (version 3 or later), in the `LICENSE` file. The
+libraries it is built with keep their own licences, listed with their texts in
+`THIRD-PARTY-LICENSES`, next to it:
+
+- Linux: `share/doc/kloggr/` in the tarball and the AppImage,
+  `/usr/share/doc/kloggr/` from the .deb.
+- Windows: `THIRD-PARTY-LICENSES.txt` in the zip's folder, or in the folder
+  the installer chose (`C:\Program Files\kloggr`, or
+  `%LOCALAPPDATA%\Programs\kloggr` for the current user).
+- macOS: `THIRD-PARTY-LICENSES.txt` in `kloggr.app/Contents/Resources/`
+  (right-click the app > Show Package Contents), and in the dmg.
+
 If kloggr crashes, it saves a report and shows it at the next start, with a
 button that opens a GitHub issue with the report. **Help > Report Issue**
 opens a new issue with the version and system already filled in.

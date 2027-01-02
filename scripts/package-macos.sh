@@ -30,7 +30,9 @@ mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 bins=()
 for t in "${targets[@]}"; do bins+=("target/$t/release/kloggr"); done
 lipo -create -output "$app/Contents/MacOS/kloggr" "${bins[@]}"
-# The licences of the crates linked in, for both targets.
+# kloggr's licence, and the licences of the crates linked in (both targets),
+# inside the app: it's dragged out of the dmg on its own.
+cp LICENSE "$app/Contents/Resources/LICENSE.txt"
 scripts/third-party-licenses.sh "$app/Contents/Resources/THIRD-PARTY-LICENSES.txt" "${targets[@]}"
 
 # The icon, from the 1024 px PNG.

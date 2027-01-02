@@ -494,7 +494,8 @@ pub fn about(window: &mut Window, cx: &mut App) {
         "{text}\n\n{}",
         tr!(
             "The libraries it is built with keep their own licences: they are \
-             listed, with their texts, in the THIRD-PARTY-LICENSES file next to \
+             listed, with their texts, in THIRD-PARTY-LICENSES \
+             (THIRD-PARTY-LICENSES.txt on Windows and macOS), installed next to \
              kloggr's LICENSE."
         )
     )

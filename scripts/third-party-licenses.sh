@@ -28,6 +28,9 @@ command -v cargo-about >/dev/null || {
     exit 1
 }
 mkdir -p "$(dirname "$out")"
+# The default threshold (0.8), not deny.toml's 0.9: it only decides which
+# licence files' texts are reproduced, and at 0.9 some files with their own
+# copyright lines (ring's ISC notices) would be left out.
 cargo about generate --locked --fail -m crates/kloggr-app/Cargo.toml "${args[@]}" \
     about.hbs -o "$out"
 echo "wrote $out"
