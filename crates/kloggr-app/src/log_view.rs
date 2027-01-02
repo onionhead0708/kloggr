@@ -503,7 +503,7 @@ enum SaveLines {
     /// Rows resolved to lines on the worker, saved in the file's order:
     /// several selected ranges (#52), or a table's order (#53). Resolving
     /// newest first's rows reads lines, too slow for the UI thread.
-    Mapped(RowMap, Vec<std::ops::RangeInclusive<usize>>),
+    Mapped(Box<RowMap>, Vec<std::ops::RangeInclusive<usize>>),
 }
 
 impl SaveLines {
@@ -1755,10 +1755,10 @@ impl LogView {
         if several || sorted || (reversed && selected) {
             let ranges = match rows.end.checked_sub(1) {
                 _ if several => self.selection.ranges(),
-                Some(last) if !rows.is_empty() => vec![rows.start..=last],
+                Some(last) if !rows.is_empty() => std::iter::once(rows.start..=last).collect(),
                 _ => Vec::new(),
             };
-            return Some(SaveLines::Mapped(self.row_map(cx)?, ranges));
+            return Some(SaveLines::Mapped(Box::new(self.row_map(cx)?), ranges));
         }
         // Newest first's rows are the file's, backwards: the same lines.
         Some(match (&self.filter, &self.hidden) {
