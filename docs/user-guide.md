@@ -14,6 +14,10 @@ kloggr /var/log/syslog
 
 On macOS, files can also be opened from Finder with **Open With > kloggr**.
 
+On macOS the **kloggr** menu has About kloggr, Settings… (the Options, ⌘,), Services,
+Hide kloggr (⌘H), Hide Others (⌥⌘H), Show All and Quit kloggr (⌘Q), as in other Mac apps; elsewhere, Options… is in the Tools menu and the File
+menu ends with **Exit** (Windows) or **Quit** (Linux).
+
 Several files can be given; `-f` (`--follow`) follows them. If kloggr is
 already running, the files open in its last active window instead, and the
 new launch exits; `kloggr -m` (`--multi`) starts a separate kloggr.
@@ -924,7 +928,7 @@ it. Ctrl+N adds a tab; the text of the current tab has the keyboard focus.
 
 ## Options
 
-**Tools > Options…** has four tabs:
+**Tools > Options…** (on macOS **kloggr > Settings…**, ⌘,) has four tabs:
 
 - **General**: reopen the last session and run its searches, follow new files, the language (from
   the next start; see below), check for new
@@ -1036,7 +1040,7 @@ kloggr's are different, so set them in **Tools > Options…**.
 
 `kloggr -l` writes a log file in the temporary folder (`-d`, `-dd`, `-ddd`
 for more detail), as does **Options > General > Write a log file** from the
-next start; **Help > About** shows where it is.
+next start; **Help > About** (on macOS **kloggr > About kloggr**) shows where it is.
 
 If kloggr crashes, it saves a report and shows it at the next start, with a
 button that opens a GitHub issue with the report. **Help > Report Issue**
