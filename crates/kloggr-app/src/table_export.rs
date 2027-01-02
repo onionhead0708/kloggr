@@ -22,9 +22,9 @@ use crate::crawler::Crawler;
 use crate::preferences::Preferences;
 use crate::table::RowOrder;
 
-/// Selections longer than this many lines give no row count in the menu,
-/// and aren't exported: Export Table covers them.
-pub(crate) const MAX_SELECTED: usize = 1_000_000;
+/// Selections of more view rows than this show no row count in the menu
+/// ("1,000+ rows"): counting maps each row to its line on the UI thread.
+pub(crate) const COUNTED_ROWS: usize = 1_000;
 
 /// Where an export goes.
 #[derive(Clone, Debug)]
@@ -85,7 +85,10 @@ impl Export {
                     cancel,
                     progress,
                 )?;
-                Ok(Some(String::from_utf8_lossy(&out.buf).into_owned()))
+                // The text is UTF-8 already: no second copy (#217 review).
+                let text = String::from_utf8(out.buf)
+                    .unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned());
+                Ok(Some(text))
             }
         }
     }
@@ -125,16 +128,25 @@ pub(crate) fn file_name(source: &Path, selected: bool, kind: Delimited) -> Strin
     format!("{stem}-{what}.{ext}")
 }
 
+/// The menu's count of selected rows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Selected {
+    Rows(usize),
+    /// More than [`COUNTED_ROWS`] view rows.
+    Many,
+}
+
 impl Crawler {
-    /// What an export of the table, or of its selected rows, writes, with
-    /// the number of rows (view rows: lines when not folded), or `None`
-    /// outside table mode.
-    pub(crate) fn table_export(
-        &self,
-        selected: bool,
-        target: Target,
-        cx: &App,
-    ) -> Option<(Export, usize)> {
+    /// Whether the table can be exported: table mode with a format.
+    pub(crate) fn table_exportable(&self, cx: &App) -> bool {
+        self.log_arc().is_some() && self.main_view().read(cx).table().is_some()
+    }
+
+    /// What an export of the table, or of its selected rows, writes, or
+    /// `None` outside table mode. Nothing is read here: the rows are
+    /// mapped on the export's thread, with the view's order and hidden
+    /// lines, shared.
+    pub(crate) fn table_export(&self, selected: bool, target: Target, cx: &App) -> Option<Export> {
         let log = self.log_arc()?;
         let main = self.main_view().read(cx);
         let state = main.table()?;
@@ -145,42 +157,38 @@ impl Crawler {
             .filter(|(_, hidden)| !hidden)
             .map(|&(k, _)| k)
             .collect();
-        let user = self
-            .hide
-            .lines
-            .as_ref()
-            .map(|h| Arc::new(h.lines().clone()));
-        let (rows, count) = if selected {
-            let lines = main.selected_lines_up_to(MAX_SELECTED, cx)?;
-            let count = lines.len();
-            (Rows::Lines(lines), count)
+        let rows = if selected {
+            let ranges = main.selected_row_ranges()?;
+            let map = main.row_map(cx)?;
+            Rows::Mapped {
+                ranges,
+                line_of: Arc::new(move |row| map.line_of(row)),
+            }
         } else {
-            let count = main.row_count(cx);
-            let rows = match self.table_order(cx) {
-                Some(RowOrder::Sorted(sorted)) => Rows::Sorted(sorted),
+            match main.order() {
+                Some(RowOrder::Sorted(sorted)) => Rows::Sorted(sorted.clone()),
                 order => Rows::File {
-                    hidden: self.main_hidden(cx).map(|h| Arc::new(h.lines().clone())),
+                    hidden: main.hidden_lines(),
                     reversed: matches!(order, Some(RowOrder::Reversed(_))),
                 },
-            };
-            (rows, count)
+            }
         };
-        let export = Export {
+        Some(Export {
             log,
             parser,
             table: Table {
                 columns,
                 rows,
-                hidden: user,
+                hidden: self.hide.lines.clone(),
+                pass: self.rows.rows.clone(),
             },
             target,
             formula_guard: Preferences::get(cx).view.table_formula_guard,
-        };
-        Some((export, count))
+        })
     }
 
-    /// Export Table as CSV… / TSV…, or Export Selected Rows as CSV…: asks
-    /// for the file, then writes it on a worker thread.
+    /// Export Table as CSV… / TSV…, or Export Selected Rows as CSV… /
+    /// TSV…: asks for the file, then writes it on a worker thread.
     pub(crate) fn export_table_file(
         &mut self,
         kind: Delimited,
@@ -188,7 +196,7 @@ impl Crawler {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(log) = self.log_arc() else {
+        let Some(log) = self.log_arc().filter(|_| self.table_exportable(cx)) else {
             return;
         };
         let dir = log
@@ -210,8 +218,8 @@ impl Crawler {
         .detach();
     }
 
-    /// Writes the table to `target` (a file, or the clipboard after the
-    /// size checks).
+    /// Writes the table to `target`: a file, or the clipboard (asking past
+    /// the copy limits' question size, refusing past their maximum).
     pub(crate) fn export_table_to(
         &mut self,
         target: Target,
@@ -219,31 +227,31 @@ impl Crawler {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let clipboard = matches!(target, Target::Clipboard);
-        let Some((export, rows)) = self.table_export(selected, target, cx) else {
+        let Some(export) = self.table_export(selected, target, cx) else {
             return;
         };
-        self.main.update(cx, |v, cx| {
-            if clipboard {
-                v.copy_table(export, rows, window, cx)
-            } else {
-                v.start_table_export(export, window, cx)
-            }
-        });
+        self.main
+            .update(cx, |v, cx| v.start_table_export(export, window, cx));
     }
 
     /// The selected table rows, for the menu's "(3 rows)": a row counts
-    /// once with its stack trace lines. `None` when nothing is selected,
-    /// or past [`MAX_SELECTED`] lines.
-    pub(crate) fn selected_table_rows(&self, cx: &App) -> Option<usize> {
+    /// once with its stack trace lines. `None` when nothing is selected;
+    /// [`Selected::Many`] past [`COUNTED_ROWS`] view rows, so that the
+    /// menu opens at once.
+    pub(crate) fn selected_table_rows(&self, cx: &App) -> Option<Selected> {
         let log = self.log_arc()?;
         let main = self.main_view().read(cx);
         let state = main.table()?;
-        let lines = main.selected_lines_up_to(MAX_SELECTED, cx)?;
+        let ranges = main.selected_row_ranges()?;
+        let count: usize = ranges.iter().map(|r| r.end() + 1 - r.start()).sum();
+        if count > COUNTED_ROWS {
+            return Some(Selected::Many);
+        }
+        let map = main.row_map(cx)?;
         let known = self.rows.rows.as_ref().map(|r| r.continuations());
         let mut rows = 0;
         let mut last = None;
-        for &line in &lines {
+        for line in ranges.into_iter().flatten().filter_map(|r| map.line_of(r)) {
             let head = match known {
                 Some(continuations) => !continuations.contains(line),
                 None => state.splits(&log, line),
@@ -254,6 +262,6 @@ impl Crawler {
             }
             last = Some(line);
         }
-        (rows > 0).then_some(rows)
+        (rows > 0).then_some(Selected::Rows(rows))
     }
 }

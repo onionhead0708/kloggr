@@ -624,6 +624,30 @@ mod tests {
         assert_eq!(toml::from_str::<Options>(&text).unwrap().general, o.general);
     }
 
+    /// Table mode's export (#53): the formula guard is on by default, and
+    /// turned off it is saved and read back; an old file without it keeps
+    /// it on.
+    #[test]
+    fn table_formula_guard_is_saved() {
+        assert!(Options::default().view.table_formula_guard);
+        let mut o = Options::default();
+        o.view.table_formula_guard = false;
+        let text = toml::to_string(&o).unwrap();
+        assert!(text.contains("table_formula_guard = false"), "{text}");
+        assert!(
+            !toml::from_str::<Options>(&text)
+                .unwrap()
+                .view
+                .table_formula_guard
+        );
+        assert!(
+            toml::from_str::<Options>("[view]\n")
+                .unwrap()
+                .view
+                .table_formula_guard
+        );
+    }
+
     #[test]
     fn defaults_follow_klogg() {
         let o = Options::default();

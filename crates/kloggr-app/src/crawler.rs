@@ -508,6 +508,8 @@ pub struct Crawler {
     pub(crate) keep_results: bool,
     /// Progress of a Save to file from either view.
     pub(crate) saving: Option<u8>,
+    /// Copy Table's progress (#53), for the status line.
+    pub(crate) copying: Option<u8>,
     /// Sizes of the main and filtered views.
     split: Entity<ResizableState>,
     /// Height of the filtered view until the split is first laid out.
@@ -649,6 +651,10 @@ impl Crawler {
                         this.saving = p;
                         cx.emit(CrawlerEvent::Status);
                     }
+                    &LogViewEvent::Copying(p) => {
+                        this.copying = p;
+                        cx.emit(CrawlerEvent::Status);
+                    }
                     LogViewEvent::OpenFile(path) => cx.emit(CrawlerEvent::OpenFile(path.clone())),
                     &LogViewEvent::ClearBefore(line) => this.clear_before(line, cx),
                     LogViewEvent::ShowWholeFile => this.show_whole_file(cx),
@@ -761,6 +767,7 @@ impl Crawler {
             current_results: 0,
             keep_results: false,
             saving: None,
+            copying: None,
             split: cx.new(|_| ResizableState::default()),
             notes,
             notes_split: cx.new(|_| ResizableState::default()),
@@ -5953,7 +5960,7 @@ java.lang.IllegalStateException: boom
         });
         assert_eq!(
             crawler.read_with(cx, |c, cx| c.selected_table_rows(cx)),
-            Some(1)
+            Some(crate::table_export::Selected::Rows(1))
         );
         let tsv = target.with_extension("tsv");
         export(Target::File(tsv.clone(), Delimited::Tsv), true, cx);
@@ -5976,6 +5983,100 @@ java.lang.IllegalStateException: boom
         );
         std::fs::remove_file(target).ok();
         std::fs::remove_file(tsv).ok();
+    }
+
+    /// #217 review: the export in the app with a multi-range selection
+    /// (#52) in table order, fold on, newest first, and Stop (no part file
+    /// left). The copy's limits: `workspace::tests::table_copy_limits`.
+    #[gpui::test]
+    fn exports_selections_orders_and_stops(cx: &mut TestAppContext) {
+        use crate::table_export::Target;
+        use kloggr_core::format::delimited::Delimited;
+        use kloggr_core::selection::Selection as S;
+        let log = TempLog::with_text("table-export-2", LOGBACK);
+        let (crawler, cx) = crawler(cx, &log);
+        cx.update(|_, cx| crate::table::TableFormats::init(None, cx));
+        crawler.update(cx, |c, cx| c.set_table_mode(true, cx));
+        cx.run_until_parked();
+        let level = crawler.read_with(cx, |c, cx| {
+            let main = c.main.read(cx);
+            let cols = main.table().unwrap().parser().columns();
+            cols.iter().position(|c| c.name == "level").unwrap()
+        });
+        let out = log.0.with_extension("tsv");
+        let export = |selected: bool, cx: &mut VisualTestContext| -> Vec<String> {
+            crawler.update_in(cx, |c, window, cx| {
+                c.export_table_to(
+                    Target::File(out.clone(), Delimited::Tsv),
+                    selected,
+                    window,
+                    cx,
+                )
+            });
+            cx.run_until_parked();
+            let text = std::fs::read_to_string(&out).unwrap();
+            // Each row's level, then its first message line.
+            text.lines()
+                .skip(1)
+                .map(|l| l.split("\\n").next().unwrap().to_owned())
+                .collect()
+        };
+        let main = crawler.read_with(cx, |c, _| c.main_view().clone());
+        // Sorted by level, ascending: ERROR (rows 0–2 with its trace),
+        // INFO (3), WARN (4). Rows 4 and 1 selected (Ctrl+click): in the
+        // table's order, ERROR once.
+        crawler.update(cx, |c, cx| c.table_header_clicked(level, cx));
+        cx.run_until_parked();
+        main.update(cx, |v, cx| {
+            v.set_selection_for_test(S::Line(1).toggled(4), cx)
+        });
+        let rows = export(true, cx);
+        assert_eq!(rows.len(), 2, "{rows:?}");
+        assert!(
+            rows[0].contains("ERROR") && rows[1].contains("WARN"),
+            "{rows:?}"
+        );
+        // Folded: the same rows, the trace still in the message.
+        crawler.update(cx, |c, cx| c.set_table_fold(true, cx));
+        cx.run_until_parked();
+        let folded = export(false, cx);
+        assert_eq!(folded.len(), 3);
+        assert!(std::fs::read_to_string(&out).unwrap().contains("boom"));
+        crawler.update(cx, |c, cx| c.set_table_fold(false, cx));
+        // Newest first: the rows backwards.
+        let time = crawler.read_with(cx, |c, cx| {
+            let main = c.main.read(cx);
+            let cols = main.table().unwrap().parser().columns();
+            cols.iter().position(|c| c.name == "time").unwrap()
+        });
+        crawler.update(cx, |c, cx| {
+            c.table_header_clicked(level, cx);
+            c.table_header_clicked(level, cx);
+            c.table_header_clicked(time, cx);
+        });
+        cx.run_until_parked();
+        assert!(crawler.read_with(cx, |c, _| c.table_newest_first()));
+        let newest = export(false, cx);
+        assert!(
+            newest[0].contains("WARN") && newest[2].contains("INFO"),
+            "{newest:?}"
+        );
+
+        // Stop before the worker runs: no file, no part file.
+        std::fs::remove_file(&out).unwrap();
+        crawler.update_in(cx, |c, window, cx| {
+            c.export_table_to(Target::File(out.clone(), Delimited::Tsv), false, window, cx);
+            c.stop(cx);
+        });
+        cx.run_until_parked();
+        assert!(!out.exists());
+        let part = out.with_file_name(format!(
+            ".{}.kloggr-part",
+            out.file_name().unwrap().to_string_lossy()
+        ));
+        assert!(!part.exists());
+
+        std::fs::remove_file(out).ok();
     }
 
     /// Table mode (#53): a column filter, the sort by each header click,

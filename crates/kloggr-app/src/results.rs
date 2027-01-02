@@ -98,6 +98,8 @@ impl Results {
                     &LogViewEvent::HoverLine(line) => {
                         this.main.update(cx, |v, cx| v.flash_overview(line, cx))
                     }
+                    // Only table mode copies a table.
+                    LogViewEvent::Copying(_) => {}
                     &LogViewEvent::Saving(p) => {
                         this.saving = p;
                         cx.emit(CrawlerEvent::Status);

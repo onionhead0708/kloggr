@@ -14,30 +14,50 @@
 //! the export streams, whatever the file's size.
 
 use std::io::{self, Write};
-use std::ops::Range;
+use std::ops::{Range, RangeInclusive};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::delimited::{Delimited, RowWriter};
-use super::rows::SortedRows;
-use super::{Fields, Parser, Scratch};
+use super::rows::{SortedRows, TableRows};
+use super::{Parser, RECORD_LIMIT, Scratch};
 use crate::file::LogFile;
-use crate::search::LineSet;
+use crate::search::{HiddenLines, LineSet};
+
+/// The file line in a view row, for [`Rows::Mapped`].
+pub type LineOf = Arc<dyn Fn(usize) -> Option<usize> + Send + Sync>;
 
 /// The rows to export, in the table's order.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub enum Rows {
     /// The file's rows, in its order or backwards (newest first), leaving
-    /// out those whose first line is in `hidden`.
+    /// out those whose first line is hidden in `hidden` (the view's).
     File {
-        hidden: Option<Arc<LineSet>>,
+        hidden: Option<Arc<HiddenLines>>,
         reversed: bool,
     },
     /// A sort's rows.
     Sorted(Arc<SortedRows>),
-    /// The rows these lines are in, in this order (the selected rows): a
-    /// row comes once when several of its lines follow each other.
+    /// The rows these lines are in, in this order: a row comes once when
+    /// several of its lines follow each other.
     Lines(Vec<usize>),
+    /// The selected rows: view rows `ranges` in their order, each mapped
+    /// to its line by `line_of` as the export goes (on its thread).
+    Mapped {
+        ranges: Vec<RangeInclusive<usize>>,
+        line_of: LineOf,
+    },
+}
+
+impl std::fmt::Debug for Rows {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Rows::File { reversed, .. } => write!(f, "File {{ reversed: {reversed} }}"),
+            Rows::Sorted(s) => write!(f, "Sorted({} records)", s.records().len()),
+            Rows::Lines(l) => write!(f, "Lines({l:?})"),
+            Rows::Mapped { ranges, .. } => write!(f, "Mapped({ranges:?})"),
+        }
+    }
 }
 
 /// What to export: the columns and the rows.
@@ -47,7 +67,11 @@ pub struct Table {
     pub columns: Vec<usize>,
     pub rows: Rows,
     /// Lines left out inside the rows written (the user's hidden lines).
-    pub hidden: Option<Arc<LineSet>>,
+    pub hidden: Option<Arc<HiddenLines>>,
+    /// The table's pass, when there is one: its stack trace lines group
+    /// the rows exactly as the table shows them, without reading the file
+    /// (the lines past it are read).
+    pub pass: Option<Arc<TableRows>>,
 }
 
 /// Writes `table` to `out`: CSV with a UTF-8 byte order mark when `bom`,
@@ -70,10 +94,11 @@ pub fn write<W: Write>(
         log,
         parser,
         columns: &table.columns,
-        hidden: table.hidden.as_deref(),
+        hidden: table.hidden.as_deref().map(HiddenLines::lines),
+        pass: table.pass.as_deref(),
         out: RowWriter::new(out, kind, bom, formula_guard)?,
         scratch: parser.scratch(),
-        fields: Fields::new(),
+        fields: super::Fields::new(),
         rows: 0,
     };
     let names: Vec<&str> = table
@@ -96,26 +121,36 @@ pub fn write<W: Write>(
     let count = log.line_count();
     match &table.rows {
         Rows::File { hidden, reversed } => {
-            let shown = |n: usize| hidden.as_ref().is_none_or(|h| !h.contains(n));
+            let hidden = hidden.as_deref();
+            let shown = |n: usize| hidden.is_none_or(|h| !h.is_hidden(n));
             if *reversed {
+                // By blocks from the end, each grouped forward from a row
+                // boundary: each line is read about once.
                 let mut end = count;
                 while end > 0 {
-                    let r = w.record_of(end - 1);
-                    if shown(r.start) {
-                        w.write_record(r.clone())?;
+                    let from = w.record_of(end.saturating_sub(BLOCK)).start;
+                    let records = w.records_in(from, end);
+                    for r in records.into_iter().rev() {
+                        if shown(r.start) {
+                            w.write_record(r)?;
+                        }
                     }
-                    tick(count - r.start, count)?;
-                    end = r.start;
+                    tick(count - from, count)?;
+                    end = from;
                 }
             } else {
                 let mut start = 0;
                 while start < count {
-                    let r = w.record_of(start);
-                    if shown(r.start) {
-                        w.write_record(r.clone())?;
+                    let end = (start + BLOCK).min(count);
+                    let records = w.records_in(start, end);
+                    let next = records.last().map_or(end, |r| r.end.max(start + 1));
+                    for r in records {
+                        if shown(r.start) {
+                            w.write_record(r)?;
+                        }
                     }
-                    tick(r.end, count)?;
-                    start = r.end.max(start + 1);
+                    tick(next, count)?;
+                    start = next;
                 }
             }
         }
@@ -127,15 +162,24 @@ pub fn write<W: Write>(
             }
         }
         Rows::Lines(lines) => {
-            // A row's stack trace lines selected with it, or alone, give
-            // the row once.
-            let mut last: Option<usize> = None;
+            let mut last = None;
             for (i, &line) in lines.iter().enumerate() {
-                let r = w.record_of(line);
-                if last.replace(r.start) != Some(r.start) {
-                    w.write_record(r)?;
-                }
+                w.write_row_of(line, &mut last)?;
                 tick(i + 1, lines.len())?;
+            }
+        }
+        Rows::Mapped { ranges, line_of } => {
+            let total: usize = ranges.iter().map(|r| r.end() + 1 - r.start()).sum();
+            let mut last = None;
+            let mut done = 0;
+            for range in ranges {
+                for row in range.clone() {
+                    if let Some(line) = line_of(row) {
+                        w.write_row_of(line, &mut last)?;
+                    }
+                    done += 1;
+                    tick(done, total)?;
+                }
             }
         }
     }
@@ -183,32 +227,77 @@ pub fn write_file(
     result
 }
 
+/// The lines grouped into rows at a time, in the file's order.
+const BLOCK: usize = 65_536;
+
 struct Writer<'a, W: Write> {
     log: &'a LogFile,
     parser: &'a Parser,
     columns: &'a [usize],
     hidden: Option<&'a LineSet>,
+    pass: Option<&'a TableRows>,
     out: RowWriter<W>,
     scratch: Scratch,
-    fields: Fields,
+    fields: super::Fields,
     rows: usize,
 }
 
 impl<W: Write> Writer<'_, W> {
-    fn splits(&mut self, n: usize) -> bool {
-        let Some(head) = self.log.text_line_head(n, super::table::PARSE_LIMIT) else {
+    /// Whether line `n` starts a row, as the table decides: the pass's
+    /// stack trace lines, else the format's split (as
+    /// `TableState::splits`).
+    fn splits(&self, n: usize) -> bool {
+        if let Some(pass) = self.pass.filter(|p| n < p.line_count()) {
+            return !pass.continuations().contains(n);
+        }
+        if !self.parser.joins_continuations() {
             return true;
-        };
-        let text = self.log.encoding().decode(&head);
-        self.parser
-            .fields_with(text.as_bytes(), &mut self.scratch, &mut self.fields)
+        }
+        self.log
+            .text_line_head(n, super::table::PARSE_LIMIT)
+            .is_some_and(|l| {
+                self.parser
+                    .is_match(self.log.encoding().decode(&l).as_bytes())
+            })
     }
 
     /// The lines of the row that line `n` is in.
-    fn record_of(&mut self, n: usize) -> Range<usize> {
+    fn record_of(&self, n: usize) -> Range<usize> {
         let count = self.log.line_count();
-        let parser = self.parser;
-        parser.record_of(n, count, |k| self.splits(k))
+        self.parser.record_of(n, count, |k| self.splits(k))
+    }
+
+    /// The rows from `from` (a row's first line) that start before `end`,
+    /// the last one whole. With a pass no line is read.
+    fn records_in(&self, from: usize, end: usize) -> Vec<Range<usize>> {
+        let count = self.log.line_count();
+        let joins = self.parser.joins_continuations();
+        let mut out = Vec::new();
+        let mut n = from;
+        while n < end {
+            let start = n;
+            n += 1;
+            // A line that doesn't split is a row alone (before any row, or
+            // past a row's RECORD_LIMIT lines), as `Parser::record_of` has it.
+            if joins && self.splits(start) {
+                while n < count && n - start <= RECORD_LIMIT && !self.splits(n) {
+                    n += 1;
+                }
+            }
+            out.push(start..n);
+        }
+        out
+    }
+
+    /// The row line `line` is in, unless it is the row written last: a
+    /// row's lines that follow each other give it once.
+    fn write_row_of(&mut self, line: usize, last: &mut Option<Range<usize>>) -> io::Result<()> {
+        if last.as_ref().is_some_and(|r| r.contains(&line)) {
+            return Ok(());
+        }
+        let r = self.record_of(line);
+        *last = Some(r.clone());
+        self.write_record(r)
     }
 
     fn write_record(&mut self, lines: Range<usize>) -> io::Result<()> {
@@ -320,6 +409,7 @@ java.lang.IllegalStateException: boom
                 reversed: false,
             },
             hidden: None,
+            pass: None,
         };
         let csv = export(&log, &p, &table, Delimited::Csv, true);
         assert_eq!(
@@ -352,14 +442,18 @@ java.lang.IllegalStateException: boom
         };
         // The row at line 0 left out; a hidden stack trace line left out
         // of its row.
-        let out: LineSet = [0usize].into_iter().collect();
+        let hidden = |lines: &[usize]| {
+            let set: LineSet = lines.iter().copied().collect();
+            Some(Arc::new(HiddenLines::new(set, log.line_count())))
+        };
         let mut table = Table {
             columns: vec![level, column(&p, "message")],
             rows: Rows::File {
-                hidden: Some(Arc::new(out)),
+                hidden: hidden(&[0]),
                 reversed: false,
             },
-            hidden: Some(Arc::new([3usize].into_iter().collect())),
+            hidden: hidden(&[3]),
+            pass: None,
         };
         assert_eq!(
             levels(&table),
@@ -413,6 +507,148 @@ java.lang.IllegalStateException: boom
         // Selected rows, in the table's order.
         table.rows = Rows::Lines(vec![4, 1, 2, 3]);
         assert_eq!(heads(&table), ["WARN", "ERROR"]);
+        // Mapped from view rows (a multi-range selection, #52): rows 0 and
+        // 2..=4 of a view showing the lines backwards.
+        table.rows = Rows::Mapped {
+            ranges: vec![0..=0, 2..=4],
+            line_of: Arc::new(|row| (row < 5).then(|| 4 - row)),
+        };
+        assert_eq!(heads(&table), ["WARN", "ERROR", "INFO"]);
+        std::fs::remove_file(path).ok();
+    }
+
+    /// #217 review: a long run of lines that don't split is read once, in
+    /// both orders, and grouped as `Parser::record_of` groups it: a row of
+    /// RECORD_LIMIT + 1 lines, then a row a line.
+    #[test]
+    fn long_runs_are_grouped_once() {
+        let mut text = String::from("2027-01-02 09:58:00.158 [main] INFO  c.e.Api - head\n");
+        for i in 0..RECORD_LIMIT + 5 {
+            text.push_str(&format!("{{\"n\": {i}}}\n"));
+        }
+        text.push_str("2027-01-02 09:58:01.000 [main] WARN  c.e.Api - last\n");
+        let (path, log) = log_of("runs", &text);
+        let p = logback();
+        let mut table = Table {
+            columns: vec![column(&p, "level")],
+            rows: Rows::File {
+                hidden: None,
+                reversed: false,
+            },
+            hidden: None,
+            pass: None,
+        };
+        let heads = |table: &Table| -> Vec<String> {
+            export(&log, &p, table, Delimited::Tsv, false)
+                .lines()
+                .skip(1)
+                .map(|l| l.split("\\n").next().unwrap().to_owned())
+                .collect()
+        };
+        let forward = heads(&table);
+        // The head with RECORD_LIMIT lines, 5 lines alone, the last row.
+        assert_eq!(forward.len(), 1 + 5 + 1);
+        assert_eq!(forward[0], "INFO");
+        assert_eq!(forward[1], "{\"n\": 1000}");
+        let expected: Vec<Range<usize>> = {
+            let count = log.line_count();
+            let splits = |k: usize| {
+                let l = log.line_text(k).unwrap();
+                p.is_match(l.as_bytes())
+            };
+            let mut out = Vec::new();
+            let mut n = 0;
+            while n < count {
+                let r = p.record_of(n, count, splits);
+                n = r.end.max(n + 1);
+                out.push(r);
+            }
+            out
+        };
+        assert_eq!(expected.len(), forward.len(), "as record_of groups them");
+        table.rows = Rows::File {
+            hidden: None,
+            reversed: true,
+        };
+        let mut backward = heads(&table);
+        backward.reverse();
+        assert_eq!(backward, forward);
+        std::fs::remove_file(path).ok();
+    }
+
+    /// #217 review: a row whose first line is hidden (Hide Matching
+    /// Lines) is left out in the file's order and in a sort alike.
+    #[test]
+    fn a_hidden_first_line_leaves_the_row_out_both_ways() {
+        let (path, log) = log_of("hidden-head", LOG);
+        let p = logback();
+        let level = column(&p, "level");
+        let user: LineSet = [1usize].into_iter().collect();
+        let hidden = Arc::new(HiddenLines::new(user.clone(), log.line_count()));
+        let levels = |table: &Table| -> Vec<String> {
+            export(&log, &p, table, Delimited::Tsv, false)
+                .lines()
+                .skip(1)
+                .map(|l| l.to_owned())
+                .collect()
+        };
+        let mut table = Table {
+            columns: vec![level],
+            rows: Rows::File {
+                hidden: Some(hidden.clone()),
+                reversed: false,
+            },
+            hidden: Some(hidden),
+            pass: None,
+        };
+        assert_eq!(levels(&table), ["INFO", "WARN"]);
+        let rows = TableRows::build(
+            &log,
+            &p,
+            &Query {
+                sort: Some(Sort {
+                    column: level,
+                    descending: false,
+                    limit: 100,
+                }),
+                hidden: Some(Arc::new(user)),
+                ..Query::default()
+            },
+            usize::MAX,
+            &AtomicBool::new(false),
+            |_| {},
+        )
+        .unwrap();
+        table.rows = Rows::Sorted(Arc::new(SortedRows::new(&rows, false, None)));
+        assert_eq!(levels(&table), ["INFO", "WARN"]);
+        std::fs::remove_file(path).ok();
+    }
+
+    /// With the table's pass, its stack trace lines group the rows.
+    #[test]
+    fn the_pass_groups_the_rows() {
+        let (path, log) = log_of("pass", LOG);
+        let p = logback();
+        let rows = TableRows::build(
+            &log,
+            &p,
+            &Query::default(),
+            usize::MAX,
+            &AtomicBool::new(false),
+            |_| {},
+        )
+        .unwrap();
+        let table = Table {
+            columns: vec![column(&p, "level")],
+            rows: Rows::File {
+                hidden: None,
+                reversed: false,
+            },
+            hidden: None,
+            pass: Some(Arc::new(rows)),
+        };
+        let tsv = export(&log, &p, &table, Delimited::Tsv, false);
+        assert_eq!(tsv.lines().count(), 4, "{tsv}");
         std::fs::remove_file(path).ok();
     }
 
@@ -428,6 +664,7 @@ java.lang.IllegalStateException: boom
                 reversed: false,
             },
             hidden: None,
+            pass: None,
         };
         let target = path.with_extension("csv");
         let mut seen = Vec::new();

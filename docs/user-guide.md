@@ -820,6 +820,11 @@ next to the search bar:
   is off in table mode.
 - A format chosen for a file that was deleted since goes back to Auto.
 
+kloggr comes with formats for logback and log4j, Python's logging, Android
+logcat, HTTP access logs, syslog and journalctl, and lines starting with
+an ISO 8601 time. `kloggr-grep --csv` and `--tsv` print the same columns
+from the command line.
+
 ### Filters and sorting
 
 Under the header, each column has a **filter box**. What you type applies
@@ -888,8 +893,11 @@ or TSV, for a spreadsheet:
 - **Export Table as CSV…** and **Export Table as TSV…** ask for a file;
   **Copy Table as TSV** puts the table on the clipboard, ready to paste
   into a spreadsheet.
-- **Export Selected Rows as CSV…** and **Copy Selected Rows as TSV** do
-  the same for the rows selected.
+- **Export Selected Rows as CSV…**, **Export Selected Rows as TSV…** and
+  **Copy Selected Rows as TSV** do the same for the rows selected (also
+  several ranges, picked with Ctrl+click), in the table's order. The menu
+  counts them up to 1,000 rows ("1,000+ rows" past that).
+- With no format for the file, the items are greyed.
 
 What is written is what the table shows: a header line with the columns
 shown, in their order, then the rows the search and the filters keep, in
@@ -899,21 +907,17 @@ Hidden lines are left out.
 
 - **CSV** follows RFC 4180 (quotes around cells with commas, quotes or
   line breaks) and starts with a UTF-8 byte order mark, so that Excel
-  reads the text right. **TSV** writes tabs and line breaks in a cell as
-  `\t` and `\n`, so each row stays on one line.
-- A log's text is untrusted: a cell starting with `=`, `+`, `-` or `@`
-  could run as a formula in a spreadsheet. kloggr writes `'` before such
-  cells, unless they are numbers. **Tools > Options > View > Keep formulas
+  reads the text right. **TSV** writes tabs, line breaks, carriage returns
+  and backslashes in a cell as `\t`, `\n`, `\r` and `\\`, so each row
+  stays on one line.
+- A log's text is untrusted: a cell starting with `=`, `+`, `-`, `@`, a
+  tab or a carriage return could run as a formula in a spreadsheet.
+  kloggr writes `'` before such cells, unless they are numbers. **Tools > Options > View > Keep formulas
   from running in exports** turns this off.
 - The export runs in the background, with its progress in the status line
-  (**View > Stop** ends it, leaving the file as it was). A copy of more
-  than 64 MiB asks first, and more than 1 GiB isn't copied: export to a
-  file instead.
-
-kloggr comes with formats for logback and log4j, Python's logging, Android
-logcat, HTTP access logs, syslog and journalctl, and lines starting with
-an ISO 8601 time. `kloggr-grep --csv` and `--tsv` print the same columns
-from the command line.
+  ("saving" or "copying"; **View > Stop** ends it, leaving the file as it
+  was). A copy of more than 64 MiB asks first, and more than 1 GiB isn't
+  copied: export to a file instead.
 
 ### Table formats
 

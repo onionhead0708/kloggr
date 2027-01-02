@@ -353,6 +353,29 @@ impl Default for CopyLimits {
 }
 
 /// `message` has `{size}` and `{max}` placeholders.
+/// Copy Table (#53): the table's text is past [`CopyLimits::ask`]: asks
+/// before putting it on the clipboard.
+fn ask_to_copy(text: String, window: &mut Window, cx: &mut App) {
+    let size = human_size(text.len() as u64);
+    let text = Rc::new(std::cell::RefCell::new(Some(text)));
+    window.open_alert_dialog(cx, move |alert, _, _| {
+        let text = text.clone();
+        alert
+            .title(tr!("Copy"))
+            .description(tr!(
+                "The table is {size}. Copy it to the clipboard?",
+                size = size.clone(),
+            ))
+            .platform_buttons(tr!("Copy"), Some(tr!("Cancel")))
+            .on_ok(move |_, _, cx| {
+                if let Some(text) = text.borrow_mut().take() {
+                    cx.write_to_clipboard(ClipboardItem::new_string(text));
+                }
+                true
+            })
+    });
+}
+
 fn too_large(bytes: u64, max: u64, message: &'static str, window: &mut Window, cx: &mut App) {
     let text = kloggr_core::i18n::fill(
         &crate::i18n::tr(message),
@@ -390,6 +413,8 @@ pub enum LogViewEvent {
     SearchLimit(LimitOp),
     /// Progress of Save to file, for the status line; `None` when done.
     Saving(Option<u8>),
+    /// Progress of Copy Table (#53), for the status line; `None` when done.
+    Copying(Option<u8>),
     /// Open selection in new tab: the selected lines were written to this
     /// temporary file, to be opened in a new tab (issue #69).
     OpenFile(PathBuf),
@@ -585,7 +610,7 @@ impl RowMap {
     }
 
     /// The lines of `rows`, in the file's order.
-    fn lines(&self, rows: Vec<std::ops::RangeInclusive<usize>>) -> LineSet {
+    pub(crate) fn lines(&self, rows: Vec<std::ops::RangeInclusive<usize>>) -> LineSet {
         rows.into_iter()
             .flatten()
             .filter_map(|r| self.line_of(r))
@@ -780,6 +805,8 @@ pub struct LogView {
     search_limits: std::ops::Range<usize>,
     /// Stops a running Save to file.
     save_cancel: Option<Arc<std::sync::atomic::AtomicBool>>,
+    /// Stops the table copy running (#53), apart from a save.
+    copy_cancel: Option<Arc<std::sync::atomic::AtomicBool>>,
     /// Row from Set selection start, for Set selection end (klogg:
     /// `selectionStart_`).
     selection_start: Option<usize>,
@@ -887,6 +914,7 @@ impl LogView {
             wrapping: false,
             wrap_rows: Vec::new(),
             save_cancel: None,
+            copy_cancel: None,
             selection_start: None,
             hovered: None,
             overview_flash: None,
@@ -1206,6 +1234,13 @@ impl LogView {
         self.table.as_mut()
     }
 
+    /// Copy's question and refusal sizes.
+    #[cfg(test)]
+    pub fn set_copy_limits_for_test(&mut self, ask: u64, max: u64) {
+        self.limits.ask = ask;
+        self.limits.max = max;
+    }
+
     /// Selects rows `first` to `last`.
     #[cfg(test)]
     pub fn select_rows_for_test(&mut self, first: usize, last: usize, cx: &mut Context<Self>) {
@@ -1292,7 +1327,7 @@ impl LogView {
     }
 
     /// What [`line_of`](Self::line_of) reads, for a worker thread.
-    fn row_map(&self, cx: &App) -> Option<RowMap> {
+    pub(crate) fn row_map(&self, cx: &App) -> Option<RowMap> {
         Some(RowMap {
             log: self.log.clone()?,
             filtered: self
@@ -1976,12 +2011,29 @@ impl LogView {
         if let Some(cancel) = self.save_cancel.take() {
             cancel.store(true, std::sync::atomic::Ordering::Relaxed);
         }
+        if let Some(cancel) = self.copy_cancel.take() {
+            cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
     }
 
-    /// The file lines of the selected rows, in the view's order (table
-    /// mode's Export Selected Rows, #53). At most `max`: `None` past it.
-    pub(crate) fn selected_lines_up_to(&self, max: usize, cx: &App) -> Option<Vec<usize>> {
-        (self.selection.line_count() <= max).then(|| self.selected_file_lines(cx))
+    /// The selected view rows, as ranges in the view's order (a block
+    /// selection's lines, #52, or one range); `None` when nothing is
+    /// selected.
+    pub(crate) fn selected_row_ranges(&self) -> Option<Vec<std::ops::RangeInclusive<usize>>> {
+        match &self.selection {
+            Selection::None => None,
+            s => Some(s.ranges()),
+        }
+    }
+
+    /// The rows' order (#53): the view's, shared.
+    pub(crate) fn order(&self) -> Option<&crate::table::RowOrder> {
+        self.order.as_ref()
+    }
+
+    /// The main view's hidden lines, shared.
+    pub(crate) fn hidden_lines(&self) -> Option<Arc<HiddenLines>> {
+        self.hidden.clone()
     }
 
     /// Table mode's export (#53): `export` written on a worker thread, with
@@ -2006,16 +2058,33 @@ impl LogView {
                 return;
             }
         }
-        self.cancel_save();
         let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        self.save_cancel = Some(cancel.clone());
+        let copying = matches!(export.target, Target::Clipboard);
+        // A copy and a save can run side by side; a new one of the same
+        // kind replaces the old.
+        let slot = if copying {
+            &mut self.copy_cancel
+        } else {
+            &mut self.save_cancel
+        };
+        if let Some(old) = slot.replace(cancel.clone()) {
+            old.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+        let progress_event = move |p: Option<u8>| {
+            if copying {
+                LogViewEvent::Copying(p)
+            } else {
+                LogViewEvent::Saving(p)
+            }
+        };
         enum Event {
             Progress(u8),
             Done(std::io::Result<Option<String>>),
         }
         let (tx, rx) = async_channel::unbounded();
         let target = export.target.clone();
-        let max = self.limits.max;
+        let (ask, max) = (self.limits.ask, self.limits.max);
+        let mine = cancel.clone();
         crate::background::spawn_blocking(
             "kloggr-export",
             move || {
@@ -2027,15 +2096,27 @@ impl LogView {
             },
             cx,
         );
-        cx.emit(LogViewEvent::Saving(Some(0)));
+        cx.emit(progress_event(Some(0)));
         cx.spawn_in(window, async move |this, cx| {
             while let Ok(event) = rx.recv().await {
                 let alive = this.update_in(cx, |v, window, cx| match event {
-                    Event::Progress(p) => cx.emit(LogViewEvent::Saving(Some(p))),
+                    Event::Progress(p) => cx.emit(progress_event(Some(p))),
                     Event::Done(result) => {
-                        v.save_cancel = None;
-                        cx.emit(LogViewEvent::Saving(None));
+                        let slot = if copying {
+                            &mut v.copy_cancel
+                        } else {
+                            &mut v.save_cancel
+                        };
+                        if slot.as_ref().is_some_and(|c| Arc::ptr_eq(c, &mine)) {
+                            *slot = None;
+                        }
+                        cx.emit(progress_event(None));
                         match result {
+                            // Past the question's size (#217 review: from
+                            // the text itself, not guessed from rows).
+                            Ok(Some(text)) if text.len() as u64 > ask => {
+                                ask_to_copy(text, window, cx)
+                            }
                             Ok(Some(text)) => {
                                 cx.write_to_clipboard(ClipboardItem::new_string(text))
                             }
@@ -2074,49 +2155,6 @@ impl LogView {
             }
         })
         .detach();
-    }
-
-    /// Copy Table as TSV (#53): the size guessed from the rows and the
-    /// file's mean line length; above [`CopyLimits::ask`] it asks first,
-    /// above [`CopyLimits::max`] it refuses, as Copy does.
-    pub(crate) fn copy_table(
-        &mut self,
-        export: crate::table_export::Export,
-        rows: usize,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let lines = export.log.line_count().max(1);
-        let bytes = (export.log.byte_len() as u64 / lines as u64).saturating_mul(rows as u64);
-        if bytes <= self.limits.ask {
-            self.start_table_export(export, window, cx);
-        } else if bytes > self.limits.max {
-            too_large(
-                bytes,
-                self.limits.max,
-                msg!("The table is about {size}. At most {max} can be copied."),
-                window,
-                cx,
-            );
-        } else {
-            let this = cx.entity().downgrade();
-            window.open_alert_dialog(cx, move |alert, _, _| {
-                let (this, export) = (this.clone(), export.clone());
-                alert
-                    .title(tr!("Copy"))
-                    .description(tr!(
-                        "The table is about {size}. Copy it to the clipboard?",
-                        size = human_size(bytes),
-                    ))
-                    .platform_buttons(tr!("Copy"), Some(tr!("Cancel")))
-                    .on_ok(move |_, window, cx| {
-                        let export = export.clone();
-                        this.update(cx, |v, cx| v.start_table_export(export, window, cx))
-                            .ok();
-                        true
-                    })
-            });
-        }
     }
 
     /// The file line of the selection's first or last line, for Set search
