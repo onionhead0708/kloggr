@@ -9,13 +9,14 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::dialogs::Role;
 use crate::highlighters::Highlighters;
 use crate::preferences::Preferences;
 use crate::saved_searches::{Close, SavedSearches};
 use crate::tr;
 use gpui::{
     App, AppContext, Context, EventEmitter, IntoElement, ParentElement, PathPromptOptions, Render,
-    SharedString, Styled, Window, div, px,
+    SharedString, Styled, Window, div,
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::checkbox::Checkbox;
@@ -43,6 +44,8 @@ pub struct BundleDialog {
     pub(crate) parts: Parts,
     pub(crate) merge: Merge,
     message: Option<SharedString>,
+    /// Something to export or import is ticked (set at render): OK works.
+    can_ok: bool,
 }
 
 impl EventEmitter<Close> for BundleDialog {}
@@ -54,6 +57,7 @@ impl BundleDialog {
             parts: Parts::default(),
             merge: Merge::Add,
             message: None,
+            can_ok: false,
         }
     }
 
@@ -71,6 +75,7 @@ impl BundleDialog {
             },
             merge: Merge::Add,
             message: None,
+            can_ok: false,
         }
     }
 
@@ -240,6 +245,7 @@ impl Render for BundleDialog {
             || p.highlighters && available.highlighters
             || p.filters && available.filters
             || p.history && available.history;
+        self.can_ok = chosen;
         v_flex()
             .gap_3()
             .child(div().text_sm().child(intro))
@@ -338,36 +344,45 @@ impl Render for BundleDialog {
                             .truncate()
                             .children(self.message.clone()),
                     )
-                    .child(
-                        Button::new("bundle-cancel")
-                            .label(tr!("Cancel"))
-                            .small()
-                            .on_click(cx.listener(|_, _, _, cx| cx.emit(Close))),
-                    )
-                    .child(
-                        Button::new("bundle-ok")
-                            .label(ok)
-                            .small()
-                            .primary()
-                            .disabled(!chosen)
-                            .on_click(cx.listener(|this, _, window, cx| match this.mode {
-                                Mode::Export => this.choose_export_path(window, cx),
-                                Mode::Import { .. } => {
-                                    if let Some(done) = this.apply(Some(window), cx) {
-                                        window.push_notification(
-                                            Notification::success(summary(done)),
-                                            cx,
-                                        );
-                                    }
-                                    cx.emit(Close);
-                                }
-                            })),
-                    ),
+                    .children(crate::dialogs::ordered(vec![
+                        (
+                            Role::Cancel,
+                            Button::new("bundle-cancel")
+                                .label(tr!("Cancel"))
+                                .small()
+                                .on_click(cx.listener(|_, _, _, cx| cx.emit(Close))),
+                        ),
+                        (
+                            Role::Ok,
+                            Button::new("bundle-ok")
+                                .label(ok)
+                                .small()
+                                .primary()
+                                .disabled(!chosen)
+                                .on_click(cx.listener(|this, _, window, cx| this.ok(window, cx))),
+                        ),
+                    ])),
             )
     }
 }
 
 impl BundleDialog {
+    /// OK, or Enter (#182): exports or imports what is ticked.
+    fn ok(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.can_ok {
+            return;
+        }
+        match self.mode {
+            Mode::Export => self.choose_export_path(window, cx),
+            Mode::Import { .. } => {
+                if let Some(done) = self.apply(Some(window), cx) {
+                    window.push_notification(Notification::success(summary(done)), cx);
+                }
+                cx.emit(Close);
+            }
+        }
+    }
+
     fn choose_export_path(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let dir = std::env::home_dir().unwrap_or_default();
         let path = cx.prompt_for_new_path(&dir, Some(FILE_NAME));
@@ -400,9 +415,17 @@ fn show(dialog: BundleDialog, title: SharedString, window: &mut Window, cx: &mut
             window.close_dialog(cx)
         })
         .detach();
-    window.open_dialog(cx, move |d, _, _| {
-        d.title(title.clone()).w(px(560.)).child(dialog.clone())
-    });
+    crate::dialogs::open_editor(
+        title,
+        560.,
+        dialog,
+        |d, window, cx| {
+            d.update(cx, |d, cx| d.ok(window, cx));
+            false
+        },
+        window,
+        cx,
+    );
 }
 
 /// Tools > Export Settings…

@@ -14,6 +14,7 @@
 //! Every tab showing a file, in any window, sees a note added, changed or
 //! deleted in another at once ([`NotesHub`], #136).
 
+use gpui::PromptButton;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -409,12 +410,15 @@ impl Notes {
         } else {
             tr!("Delete all {count} notes of this file?", count = count)
         };
-        let (cancel, delete) = (tr!("Cancel"), tr!("Delete"));
+        // Cancel is the default (Enter): deleting every note can't be undone.
         let answer = window.prompt(
             PromptLevel::Warning,
             &question,
             Some(&tr!("This can't be undone.")),
-            &[cancel.as_ref(), delete.as_ref()],
+            &[
+                PromptButton::cancel(tr!("Cancel")),
+                PromptButton::new(tr!("Delete")),
+            ],
             cx,
         );
         cx.spawn_in(window, async move |this, cx| {

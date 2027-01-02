@@ -22,6 +22,7 @@ use kloggr_core::encoding;
 use kloggr_core::highlight::Color;
 use kloggr_core::options::{AnsiMode, ControlChars, LogLevel, Options, Style, TextRendering};
 
+use crate::dialogs::Role;
 use crate::fonts::{self, FontList};
 use crate::highlighters::hsla;
 use crate::icons::Lucide;
@@ -30,6 +31,7 @@ use crate::preferences::Preferences;
 use crate::saved_searches::SavedSearches;
 use crate::shortcuts::{self, Shortcut};
 use crate::{msg, tr};
+use gpui_component::scroll::ScrollableElement as _;
 
 /// Emitted when the dialog should close.
 pub struct Close;
@@ -76,6 +78,8 @@ fn slots(keys: &[String]) -> [Option<String>; 2] {
 pub struct OptionsEditor {
     options: Options,
     tab: usize,
+    /// The tab's body scrolls, under the tabs and above the buttons (#182).
+    scroll: gpui::ScrollHandle,
     /// The installed fonts, monospace first (issue #105).
     font_family: Entity<SelectState<fonts::FontItems>>,
     font_size: Entity<InputState>,
@@ -299,6 +303,7 @@ impl OptionsEditor {
         Self {
             options,
             tab: 0,
+            scroll: gpui::ScrollHandle::new(),
             font_family,
             font_size,
             recent_files,
@@ -569,6 +574,14 @@ impl OptionsEditor {
     }
 
     /// Installs the edited options; false if a field is invalid.
+    /// OK, or Enter (#182): applies, and closes unless something is wrong.
+    pub fn ok(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.duplicates().is_empty() && self.apply(window, cx) {
+            cx.emit(Close);
+        }
+        false
+    }
+
     pub fn apply(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let size = self.history_size.read(cx).value().trim().to_owned();
         let history_size = match size.parse::<usize>() {
@@ -1514,9 +1527,12 @@ fn to_color(c: gpui::Hsla) -> Color {
 }
 
 impl Render for OptionsEditor {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let danger = cx.theme().danger;
         let has_duplicates = !self.duplicates().is_empty();
+        // The dialog's title, paddings and margins take the rest: the
+        // buttons stay in view in a low window (#182).
+        let height = (window.viewport_size().height - px(150.)).max(px(240.));
         let body = match self.tab {
             0 => self.render_general(cx).into_any_element(),
             1 => self.render_view(cx).into_any_element(),
@@ -1525,6 +1541,7 @@ impl Render for OptionsEditor {
         };
         v_flex()
             .id("options-editor")
+            .max_h(height)
             .gap_3()
             .child(
                 TabBar::new("options-tabs")
@@ -1537,6 +1554,7 @@ impl Render for OptionsEditor {
                     .child(Tab::new().label(tr!("Shortcuts")))
                     .on_click(cx.listener(|this, index: &usize, window, cx| {
                         this.tab = *index;
+                        this.scroll.set_offset(gpui::point(px(0.), px(0.)));
                         // Shortcuts: type to filter right away.
                         if *index == 3 {
                             this.shortcut_filter.update(cx, |s, cx| s.focus(window, cx));
@@ -1544,7 +1562,22 @@ impl Render for OptionsEditor {
                         cx.notify();
                     })),
             )
-            .child(div().min_h(px(440.)).child(body))
+            .child(
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_h(px(440.).min(height - px(100.)))
+                    .child(
+                        div()
+                            .id("options-body")
+                            .debug_selector(|| "options-body".into())
+                            .size_full()
+                            .overflow_y_scroll()
+                            .track_scroll(&self.scroll)
+                            .child(body),
+                    )
+                    .vertical_scrollbar(&self.scroll),
+            )
             .child(
                 h_flex()
                     .gap_2()
@@ -1554,33 +1587,36 @@ impl Render for OptionsEditor {
                             .map(|e| div().text_sm().text_color(danger).child(e)),
                     )
                     .child(div().flex_1())
-                    .child(
-                        Button::new("cancel")
-                            .label(tr!("Cancel"))
-                            .small()
-                            .on_click(cx.listener(|_, _, _, cx| cx.emit(Close))),
-                    )
-                    .child(
-                        Button::new("apply")
-                            .label(tr!("Apply"))
-                            .small()
-                            .disabled(has_duplicates)
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.apply(window, cx);
-                            })),
-                    )
-                    .child(
-                        Button::new("ok")
-                            .label(tr!("OK"))
-                            .small()
-                            .primary()
-                            .disabled(has_duplicates)
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                if this.apply(window, cx) {
-                                    cx.emit(Close);
-                                }
-                            })),
-                    ),
+                    .children(crate::dialogs::ordered(vec![
+                        (
+                            Role::Cancel,
+                            Button::new("cancel")
+                                .label(tr!("Cancel"))
+                                .small()
+                                .on_click(cx.listener(|_, _, _, cx| cx.emit(Close))),
+                        ),
+                        (
+                            Role::Apply,
+                            Button::new("apply")
+                                .label(tr!("Apply"))
+                                .small()
+                                .disabled(has_duplicates)
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.apply(window, cx);
+                                })),
+                        ),
+                        (
+                            Role::Ok,
+                            Button::new("ok")
+                                .label(tr!("OK"))
+                                .small()
+                                .primary()
+                                .disabled(has_duplicates)
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.ok(window, cx);
+                                })),
+                        ),
+                    ])),
             )
     }
 }
@@ -1593,12 +1629,14 @@ pub fn open(window: &mut Window, cx: &mut App) {
             window.close_dialog(cx)
         })
         .detach();
-    window.open_dialog(cx, move |dialog, _, _| {
-        dialog
-            .title(tr!("Options"))
-            .w(px(860.))
-            .child(editor.clone())
-    });
+    crate::dialogs::open_editor(
+        tr!("Options"),
+        860.,
+        editor,
+        |e, window, cx| e.update(cx, |e, cx| e.ok(window, cx)),
+        window,
+        cx,
+    );
 }
 
 /// The colours used while a colour option is unset, as the log views

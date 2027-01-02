@@ -1,6 +1,7 @@
 //! Announces a newer kloggr (klogg: `VersionChecker`, `newVersionNotification`).
 //! See [`kloggr_core::version_check`].
 
+use crate::dialogs::AlertButtons as _;
 use std::path::PathBuf;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -108,9 +109,7 @@ fn announce(release: Release, window: &mut gpui::Window, cx: &mut App) {
         alert
             .title(title.clone())
             .description(description.clone())
-            .ok_text(tr!("Open download page"))
-            .show_cancel(true)
-            .cancel_text(tr!("Later"))
+            .platform_buttons(tr!("Open download page"), Some(tr!("Later")))
             .on_ok(move |_, _, cx| {
                 cx.open_url(&url);
                 true

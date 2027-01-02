@@ -4,6 +4,7 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::dialogs::Role;
 use crate::icons::Lucide;
 use crate::tr;
 use gpui::prelude::FluentBuilder as _;
@@ -139,22 +140,26 @@ fn ok_cancel(id: &'static str, ok: impl Fn(&mut Window, &mut App) + 'static) -> 
     h_flex()
         .justify_end()
         .gap_2()
-        .child(
-            Button::new(SharedString::from(format!("{id}-cancel")))
-                .label(tr!("Cancel"))
-                .small()
-                .on_click(|_, window, cx| window.close_dialog(cx)),
-        )
-        .child(
-            Button::new(SharedString::from(format!("{id}-ok")))
-                .label(tr!("OK"))
-                .small()
-                .primary()
-                .on_click(move |_, window, cx| {
-                    ok(window, cx);
-                    window.close_dialog(cx);
-                }),
-        )
+        .children(crate::dialogs::ordered(vec![
+            (
+                Role::Cancel,
+                Button::new(SharedString::from(format!("{id}-cancel")))
+                    .label(tr!("Cancel"))
+                    .small()
+                    .on_click(|_, window, cx| window.close_dialog(cx)),
+            ),
+            (
+                Role::Ok,
+                Button::new(SharedString::from(format!("{id}-ok")))
+                    .label(tr!("OK"))
+                    .small()
+                    .primary()
+                    .on_click(move |_, window, cx| {
+                        ok(window, cx);
+                        window.close_dialog(cx);
+                    }),
+            ),
+        ]))
 }
 
 /// One row of the predefined filters dialog.
@@ -294,18 +299,17 @@ impl FiltersEditor {
             // it (klogg always replaces: klogg issue #539).
             let answer = this.update_in(cx, |this, window, cx| {
                 (!this.filters(cx).is_empty()).then(|| {
-                    let (add, replace, cancel) = (
-                        tr!("Add to the list"),
-                        tr!("Replace the list"),
-                        tr!("Cancel"),
-                    );
                     window.prompt(
                         PromptLevel::Info,
                         &tr!("Import filters from {file}", file = path.display()),
                         Some(&tr!(
                             "Add the imported filters to the list, or replace the list with them?"
                         )),
-                        &[add.as_ref(), replace.as_ref(), cancel.as_ref()],
+                        &[
+                            gpui::PromptButton::new(tr!("Add to the list")),
+                            gpui::PromptButton::new(tr!("Replace the list")),
+                            gpui::PromptButton::cancel(tr!("Cancel")),
+                        ],
                         cx,
                     )
                 })
@@ -423,6 +427,13 @@ impl FiltersEditor {
             Err(e) => format!("{}: {e}", path.display()),
         });
         cx.notify();
+    }
+
+    /// OK, or Enter (#182).
+    pub fn ok(&mut self, cx: &mut Context<Self>) -> bool {
+        self.apply(cx);
+        cx.emit(Close);
+        false
     }
 
     pub fn apply(&mut self, cx: &mut Context<Self>) {
@@ -601,22 +612,25 @@ impl Render for FiltersEditor {
                             .truncate()
                             .children(self.message.clone()),
                     )
-                    .child(
-                        Button::new("filters-cancel")
-                            .label(tr!("Cancel"))
-                            .small()
-                            .on_click(cx.listener(|_, _, _, cx| cx.emit(Close))),
-                    )
-                    .child(
-                        Button::new("filters-ok")
-                            .label(tr!("OK"))
-                            .small()
-                            .primary()
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.apply(cx);
-                                cx.emit(Close);
-                            })),
-                    ),
+                    .children(crate::dialogs::ordered(vec![
+                        (
+                            Role::Cancel,
+                            Button::new("filters-cancel")
+                                .label(tr!("Cancel"))
+                                .small()
+                                .on_click(cx.listener(|_, _, _, cx| cx.emit(Close))),
+                        ),
+                        (
+                            Role::Ok,
+                            Button::new("filters-ok")
+                                .label(tr!("OK"))
+                                .small()
+                                .primary()
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.ok(cx);
+                                })),
+                        ),
+                    ])),
             )
     }
 }
@@ -629,12 +643,14 @@ pub fn edit_filters(window: &mut Window, cx: &mut App) {
             window.close_dialog(cx)
         })
         .detach();
-    window.open_dialog(cx, move |dialog, _, _| {
-        dialog
-            .title(tr!("Predefined filters"))
-            .w(px(860.))
-            .child(editor.clone())
-    });
+    crate::dialogs::open_editor(
+        tr!("Predefined filters"),
+        860.,
+        editor,
+        |e, _, cx| e.update(cx, |e, cx| e.ok(cx)),
+        window,
+        cx,
+    );
 }
 
 /// A group's name as a file name: the characters Windows forbids in a file
