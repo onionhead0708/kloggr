@@ -933,17 +933,18 @@ java.lang.Exception: NullPointer here
         std::fs::remove_file(path).ok();
     }
 
-    /// What a pass found, to compare a pass read on with a fresh one.
-    fn summary(
-        r: &TableRows,
-    ) -> (
+    /// Lines, kept, total, left out, continuations and the sorted rows.
+    type Summary = (
         usize,
         usize,
         usize,
         Vec<usize>,
         Vec<usize>,
         Vec<(usize, usize)>,
-    ) {
+    );
+
+    /// What a pass found, to compare a pass read on with a fresh one.
+    fn summary(r: &TableRows) -> Summary {
         (
             r.line_count(),
             r.kept(),
