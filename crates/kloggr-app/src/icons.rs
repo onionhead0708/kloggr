@@ -23,7 +23,8 @@ gpui_kit_assets::icon_assets!(
         FunnelX,
         CopyPlus,
         Copy,
-        ClipboardPaste
+        ClipboardPaste,
+        Lock
     ]
 );
 
@@ -180,6 +181,7 @@ mod tests {
             Lucide::CopyPlus,
             Lucide::Copy,
             Lucide::ClipboardPaste,
+            Lucide::Lock,
         ] {
             let path = icon.path();
             assert!(AppAssets.load(&path).unwrap().is_some(), "{path}");

@@ -3221,7 +3221,7 @@ impl LogView {
             let weak = weak.clone();
             move |_: &gpui::ClickEvent, _: &mut Window, cx: &mut App| {
                 if let Some(v) = weak.upgrade() {
-                    v.update(cx, |v, cx| f(v, cx));
+                    v.update(cx, f);
                 }
             }
         };

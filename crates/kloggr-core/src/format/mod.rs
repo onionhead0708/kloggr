@@ -633,6 +633,43 @@ impl Formats {
         }
     }
 
+    /// Adds `other`'s formats that aren't here (by id, or the same format
+    /// under the same name), with their layouts; this side's layouts of the
+    /// formats both have stay. Returns the count of formats added.
+    pub fn merge(&mut self, other: &Formats) -> usize {
+        let mut added = 0;
+        for f in &other.formats {
+            let known = self.formats.iter().any(|g| {
+                g.id == f.id
+                    || (g.name == f.name
+                        && Format {
+                            id: String::new(),
+                            ..g.clone()
+                        } == Format {
+                            id: String::new(),
+                            ..f.clone()
+                        })
+            });
+            if known || f.is_builtin() {
+                continue;
+            }
+            let id = self.add(f.clone());
+            if let Some(l) = other.layout(&f.id) {
+                self.set_layout(Layout {
+                    format: id,
+                    ..l.clone()
+                });
+            }
+            added += 1;
+        }
+        for l in &other.layouts {
+            if l.format.starts_with(BUILTIN_ID) && self.layout(&l.format).is_none() {
+                self.set_layout(l.clone());
+            }
+        }
+        added
+    }
+
     /// Deletes a user format and its layout.
     pub fn remove(&mut self, id: &str) -> bool {
         let before = self.formats.len();

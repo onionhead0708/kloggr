@@ -6,7 +6,7 @@
 //! the session. The view keeps a [`TableState`]: the format and the shown
 //! columns with their widths.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use gpui::{App, Global, actions};
@@ -126,13 +126,6 @@ impl TableFormats {
         Self::ensure(cx);
         cx.global::<Self>().formats.layout(id).cloned()
     }
-
-    /// Reloads `formats.toml` (after Import Settings).
-    pub fn reload(cx: &mut App) {
-        let dir = cx.try_global::<Self>().and_then(|t| t.config_dir.clone());
-        Self::init(dir, cx);
-        cx.refresh_windows();
-    }
 }
 
 /// The lines used to pick a format and to fit the columns: the file's
@@ -140,6 +133,14 @@ impl TableFormats {
 fn sample(log: &LogFile) -> Vec<Vec<u8>> {
     format::detect_sample(log.line_count())
         .filter_map(|n| log.text_line(n).map(|l| l.into_owned()))
+        .collect()
+}
+
+/// The lines the Table Formats dialog previews (#53): the file's first
+/// lines, decoded.
+pub fn preview_lines(log: &LogFile) -> Vec<String> {
+    (0..log.line_count().min(format::DETECT_LINES))
+        .filter_map(|n| log.line_text(n).map(|l| l.into_owned()))
         .collect()
 }
 
@@ -227,10 +228,6 @@ impl TableState {
 
     pub fn parser(&self) -> &Parser {
         &self.parsers[self.index]
-    }
-
-    pub fn parsers(&self) -> &Arc<[Parser]> {
-        &self.parsers
     }
 
     pub fn format(&self) -> &Format {
@@ -352,6 +349,11 @@ impl TableState {
         self.widths[field] = (fitted[field].max(MIN_WIDTH), false);
     }
 
+    /// Column `field`'s width if set by hand.
+    pub fn manual_width(&self, field: usize) -> Option<usize> {
+        self.widths.get(field).filter(|w| w.1).map(|w| w.0)
+    }
+
     pub fn width(&self, field: usize) -> usize {
         self.widths.get(field).map_or(0, |w| w.0)
     }
@@ -432,9 +434,4 @@ impl TableState {
 
 fn text_columns(s: &str) -> usize {
     kloggr_core::text::columns(s)
-}
-
-/// The config file the formats are saved in, for the settings bundle.
-pub fn formats_file(dir: &Path) -> PathBuf {
-    dir.join(format::FORMATS_FILE)
 }

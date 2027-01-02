@@ -896,7 +896,7 @@ impl Crawler {
     }
 
     /// Keeps the table's column layout for its format (#53).
-    fn save_table_layout(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn save_table_layout(&mut self, cx: &mut Context<Self>) {
         if let Some(layout) = self.main.read(cx).table_layout() {
             crate::table::TableFormats::update(cx, |f| f.set_layout(layout));
         }
@@ -916,11 +916,17 @@ impl Crawler {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // The dialogs read this crawler: open them once this update ends.
+        let this = cx.entity();
         match request {
-            TableRequest::Columns => crate::table_dialogs::open_columns(cx.entity(), window, cx),
+            TableRequest::Columns => window.defer(cx, move |window, cx| {
+                crate::table_dialogs::open_columns(this, window, cx)
+            }),
             TableRequest::EditFormat => {
                 let id = self.main.read(cx).table().map(|t| t.format().id.clone());
-                crate::table_dialogs::open_formats(id, Some(cx.entity()), window, cx)
+                window.defer(cx, move |window, cx| {
+                    crate::table_dialogs::open_formats(id, Some(this), window, cx)
+                })
             }
             TableRequest::ResetColumns => self.reset_table_layout(cx),
         }
