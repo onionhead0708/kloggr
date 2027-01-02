@@ -1,6 +1,7 @@
 //! Shows the crash report left by the last run (klogg: `CrashHandler`'s
 //! "send report" dialog at startup). See [`kloggr_core::crash`].
 
+use crate::dialogs::AlertButtons as _;
 use std::path::Path;
 
 use crate::tr;
@@ -39,9 +40,7 @@ pub fn show_pending(config_dir: &Path, window: &mut Window, cx: &mut App) {
                 saved = saved,
                 others = others,
             ))
-            .ok_text(tr!("Report issue"))
-            .show_cancel(true)
-            .cancel_text(tr!("Close"))
+            .platform_buttons(tr!("Report issue"), Some(tr!("Close")))
             .on_ok(move |_, _, cx| {
                 cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
                 cx.open_url(&crash::issue_url(&text, ISSUE_BODY_MAX));

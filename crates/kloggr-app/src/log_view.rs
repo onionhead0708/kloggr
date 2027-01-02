@@ -26,6 +26,7 @@
 //! and the visible part of the file. Clicking or dragging on it scrolls
 //! there.
 
+use crate::dialogs::AlertButtons as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -1998,8 +1999,7 @@ impl LogView {
                         "The selection is {size}. Copy it to the clipboard?",
                         size = human_size(bytes),
                     ))
-                    .show_cancel(true)
-                    .ok_text(tr!("Copy"))
+                    .platform_buttons(tr!("Copy"), Some(tr!("Cancel")))
                     .on_ok(move |_, _, cx| {
                         let selection = selection.clone();
                         this.update(cx, |v, cx| {
