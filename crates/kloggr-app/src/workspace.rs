@@ -4387,12 +4387,18 @@ mod tests {
         assert!(recent(&ws, cx).is_empty());
         // Open Recent is empty and disabled (Opened Files still lists a.log).
         let open_recent = ws.read_with(cx, |ws, cx| {
-            ws.menus(cx)[0].items.iter().find_map(|i| match i {
-                MenuItem::Submenu(m) if m.name == "Open Recent" => {
-                    Some((m.disabled, m.items.len()))
-                }
-                _ => None,
-            })
+            ws.menus(cx)
+                .into_iter()
+                .find(|m| m.name == "File")
+                .unwrap()
+                .items
+                .into_iter()
+                .find_map(|i| match i {
+                    MenuItem::Submenu(m) if m.name == "Open Recent" => {
+                        Some((m.disabled, m.items.len()))
+                    }
+                    _ => None,
+                })
         });
         assert_eq!(
             open_recent,

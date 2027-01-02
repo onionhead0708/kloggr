@@ -10,7 +10,9 @@ as the application menu, so kloggr builds it itself on macOS: About kloggr,
 Settings… (⌘,), Services, Hide kloggr (⌘H), Hide Others (⌥⌘H), Show All and
 Quit kloggr (⌘Q). File, Tools and Help then leave out Quit, Options… and About.
 `mainwindow.preference` is ⌘, by default on macOS and has no key elsewhere,
-as in klogg. On Windows the File menu ends with **Exit**, on Linux with
+as in klogg. ⌘H and ⌥⌘H are fixed keys, not in Options > Shortcuts (klogg
+doesn't list them either); a shortcut the user sets to `cmd-h` or `alt-cmd-h`
+runs its action instead of Hide. On Windows the File menu ends with **Exit**, on Linux with
 **Quit** (the GNOME and KDE word), below a separator. There is no Window menu:
 Minimize and Maximize are shortcuts.
 

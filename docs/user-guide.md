@@ -14,8 +14,8 @@ kloggr /var/log/syslog
 
 On macOS, files can also be opened from Finder with **Open With > kloggr**.
 
-On macOS the **kloggr** menu has About kloggr, Settings… (the Options), Services, Hide and
-Quit kloggr, as in other Mac apps; elsewhere, Options… is in the Tools menu and the File
+On macOS the **kloggr** menu has About kloggr, Settings… (the Options, ⌘,), Services,
+Hide kloggr (⌘H), Hide Others (⌥⌘H), Show All and Quit kloggr (⌘Q), as in other Mac apps; elsewhere, Options… is in the Tools menu and the File
 menu ends with **Exit** (Windows) or **Quit** (Linux).
 
 Several files can be given; `-f` (`--follow`) follows them. If kloggr is
