@@ -18,11 +18,13 @@
 //! key with Shift and a digit is also bound as the US layout's symbol
 //! (docs/decisions.md).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
+use std::sync::OnceLock;
 
 use gpui::{
     Action, App, DummyKeyboardMapper, KeyBinding, KeyBindingContextPredicate, Keystroke, NoAction,
+    SharedString,
 };
 
 use crate::log_view;
@@ -138,43 +140,46 @@ fn shifted_digit_alias(stroke: &Keystroke) -> Option<String> {
     Some(alias.unparse())
 }
 
-/// A key as klogg shows it: `Ctrl+Shift+F`, `PgDown`, `F3`.
+/// A key as klogg shows it: `Ctrl+Shift+F`, `PgDown`, `F3`; on macOS with
+/// the symbols of its menus, as gpui-component's `Kbd` writes them: `⌘W`,
+/// `⌃⇧1`, `⌥⌘H`.
 pub fn display(key: &str) -> String {
+    display_on(key, cfg!(target_os = "macos"))
+}
+
+fn display_on(key: &str, mac: bool) -> String {
     let Ok(stroke) = Keystroke::parse(key) else {
         return key.to_owned();
     };
     let m = stroke.modifiers;
-    let mut parts: Vec<String> = Vec::new();
-    if m.control {
-        parts.push("Ctrl".into());
+    let mut parts: Vec<&str> = Vec::new();
+    // macOS's order is ⌃⌥⇧⌘, as Windows' is Ctrl+Alt+Shift+Win.
+    for (on, word, symbol) in [
+        (m.control, "Ctrl", "⌃"),
+        (m.alt, "Alt", "⌥"),
+        (m.shift, "Shift", "⇧"),
+        (m.platform, "Super", "⌘"),
+        (m.function, "Fn", "fn"),
+    ] {
+        if on {
+            parts.push(if mac { symbol } else { word });
+        }
     }
-    if m.alt {
-        parts.push("Alt".into());
-    }
-    if m.shift {
-        parts.push("Shift".into());
-    }
-    if m.platform {
-        parts.push(
-            if cfg!(target_os = "macos") {
-                "Cmd"
-            } else {
-                "Super"
-            }
-            .into(),
-        );
-    }
-    if m.function {
-        parts.push("Fn".into());
-    }
-    let name = match stroke.key.as_str() {
-        "pageup" => "PgUp".to_owned(),
-        "pagedown" => "PgDown".to_owned(),
-        "escape" => "Esc".to_owned(),
-        "backspace" => "Backspace".to_owned(),
-        "delete" => "Del".to_owned(),
-        "insert" => "Ins".to_owned(),
-        k => {
+    let name = match (stroke.key.as_str(), mac) {
+        ("pageup", _) => "PgUp".to_owned(),
+        ("pagedown", _) => "PgDown".to_owned(),
+        ("escape", false) => "Esc".to_owned(),
+        ("escape", true) => "⎋".to_owned(),
+        ("enter", true) => "⏎".to_owned(),
+        ("backspace" | "delete", true) => "⌫".to_owned(),
+        ("backspace", false) => "Backspace".to_owned(),
+        ("delete", false) => "Del".to_owned(),
+        ("insert", _) => "Ins".to_owned(),
+        ("left", true) => "←".to_owned(),
+        ("right", true) => "→".to_owned(),
+        ("up", true) => "↑".to_owned(),
+        ("down", true) => "↓".to_owned(),
+        (k, _) => {
             let mut chars = k.chars();
             match chars.next() {
                 Some(first) => first.to_uppercase().chain(chars).collect(),
@@ -182,8 +187,23 @@ pub fn display(key: &str) -> String {
             }
         }
     };
-    parts.push(name);
-    parts.join("+")
+    parts.push(&name);
+    parts.join(if mac { "" } else { "+" })
+}
+
+/// [`display`] for a text that names a key: a letter without modifiers in
+/// lowercase, so that `n` doesn't read as Shift+N.
+fn hint(key: &str) -> String {
+    match Keystroke::parse(key) {
+        Ok(k)
+            if !k.modifiers.modified()
+                && k.key.len() == 1
+                && k.key.chars().all(|c| c.is_ascii_alphabetic()) =>
+        {
+            k.key.to_ascii_lowercase()
+        }
+        _ => display(key),
+    }
 }
 
 /// A key in one canonical spelling (`secondary-` resolved, modifiers in
@@ -223,6 +243,57 @@ pub fn all() -> Vec<Shortcut> {
     all.extend(crate::log_view::shortcuts());
     all.extend(crate::highlighters::shortcuts());
     all
+}
+
+/// The default keys of every shortcut, by id (built once).
+fn default_keys() -> &'static HashMap<&'static str, Vec<String>> {
+    static KEYS: OnceLock<HashMap<&'static str, Vec<String>>> = OnceLock::new();
+    KEYS.get_or_init(|| all().into_iter().map(|s| (s.id, s.keys)).collect())
+}
+
+/// The keys in effect for the shortcuts `ids`, with the user's changes, as
+/// the Shortcuts tab shows them and joined with ", " ("F, F10"); `None` when
+/// none has a key (#186). Texts that name a key use this, so they show Cmd
+/// on macOS and follow a changed key.
+pub fn keys_text(ids: &[&str], cx: &App) -> Option<String> {
+    let overrides = &crate::preferences::Preferences::get(cx).shortcuts;
+    let keys: Vec<String> = ids
+        .iter()
+        .flat_map(|id| {
+            overrides
+                .get(*id)
+                .or_else(|| default_keys().get(id))
+                .cloned()
+                .unwrap_or_default()
+        })
+        .map(|k| hint(&k))
+        .collect();
+    let mut keys = keys.into_iter();
+    let first = keys.next()?;
+    // "F, F10"; zh writes "F、F10".
+    Some(keys.fold(first, |list, key| {
+        crate::tr!("{list}, {key}", list = list, key = key).to_string()
+    }))
+}
+
+/// The first key in effect for the shortcut `id` (the one its menu shows),
+/// where a text has room for only one.
+pub fn first_key_text(id: &str, cx: &App) -> Option<String> {
+    let overrides = &crate::preferences::Preferences::get(cx).shortcuts;
+    overrides
+        .get(id)
+        .or_else(|| default_keys().get(id))
+        .and_then(|keys| keys.first())
+        .map(|k| hint(k))
+}
+
+/// `text` followed by the keys of the shortcut `id` in brackets, or `text`
+/// alone when it has none: "Close (Ctrl+W)".
+pub fn with_keys(text: SharedString, id: &str, cx: &App) -> SharedString {
+    match keys_text(&[id], cx) {
+        Some(keys) => crate::tr!("{text} ({keys})", text = text, keys = keys),
+        None => text,
+    }
 }
 
 /// Binds every shortcut, with the user's changes (at startup).
@@ -297,6 +368,106 @@ fn bind(bindings: Vec<KeyBinding>, cx: &mut App) {
 mod tests {
     use super::*;
 
+    /// Every shortcut a text names (`keys_text`, `with_keys`,
+    /// `first_key_text` in the sources) exists: a wrong id shows no key.
+    #[test]
+    fn key_texts_name_real_shortcuts() {
+        let ids: std::collections::HashSet<&str> = all().iter().map(|s| s.id).collect();
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut named = 0;
+        for entry in std::fs::read_dir(&dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.extension().is_none_or(|e| e != "rs") {
+                continue;
+            }
+            let text = std::fs::read_to_string(&path).unwrap();
+            for call in ["keys_text(", "with_keys(", "first_key_text("] {
+                for (at, _) in text.match_indices(call) {
+                    let rest = &text[at + call.len()..];
+                    // The call's arguments, up to its closing bracket.
+                    let mut depth = 1;
+                    let end = rest
+                        .char_indices()
+                        .find(|&(_, c)| {
+                            depth += match c {
+                                '(' => 1,
+                                ')' => -1,
+                                _ => 0,
+                            };
+                            depth == 0
+                        })
+                        .map_or(rest.len(), |(i, _)| i);
+                    // Its quoted ids: "area.name".
+                    for quoted in rest[..end].split('"').skip(1).step_by(2) {
+                        let id_like = quoted.split_once('.').is_some_and(|(a, b)| {
+                            !a.is_empty()
+                                && !b.is_empty()
+                                && quoted.chars().all(|c| {
+                                    c.is_ascii_lowercase() || c.is_ascii_digit() || "._".contains(c)
+                                })
+                        });
+                        if id_like {
+                            assert!(
+                                ids.contains(quoted),
+                                "{}: no shortcut {quoted}",
+                                path.display()
+                            );
+                            named += 1;
+                        }
+                    }
+                }
+            }
+        }
+        assert!(named >= 10, "found only {named} ids");
+    }
+
+    #[gpui::test]
+    fn key_texts_follow_the_keymap(cx: &mut gpui::TestAppContext) {
+        use crate::preferences::Preferences;
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            Preferences::init(None, cx);
+        });
+        let close = display("secondary-w");
+        let find_next = display("secondary-g");
+        cx.update(|cx| {
+            assert_eq!(
+                with_keys("Close".into(), "mainwindow.close_file", cx),
+                format!("Close ({close})")
+            );
+            assert_eq!(
+                keys_text(&["mainwindow.follow_file"], cx).as_deref(),
+                Some("f, F10")
+            );
+            assert_eq!(
+                keys_text(&["logview.qf_next", "qf.find_next"], cx),
+                Some(format!("n, F3, {find_next}"))
+            );
+            // No key: the text alone.
+            assert_eq!(keys_text(&["mainwindow.close_all"], cx), None);
+            assert_eq!(
+                with_keys("Close all".into(), "mainwindow.close_all", cx),
+                "Close all"
+            );
+        });
+        // A changed key, and a removed one.
+        cx.update(|cx| {
+            let mut o = Preferences::get(cx).clone();
+            o.shortcuts
+                .insert("mainwindow.close_file".into(), vec!["alt-w".into()]);
+            o.shortcuts
+                .insert("mainwindow.follow_file".into(), Vec::new());
+            Preferences::set(o, None, cx);
+        });
+        cx.update(|cx| {
+            assert_eq!(
+                with_keys("Close".into(), "mainwindow.close_file", cx),
+                format!("Close ({})", display("alt-w"))
+            );
+            assert_eq!(keys_text(&["mainwindow.follow_file"], cx), None);
+        });
+    }
+
     #[test]
     fn ids_are_unique_and_defaults_valid() {
         let all = all();
@@ -329,11 +500,22 @@ mod tests {
 
     #[test]
     fn display_and_aliases() {
-        assert_eq!(display("ctrl-shift-f"), "Ctrl+Shift+F");
-        assert_eq!(display("pagedown"), "PgDown");
-        assert_eq!(display("f3"), "F3");
-        assert_eq!(display("shift-g"), "Shift+G");
-        assert_eq!(display("'"), "'");
+        let pc = |k: &str| display_on(k, false);
+        assert_eq!(pc("ctrl-shift-f"), "Ctrl+Shift+F");
+        assert_eq!(pc("pagedown"), "PgDown");
+        assert_eq!(pc("f3"), "F3");
+        assert_eq!(pc("shift-g"), "Shift+G");
+        assert_eq!(pc("'"), "'");
+        // macOS: its menus' symbols, in its order.
+        let mac = |k: &str| display_on(k, true);
+        assert_eq!(mac("cmd-w"), "⌘W");
+        assert_eq!(mac("alt-cmd-h"), "⌥⌘H");
+        assert_eq!(mac("ctrl-shift-1"), "⌃⇧1");
+        assert_eq!(mac("cmd-shift-enter"), "⇧⌘⏎");
+        assert_eq!(mac("f10"), "F10");
+        // Texts: a plain letter in lowercase.
+        assert_eq!(hint("n"), "n");
+        assert_eq!(hint("shift-n"), display("shift-n"));
         assert_eq!(normalize("shift-ctrl-a"), normalize("ctrl-shift-a"));
         let alias = |k: &str| shifted_digit_alias(&Keystroke::parse(k).unwrap());
         assert_eq!(alias("ctrl-shift-1").as_deref(), Some("ctrl-!"));

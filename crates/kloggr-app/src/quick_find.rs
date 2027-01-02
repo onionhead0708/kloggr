@@ -729,7 +729,13 @@ impl Crawler {
             .child(
                 Button::new("qf-prev")
                     .label(tr!("Previous"))
-                    .tooltip(tr!("Shift+Enter, N, Shift+F3"))
+                    .tooltip(
+                        match crate::shortcuts::keys_text(&["logview.qf_prev", "qf.find_prev"], cx)
+                        {
+                            Some(keys) => tr!("Shift+Enter, {keys}", keys = keys),
+                            None => tr!("Shift+Enter"),
+                        },
+                    )
                     .small()
                     .ghost()
                     .on_click(cx.listener(|this, _, window, cx| {
@@ -739,7 +745,13 @@ impl Crawler {
             .child(
                 Button::new("qf-next")
                     .label(tr!("Next"))
-                    .tooltip(tr!("Enter, n, F3"))
+                    .tooltip(
+                        match crate::shortcuts::keys_text(&["logview.qf_next", "qf.find_next"], cx)
+                        {
+                            Some(keys) => tr!("Enter, {keys}", keys = keys),
+                            None => tr!("Enter"),
+                        },
+                    )
                     .small()
                     .ghost()
                     .on_click(cx.listener(|this, _, window, cx| {

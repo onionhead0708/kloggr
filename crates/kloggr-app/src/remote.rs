@@ -235,6 +235,11 @@ pub fn reload(path: &Path, cx: &mut App) -> bool {
 
 /// The state of `path`'s URL, for the status line: "following https://… —
 /// checked 10:21:05".
+/// The key of View > Reload, for the status texts (#186).
+fn reload_key(cx: &App) -> Option<String> {
+    crate::shortcuts::keys_text(&["mainwindow.reload"], cx)
+}
+
 pub fn status(path: &Path, cx: &App) -> Option<String> {
     let remote = cx.try_global::<Remotes>()?.by_path.get(path)?;
     let url = remote.shown.as_str();
@@ -276,15 +281,24 @@ pub fn status(path: &Path, cx: &App) -> Option<String> {
             error = error
         )
         .to_string(),
-        State::NoRanges => tr!(
-            "not following {url}: its server doesn't send parts of files (F5 downloads it again)",
-            url = url
-        )
+        State::NoRanges => match reload_key(cx) {
+            Some(key) => tr!(
+                "not following {url}: its server doesn't send parts of files ({key} downloads it again)",
+                url = url,
+                key = key
+            ),
+            None => tr!(
+                "not following {url}: its server doesn't send parts of files (Reload downloads it again)",
+                url = url
+            ),
+        }
         .to_string(),
         State::Streaming => tr!("receiving {url}", url = url).to_string(),
-        State::StreamEnded => {
-            tr!("the stream from {url} ended (F5 connects again)", url = url).to_string()
+        State::StreamEnded => match reload_key(cx) {
+            Some(key) => tr!("the stream from {url} ended ({key} connects again)", url = url, key = key),
+            None => tr!("the stream from {url} ended (Reload connects again)", url = url),
         }
+        .to_string(),
     };
     Some(if remote.whole {
         tr!("{status} (the server sent the whole file)", status = text).to_string()

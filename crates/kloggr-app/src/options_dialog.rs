@@ -985,7 +985,13 @@ impl OptionsEditor {
             ))
             .child(self.check(
                 "tabs-mru",
-                tr!("Ctrl+Tab: most recently used first"),
+                // The saved key, as the keymap has it: a key changed in the
+                // Shortcuts tab shows here once applied. Only the first, as
+                // the guide quotes it ("Ctrl+Tab: …").
+                match crate::shortcuts::first_key_text("mainwindow.next_tab", cx) {
+                    Some(keys) => tr!("{keys}: most recently used first", keys = keys),
+                    None => tr!("Next tab: most recently used first"),
+                },
                 o.general.tabs_mru,
                 |o, v| o.general.tabs_mru = v,
                 cx,
@@ -1928,7 +1934,12 @@ mod tests {
             e.set_key("logview.mark", 1, Some("ctrl-d".into()), cx);
             assert_eq!(e.duplicates(), ["ctrl-d"]);
             assert!(!e.apply(window, cx));
-            assert!(e.error.as_ref().unwrap().contains("Ctrl+D"));
+            assert!(
+                e.error
+                    .as_ref()
+                    .unwrap()
+                    .contains(&crate::shortcuts::display("ctrl-d"))
+            );
             e.set_key("logview.mark", 1, None, cx);
             // Clearing the primary key moves the secondary one up.
             e.set_key("qf.find_next", 0, None, cx);
