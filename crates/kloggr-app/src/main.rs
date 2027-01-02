@@ -8,6 +8,7 @@ mod archives;
 mod background;
 mod crash_report;
 mod crawler;
+mod dialogs;
 mod follow;
 mod fonts;
 mod go_to_line;
@@ -166,6 +167,10 @@ fn main() {
     });
     app.run(move |cx: &mut App| {
         gpui_component::init(cx);
+        // GPUI has no native prompts on Linux: kloggr's own, themed (#181).
+        if cfg!(any(target_os = "linux", target_os = "freebsd")) {
+            cx.set_prompt_builder(dialogs::build_prompt);
+        }
         cx.on_action(|_: &Quit, cx| cx.quit());
         // The macOS application menu (#180); GPUI implements these on macOS
         // only (Windows panics).

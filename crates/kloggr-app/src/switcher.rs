@@ -198,20 +198,26 @@ impl Render for FileSwitcher {
                 h_flex()
                     .justify_end()
                     .gap_2()
-                    .child(
-                        Button::new("switch-cancel")
-                            .label(tr!("Cancel"))
-                            .small()
-                            .on_click(|_, window, cx| window.close_dialog(cx)),
-                    )
-                    .child(
-                        Button::new("switch-ok")
-                            .label(self.ok.clone())
-                            .small()
-                            .primary()
-                            .disabled(empty)
-                            .on_click(cx.listener(|this, _, window, cx| this.choose(window, cx))),
-                    ),
+                    .children(crate::dialogs::ordered(vec![
+                        (
+                            crate::dialogs::Role::Cancel,
+                            Button::new("switch-cancel")
+                                .label(tr!("Cancel"))
+                                .small()
+                                .on_click(|_, window, cx| window.close_dialog(cx)),
+                        ),
+                        (
+                            crate::dialogs::Role::Ok,
+                            Button::new("switch-ok")
+                                .label(self.ok.clone())
+                                .small()
+                                .primary()
+                                .disabled(empty)
+                                .on_click(
+                                    cx.listener(|this, _, window, cx| this.choose(window, cx)),
+                                ),
+                        ),
+                    ])),
             )
     }
 }

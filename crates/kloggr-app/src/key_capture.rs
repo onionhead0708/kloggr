@@ -140,22 +140,26 @@ impl Render for KeyCapture {
                 h_flex()
                     .justify_end()
                     .gap_2()
-                    .child(
-                        Button::new("key-cancel")
-                            .label(tr!("Cancel"))
-                            .small()
-                            .on_click(|_, window, cx| window.close_dialog(cx)),
-                    )
-                    .child(
-                        Button::new("key-ok")
-                            .label(tr!("OK"))
-                            .small()
-                            .primary()
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                cx.emit(Done(this.key.clone()));
-                                window.close_dialog(cx);
-                            })),
-                    ),
+                    .children(crate::dialogs::ordered(vec![
+                        (
+                            crate::dialogs::Role::Cancel,
+                            Button::new("key-cancel")
+                                .label(tr!("Cancel"))
+                                .small()
+                                .on_click(|_, window, cx| window.close_dialog(cx)),
+                        ),
+                        (
+                            crate::dialogs::Role::Ok,
+                            Button::new("key-ok")
+                                .label(tr!("OK"))
+                                .small()
+                                .primary()
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    cx.emit(Done(this.key.clone()));
+                                    window.close_dialog(cx);
+                                })),
+                        ),
+                    ])),
             )
     }
 }

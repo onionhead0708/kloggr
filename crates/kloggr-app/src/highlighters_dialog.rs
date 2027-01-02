@@ -32,6 +32,7 @@ use kloggr_core::highlight::{
     builtin_sets, import_text, klogg_conf,
 };
 
+use crate::dialogs::Role;
 use crate::highlighters::{Highlighters, hsla};
 use crate::icons::Lucide;
 use crate::{msg, tr};
@@ -706,6 +707,13 @@ impl HighlightersEditor {
     }
 
     /// Installs the edited sets (klogg: Apply).
+    /// OK, or Enter (#182).
+    pub fn ok(&mut self, cx: &mut Context<Self>) -> bool {
+        self.apply(cx);
+        cx.emit(Close);
+        false
+    }
+
     pub fn apply(&mut self, cx: &mut Context<Self>) {
         let sets = self.sets.clone();
         Highlighters::update(cx, |s| *s = sets);
@@ -1496,28 +1504,32 @@ impl Render for HighlightersEditor {
                             .text_color(muted)
                             .children(self.message.clone()),
                     )
-                    .child(
-                        Button::new("cancel")
-                            .label(tr!("Cancel"))
-                            .small()
-                            .on_click(cx.listener(|_, _, _, cx| cx.emit(Close))),
-                    )
-                    .child(
-                        Button::new("apply")
-                            .label(tr!("Apply"))
-                            .small()
-                            .on_click(cx.listener(|this, _, _, cx| this.apply(cx))),
-                    )
-                    .child(
-                        Button::new("ok")
-                            .label(tr!("OK"))
-                            .small()
-                            .primary()
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.apply(cx);
-                                cx.emit(Close);
-                            })),
-                    ),
+                    .children(crate::dialogs::ordered(vec![
+                        (
+                            Role::Cancel,
+                            Button::new("cancel")
+                                .label(tr!("Cancel"))
+                                .small()
+                                .on_click(cx.listener(|_, _, _, cx| cx.emit(Close))),
+                        ),
+                        (
+                            Role::Apply,
+                            Button::new("apply")
+                                .label(tr!("Apply"))
+                                .small()
+                                .on_click(cx.listener(|this, _, _, cx| this.apply(cx))),
+                        ),
+                        (
+                            Role::Ok,
+                            Button::new("ok")
+                                .label(tr!("OK"))
+                                .small()
+                                .primary()
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.ok(cx);
+                                })),
+                        ),
+                    ])),
             )
     }
 }
@@ -1530,12 +1542,21 @@ pub fn open(window: &mut Window, cx: &mut App) {
             window.close_dialog(cx)
         })
         .detach();
-    window.open_dialog(cx, move |dialog, _, _| {
-        dialog
-            .title(tr!("Highlighters"))
-            .w(px(900.))
-            .child(editor.clone())
-    });
+    crate::dialogs::open_editor(
+        tr!("Highlighters"),
+        900.,
+        editor,
+        |e, window, cx| {
+            // Enter in the Import from URL field imports (its own PressEnter).
+            let importing =
+                e.read(cx).url.as_ref().is_some_and(|u| {
+                    gpui::Focusable::focus_handle(u.read(cx), cx).is_focused(window)
+                });
+            !importing && e.update(cx, |e, cx| e.ok(cx))
+        },
+        window,
+        cx,
+    );
 }
 
 #[cfg(test)]
