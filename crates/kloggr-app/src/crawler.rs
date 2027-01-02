@@ -420,7 +420,7 @@ pub struct Crawler {
     /// current search, not saved.
     pub(crate) context_before: Entity<InputState>,
     pub(crate) context_after: Entity<InputState>,
-    context: (usize, usize),
+    pub(crate) context: (usize, usize),
     /// Whole records (#16): each match shows its whole record. The search
     /// bar's box, like the context fields (not per file).
     pub(crate) whole_records: bool,
@@ -1442,6 +1442,7 @@ impl Crawler {
                         && !found.is_empty()
                         && let Ok(found) = records.records_of(&log, found, &cancel)
                     {
+                        let found = without_hidden(&log, skipped.as_deref(), found);
                         tx.send_blocking(SearchEvent::Records(found)).ok();
                     }
                 };
@@ -1991,6 +1992,48 @@ impl Crawler {
         }
     }
 
+    /// What the tab shows that isn't saved with the file: whole records and
+    /// the context lines, kept when the tab moves to another window (#185).
+    pub(crate) fn view_state(&self, cx: &gpui::App) -> ViewState {
+        ViewState {
+            whole_records: self.whole_records,
+            record_values: self.record_values.clone(),
+            context: self.context,
+            keep_results: self.keep_results,
+            show_exclude: self.show_exclude,
+            main: self.main.read(cx).position(cx),
+            filtered: self.filtered.read(cx).position(cx),
+        }
+    }
+
+    /// Shows `state`, from [`view_state`](Self::view_state) of the tab this
+    /// one replaces.
+    pub(crate) fn restore_view_state(
+        &mut self,
+        state: ViewState,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let text = |n: usize| if n > 0 { n.to_string() } else { String::new() };
+        let (before, after) = state.context;
+        self.context_before
+            .update(cx, |i, cx| i.set_value(text(before), window, cx));
+        self.context_after
+            .update(cx, |i, cx| i.set_value(text(after), window, cx));
+        self.context = state.context;
+        self.record_values = state.record_values;
+        self.whole_records = state.whole_records;
+        self.keep_results = state.keep_results;
+        if state.show_exclude != self.show_exclude {
+            self.set_show_exclude(state.show_exclude, window, cx);
+        }
+        self.apply_context(cx);
+        self.main.update(cx, |v, cx| v.set_position(state.main, cx));
+        self.filtered
+            .update(cx, |v, cx| v.set_position(state.filtered, cx));
+        cx.notify();
+    }
+
     /// The search bar's Whole records box (#16).
     pub(crate) fn set_whole_records(&mut self, on: bool, cx: &mut Context<Self>) {
         if on == self.whole_records {
@@ -2011,13 +2054,16 @@ impl Crawler {
             return;
         };
         let lines: Vec<usize> = self.filter.read(cx).matches().iter().collect();
+        let skipped = self.searched_skipping.clone();
         // A new search sets it, and its matches replace these.
         let cancel = self.cancel.clone();
         cx.spawn(async move |this, cx| {
             let executor = cx.background_executor().clone();
             let flag = cancel.clone();
             let found = background::run_blocking("kloggr-records", &executor, move || {
-                records.records_of(&log, &lines, &flag)
+                records
+                    .records_of(&log, &lines, &flag)
+                    .map(|found| without_hidden(&log, skipped.as_deref(), found))
             })
             .await;
             if let Some(Ok(found)) = found
@@ -2476,6 +2522,46 @@ pub(crate) fn results_title(text: &str, without: &str, within: Option<&str>) -> 
         }
         None => title,
     }
+}
+
+/// `records` without the lines that `hidden` hides (#10), so that a record
+/// shows and counts only the lines the main view shows (#189).
+fn without_hidden(
+    log: &LogFile,
+    hidden: Option<&Matcher>,
+    records: Vec<std::ops::Range<usize>>,
+) -> Vec<std::ops::Range<usize>> {
+    let Some(hidden) = hidden else {
+        return records;
+    };
+    let mut out = Vec::with_capacity(records.len());
+    for record in records {
+        let mut start = None;
+        for line in record.clone() {
+            if search::line_matches(log, hidden, line) {
+                if let Some(s) = start.take() {
+                    out.push(s..line);
+                }
+            } else if start.is_none() {
+                start = Some(line);
+            }
+        }
+        if let Some(s) = start {
+            out.push(s..record.end);
+        }
+    }
+    out
+}
+
+/// See [`Crawler::view_state`].
+pub(crate) struct ViewState {
+    whole_records: bool,
+    record_values: Option<crate::records_toggle::Chosen>,
+    context: (usize, usize),
+    keep_results: bool,
+    show_exclude: bool,
+    main: crate::log_view::ViewPosition,
+    filtered: crate::log_view::ViewPosition,
 }
 
 fn matches_text(n: usize) -> String {
@@ -3592,6 +3678,45 @@ mod tests {
             assert!(c.input.focus_handle(cx).is_focused(window));
         });
         assert_eq!(info(&crawler, cx).text, shown);
+    }
+
+    /// #189: with whole records, a record leaves out its hidden lines, in
+    /// the results and in the count.
+    #[gpui::test]
+    fn records_leave_out_hidden_lines(cx: &mut TestAppContext) {
+        let log = TempLog::new("records-hidden", 1);
+        std::fs::write(
+            &log.0,
+            "== 1 start\nERROR one\n  at x\n  detail\n== 2 next\nINFO two\n",
+        )
+        .unwrap();
+        let (crawler, cx) = crawler(cx, &log);
+        let rows = |cx: &mut VisualTestContext| -> Vec<usize> {
+            crawler.read_with(cx, |c, cx| c.filter().read(cx).rows().iter().collect())
+        };
+        crawler.update_in(cx, |c, window, cx| {
+            c.show_hide_bar(window, cx);
+            c.hide.saved.text = "  at ".into();
+            c.hide.saved.regex = false;
+            c.set_hide_on(true, cx);
+        });
+        cx.run_until_parked();
+        // Turned on after the search, then searched again.
+        assert_eq!(search(&crawler, cx, "ERROR", SearchOptions::default()), [1]);
+        crawler.update_in(cx, |c, window, cx| {
+            c.click_records_toggle(window, cx);
+            c.fill_records_popup("^==", "10", false, window, cx);
+            c.show_records(window, cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(rows(cx), [0, 1, 3]);
+        assert_eq!(search(&crawler, cx, "ERROR", SearchOptions::default()), [1]);
+        assert_eq!(rows(cx), [0, 1, 3]);
+        assert_eq!(info(&crawler, cx).text, "1 match found (3 lines)");
+        // Search hidden lines: the whole record.
+        crawler.update(cx, |c, cx| c.change_hide(|s| s.search_hidden = true, cx));
+        cx.run_until_parked();
+        assert_eq!(rows(cx), [0, 1, 2, 3]);
     }
 
     /// Hide matching lines (#10): the main view leaves them out, the
