@@ -242,7 +242,7 @@ pub struct Search {
 }
 
 /// The context lines a search can show before or after each match.
-pub const CONTEXT_LINES: std::ops::RangeInclusive<usize> = 0..=1000;
+pub const CONTEXT_LINES: std::ops::RangeInclusive<usize> = 0..=99;
 
 /// Reads a number of context lines: empty is 0; `None` if it is not a
 /// number in [`CONTEXT_LINES`].
@@ -556,6 +556,11 @@ impl Options {
             *REMOTE_CHECK_INTERVAL_S.start(),
             *REMOTE_CHECK_INTERVAL_S.end(),
         );
+        // Two digits, the search bar's boxes (the owner's decision, #195);
+        // before 0.7.0 a default could be up to 1,000.
+        let max = *CONTEXT_LINES.end();
+        options.search.context_before = options.search.context_before.min(max);
+        options.search.context_after = options.search.context_after.min(max);
         let sizes = &mut options.file.open_last_mb;
         sizes.retain(|n| OPEN_LAST_MB_RANGE.contains(n));
         sizes.sort_unstable();
@@ -712,11 +717,18 @@ mod tests {
     fn context_lines() {
         assert_eq!(parse_context_lines(""), Some(0));
         assert_eq!(parse_context_lines(" 3 "), Some(3));
-        assert_eq!(parse_context_lines("1000"), Some(1000));
-        assert_eq!(parse_context_lines("1001"), None);
+        assert_eq!(parse_context_lines("99"), Some(99));
+        assert_eq!(parse_context_lines("100"), None);
+        assert_eq!(parse_context_lines("1000"), None);
         assert_eq!(parse_context_lines("-1"), None);
         assert_eq!(parse_context_lines("x"), None);
         let o = Options::default();
         assert_eq!((o.search.context_before, o.search.context_after), (0, 0));
+        // A larger saved default is cut to 99.
+        let mut o = Options::default();
+        o.search.context_before = 500;
+        o.search.context_after = 7;
+        o.sanitize();
+        assert_eq!((o.search.context_before, o.search.context_after), (99, 7));
     }
 }
