@@ -386,7 +386,9 @@ pub struct File {
     pub native_watch: bool,
     /// Also check files every [`poll_interval_ms`](Self::poll_interval_ms)
     /// (klogg: `filewatch.usePolling`, on by default on Windows): for network
-    /// shares and mounts where notifications don't arrive.
+    /// shares and mounts where notifications don't arrive. On by default on
+    /// macOS too, which reports a change only when the writer closes the
+    /// file (`docs/decisions.md`).
     pub poll: bool,
     /// klogg: `filewatch.pollingIntervalMs`, 2000 there; 1000 in kloggr
     /// (`docs/decisions.md`).
@@ -450,7 +452,7 @@ impl Default for File {
             extract_archives: true,
             extract_without_confirmation: false,
             native_watch: true,
-            poll: cfg!(windows),
+            poll: cfg!(any(windows, target_os = "macos")),
             poll_interval_ms: DEFAULT_POLL_INTERVAL_MS,
             remote_check_interval_s: DEFAULT_REMOTE_CHECK_INTERVAL_S,
             default_encoding: None,
@@ -629,6 +631,8 @@ mod tests {
         assert_eq!(o.new_file_context(), FileContext::default());
         // Not klogg's 2000 ms (`docs/decisions.md`).
         assert_eq!(o.file.poll_interval_ms, 1000);
+        // Not in klogg for macOS (#212).
+        assert_eq!(o.file.poll, !cfg!(target_os = "linux"));
         assert!(POLL_INTERVAL_MS.contains(&o.file.poll_interval_ms));
         assert_eq!(o.file.remote_check_interval_s, 5);
         assert!(o.view.tab_close_buttons && !o.general.tabs_mru);

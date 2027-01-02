@@ -7,6 +7,10 @@
 //! recreated under the same name) keeps being followed. When the native
 //! watcher can't start (e.g. out of inotify watches), it falls back to
 //! polling every [`POLL_INTERVAL`] (the default of Options > File).
+//!
+//! On macOS the notifications (FSEvents) come when a writer closes the
+//! file, not for each write to a file it keeps open, so the app also checks
+//! at an interval there (#212).
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -118,6 +122,30 @@ mod tests {
         // Drain the burst of events of one change.
         while rx.recv_timeout(Duration::from_millis(100)).is_ok() {}
         got
+    }
+
+    /// inotify reports each write, also while the writer keeps the file
+    /// open; FSEvents (macOS) doesn't (#212).
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn sees_writes_to_a_file_kept_open() {
+        use std::io::Write;
+        let dir = std::env::temp_dir().join(format!("kloggr-watch-open-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("app.log");
+        let mut writer = std::fs::File::create(&path).unwrap();
+        let (tx, rx) = mpsc::channel();
+        let tx = std::sync::Mutex::new(tx);
+        let _w = Watcher::new(&path, move || {
+            tx.lock().unwrap().send(()).ok();
+        })
+        .unwrap();
+        for _ in 0..2 {
+            writer.write_all(b"line\n").unwrap();
+            assert!(wait(&rx));
+        }
+        drop(writer);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
